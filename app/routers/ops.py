@@ -26,7 +26,7 @@ from pydantic import BaseModel
 
 from app.config import settings
 from app.db import require_db
-from app.models import PLAN_LABELS, PLAN_LIMITS, Plan
+from app.models import ADDON_MESSAGES, PLAN_LABELS, PLAN_LIMITS, Plan
 from app.services import alerts, monitoring, whatsapp
 from app.services import subscription as subs
 
@@ -397,6 +397,33 @@ def ops_assistant_resume(payload: LeadResumePayload):
     from app.services import assistant
     assistant.clear_handover(require_db(), payload.from_number)
     return {"ok": True}
+
+
+class AddonPayload(BaseModel):
+    admin_key: str
+    business_id: str
+    packs: int = 1                   # each pack = ADDON_MESSAGES messages, Rs 399 + GST
+
+
+@router.post("/addon")
+def ops_addon(payload: AddonPayload):
+    """After an owner pays for add-on packs: add the messages. They are spent only
+    after the month's allowance and expire at the shop's renewal date."""
+    if not _key_ok(payload.admin_key):
+        raise HTTPException(status_code=401, detail="Invalid admin key")
+    if not 1 <= payload.packs <= 20:
+        raise HTTPException(status_code=400, detail="packs must be between 1 and 20")
+    try:
+        import uuid as _uuid
+        business_id = str(_uuid.UUID(payload.business_id))
+    except ValueError:
+        raise HTTPException(status_code=400, detail="business_id must be a UUID")
+    data = require_db().rpc("add_message_addon", {
+        "p_business_id": business_id, "p_messages": payload.packs * ADDON_MESSAGES}).execute().data
+    row = (data[0] if isinstance(data, list) and data else data) or {}
+    if not row:
+        raise HTTPException(status_code=404, detail="Business not found")
+    return {"ok": True, **row}
 
 
 class SupportResolvePayload(BaseModel):
@@ -788,7 +815,7 @@ _PAGE_HTML = r"""<!doctype html><html><head><meta charset="utf-8">
   <div class="fld"><label>WhatsApp number (10-digit)</label><input id="f_wa" inputmode="numeric" placeholder="9876543210"></div>
   <div class="row2">
    <div class="fld"><label>Plan</label><select id="f_plan"></select></div>
-   <div class="fld"><label>Paid months (0 = 14-day free trial)</label><input id="f_months" type="number" min="0" max="60" value="0"></div>
+   <div class="fld"><label>Paid months (0 = 15-day free trial)</label><input id="f_months" type="number" min="0" max="60" value="0"></div>
   </div>
   <div class="err" id="addErr"></div>
   <button class="go" id="addGo" onclick="doAdd()">Create business</button>

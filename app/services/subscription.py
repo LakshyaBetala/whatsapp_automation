@@ -18,7 +18,7 @@ from typing import Optional
 from urllib.parse import quote
 
 from app.config import settings
-from app.models import PLAN_LABELS, PLAN_LIMITS, Plan
+from app.models import PLAN_LABELS, PLAN_LIMITS, PRICE_YEARLY, Plan, plan_limits
 
 # Days of grace after expiry before suspension. Set once at startup from
 # ADMIN/config; "pay -> keep access, lapse -> short grace, then cut off".
@@ -70,15 +70,20 @@ def days_left(plan_expires_on: Optional[str | date], today: Optional[date] = Non
     return (expiry - today).days
 
 
-def _plan_price(plan_value: Optional[str]) -> tuple[Plan, int]:
+def _plan_price(plan_value: Optional[str], price_version: Optional[str] = None) -> tuple[Plan, int]:
+    """The amount to collect. A yearly-list price is + GST, added only once
+    settings.gst_rate_pct is set (after the LLP's GSTIN is issued)."""
     try:
         plan = Plan(plan_value or "starter")
     except ValueError:
         plan = Plan.starter
-    return plan, int(PLAN_LIMITS[plan].get("price", 0))
+    price = int(plan_limits(plan, price_version).get("price", 0))
+    if price_version == PRICE_YEARLY:
+        price = round(price * (100 + max(0, settings.gst_rate_pct)) / 100)
+    return plan, price
 
 
-def renewal_payment_line(plan_value: Optional[str]) -> str:
+def renewal_payment_line(plan_value: Optional[str], price_version: Optional[str] = None) -> str:
     """The 'how to renew' block appended to a renewal notice. Degrades gracefully
     to '' when nothing is configured.
 
@@ -90,11 +95,12 @@ def renewal_payment_line(plan_value: Optional[str]) -> str:
     upi = (settings.operator_upi_id or "").strip()
     team = "".join(ch for ch in (settings.product_team_number or "") if ch.isdigit())
     base = (settings.public_base_url or "").rstrip("/")
-    plan, price = _plan_price(plan_value)
+    plan, price = _plan_price(plan_value, price_version)
+    v = f"&v={price_version}" if price_version == PRICE_YEARLY else ""
     lines: list[str] = []
     if upi and base:
         # Tappable https -> opens the UPI app with Rs <price> prefilled.
-        lines.append(f"Tap to pay Rs {price:,} and renew: {base}/pay?plan={plan.value}")
+        lines.append(f"Tap to pay Rs {price:,} and renew: {base}/pay?plan={plan.value}{v}")
         lines.append(f"UPI id (if you prefer to type it): {upi}")
     elif upi:
         lines.append(f"Pay Rs {price:,} to renew.  UPI: {upi}")

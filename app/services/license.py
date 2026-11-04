@@ -18,7 +18,7 @@ import secrets
 from typing import Optional
 
 from app.config import settings
-from app.models import PLAN_LABELS, PLAN_LIMITS, Plan, recommend_plan
+from app.models import PLAN_LABELS, PLAN_LIMITS, PRICE_MONTHLY, Plan, plan_limits, recommend_plan
 from app.services import i18n
 from app.services import subscription as subs
 
@@ -287,7 +287,8 @@ def build_heartbeat(db, biz: dict, today: Optional[_dt.date] = None) -> dict:
     """The authoritative subscription answer for one business."""
     today = today or _dt.date.today()
     plan = _plan_of(biz)
-    limits = PLAN_LIMITS[plan]
+    limits = plan_limits(plan, biz.get("price_version"))
+    addon = int(biz.get("addon_messages") or 0)
     exp = biz.get("plan_expires_on")
     status = subs.effective_status(exp, today)
     dleft = subs.days_left(exp, today)
@@ -323,7 +324,9 @@ def build_heartbeat(db, biz: dict, today: Optional[_dt.date] = None) -> dict:
         "days_left": dleft,
         "messages_used": used,
         "messages_limit": msg_limit,
-        "messages_remaining": max(0, msg_limit - used),
+        "messages_remaining": max(0, msg_limit - used) + addon,
+        "addon_messages": addon,
+        "price_version": biz.get("price_version") or PRICE_MONTHLY,
         "active_debtors": debtors,
         "debtor_cap": debtor_cap,
         "over_debtor_cap": debtors > debtor_cap,

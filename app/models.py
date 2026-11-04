@@ -72,7 +72,7 @@ class SyncType(str, Enum):
 # "messages" is a SILENT anti-abuse ceiling (debtors x 8), set well above real
 # use so it never throttles reminders inside a tier. "clients" is uncapped in
 # practice so a full Tally import is never blocked.
-# Plans (October 2026): a 14-day free trial on full features, then priced by
+# Plans (October 2026; trial 15 days since Nov 2026): a free trial on full features, then priced by
 # ACTIVE DEBTORS (parties with a WhatsApp number and an open bill):
 #   Lite     Rs699   -> 100 active debtors
 #   Collect  Rs999   -> 250 active debtors   (same features as Lite)
@@ -91,6 +91,39 @@ PLAN_LIMITS: dict[Plan, dict[str, int]] = {
     Plan.pro: {"debtors": 500, "messages": 4000, "clients": 1000000, "price": 1499, "bot": 1, "daily_cap": 150},
     Plan.max: {"debtors": 2000, "messages": 16000, "clients": 1000000, "price": 0, "bot": 1, "daily_cap": 300},
 }
+
+# ── Price lists (businesses.price_version, migration 066) ─────────────────
+# 2026-10 = the monthly plans above; every shop that existed before 5 Nov 2026
+# keeps them. 2026-11 = yearly + GST with WhatsApp messages INCLUDED: "messages"
+# is now the monthly allowance a shop sees and buys add-ons beyond, not a silent
+# ceiling. Debtor caps and daily caps are unchanged.
+PRICE_MONTHLY = "2026-10"
+PRICE_YEARLY = "2026-11"
+PLAN_LIMITS_YEARLY: dict[Plan, dict[str, int]] = {
+    Plan.starter: {**PLAN_LIMITS[Plan.starter], "messages": 500, "price": 7999},
+    Plan.growth: {**PLAN_LIMITS[Plan.growth], "messages": 1500, "price": 10999},
+    Plan.pro: {**PLAN_LIMITS[Plan.pro], "messages": 3000, "price": 14999},
+    Plan.max: {**PLAN_LIMITS[Plan.max]},
+}
+ADDON_MESSAGES = 1000
+ADDON_PRICE = 399             # + GST
+TRIAL_MESSAGE_CAP = 500       # the whole trial, on the yearly price list
+# Owner-facing sends (from ASVA's own number) never count against a shop's allowance.
+OWNER_MESSAGE_TYPES = frozenset({MessageType.eod_digest, MessageType.owner_alert, MessageType.bot_reply,
+                                 MessageType.welcome, MessageType.monthly_pnl, MessageType.low_stock})
+
+
+def plan_limits(plan: Plan, price_version: str | None = None) -> dict[str, int]:
+    """A shop's limits and price. Unknown or missing version = the monthly list."""
+    return (PLAN_LIMITS_YEARLY if price_version == PRICE_YEARLY else PLAN_LIMITS)[plan]
+
+
+def price_text(plan: Plan, price_version: str | None = None) -> str:
+    """'Rs 999 a month' or 'Rs 10,999 a year + GST'; '' for a Custom plan."""
+    price = int(plan_limits(plan, price_version).get("price", 0))
+    if not price:
+        return ""
+    return f"Rs {price:,} a year + GST" if price_version == PRICE_YEARLY else f"Rs {price:,} a month"
 
 # ── Trade categories -> default credit period ─────────────────────────────
 # Tally rarely carries a per-ledger credit period, so when it is missing ASVA

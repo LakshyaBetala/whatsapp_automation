@@ -85,8 +85,16 @@ _BIZ_COLS = ("id, business_name, plan, plan_expires_on, license_key, "
 
 
 def _biz_by_token(db, token: str) -> dict:
-    r = (db.table("businesses").select(_BIZ_COLS)
-         .eq("agent_token", token).order("created_at").limit(1).execute())
+    # price_version / addon_messages arrive with migration 066; until then the
+    # plain column list keeps every desktop app's heartbeat working.
+    for cols in (_BIZ_COLS + ", price_version, addon_messages", _BIZ_COLS):
+        try:
+            r = (db.table("businesses").select(cols)
+                 .eq("agent_token", token).order("created_at").limit(1).execute())
+            break
+        except Exception:
+            if cols == _BIZ_COLS:
+                raise
     if not r.data:
         raise HTTPException(status_code=401, detail="Invalid agent token")
     return r.data[0]
@@ -166,7 +174,7 @@ class CreateBizPayload(BaseModel):
     whatsapp_number: str
     business_name: Optional[str] = None
     plan: str = "starter"
-    months: float = 0                 # 0 = 14-day free trial; N = N paid 30-day cycles
+    months: float = 0                 # 0 = free trial (settings.trial_days); N = N paid 30-day cycles
 
 
 @router.post("/create-business")

@@ -20,6 +20,7 @@ AiSensy retries on non-200, causing duplicate processing.
 """
 from __future__ import annotations
 
+import json
 import logging
 import secrets as _secrets
 
@@ -28,7 +29,7 @@ from fastapi.responses import PlainTextResponse
 
 from app.config import settings
 from app.db import require_db, get_client
-from app.services import bot
+from app.services import bot, meta_signup
 from app.services.bot import _match_row
 
 log = logging.getLogger(__name__)
@@ -142,6 +143,37 @@ def verify_webhook(
 
     log.warning("Webhook verification failed: mode=%s", hub_mode)
     return PlainTextResponse(content="Forbidden", status_code=403)
+
+
+# ── Meta Cloud API (shops connected through Embedded Signup) ──────────
+@router.get("/meta")
+def meta_verify(
+    hub_mode: str | None = Query(default=None, alias="hub.mode"),
+    hub_verify_token: str | None = Query(default=None, alias="hub.verify_token"),
+    hub_challenge: str | None = Query(default=None, alias="hub.challenge"),
+):
+    return verify_webhook(hub_mode, hub_verify_token, hub_challenge)
+
+
+@router.post("/meta")
+async def meta_inbound(request: Request):
+    """Signed by Meta (X-Hub-Signature-256). account_update fires when a shop
+    finishes Embedded Signup. Messages and statuses are only logged until the
+    Cloud API transport replaces Baileys - which is why settings.
+    meta_signup_enabled stays off. Always 200 once the signature checks out, so
+    Meta never retries."""
+    raw = await request.body()
+    if not meta_signup.signature_ok(raw, request.headers.get("x-hub-signature-256")):
+        return PlainTextResponse(content="Forbidden", status_code=403)
+    try:
+        for entry in (json.loads(raw or b"{}").get("entry") or []):
+            for change in entry.get("changes") or []:
+                value = change.get("value") or {}
+                log.info("Meta webhook %s for %s: %s", change.get("field"), entry.get("id"),
+                         value.get("event") or "")
+    except Exception:
+        log.exception("Meta webhook parse failed")
+    return PlainTextResponse(content="ok")
 
 
 @router.get("/allowlist")

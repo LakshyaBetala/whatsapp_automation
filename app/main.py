@@ -18,7 +18,7 @@ from app import scheduler
 from app.config import settings
 from app import site
 from app.routers import (admin, internal, bills, businesses, clients, downloads, eod,
-                         health, license, mobile, ops, pay, tally, webhooks)
+                         health, license, mobile, ops, pay, tally, wa_connect, webhooks)
 
 logging.basicConfig(
     level=logging.INFO,
@@ -79,6 +79,7 @@ app.include_router(license.router)            # /license/heartbeat - server-auth
 app.include_router(ops.router)                # /ops - operator command center (health + subscriptions)
 app.include_router(mobile.router)             # /m - read-only mobile companion (PWA)
 app.include_router(pay.router)                # /pay/<token> - the customer's payment page
+app.include_router(wa_connect.router)         # /connect/whatsapp/<token> - Meta Embedded Signup v4
 app.include_router(downloads.router)          # /download - public software download page
 app.include_router(internal.router)            # /internal/* - localhost-only (WhatsApp manager)
 app.include_router(site.router)               # public marketing site: / , /how-it-works, /features, /pricing, /use-cases, sitemap, robots
@@ -143,7 +144,7 @@ def api_root():
 
 
 @app.get("/pay")
-def pay_page(plan: str = "pro"):
+def pay_page(plan: str = "pro", v: str = ""):
     """A tappable renewal-pay page. The renewal WhatsApp notice links here with an
     https URL (which WhatsApp DOES make clickable, unlike a raw upi:// scheme).
     Tapping opens this page, which then opens the owner's UPI app with ASVA's UPI
@@ -156,7 +157,7 @@ def pay_page(plan: str = "pro"):
     from app.config import settings
     from app.services.subscription import _plan_price
 
-    _plan, price = _plan_price(plan)
+    _plan, price = _plan_price(plan, v)          # v = price list; yearly if "2026-11"
     upi = (settings.operator_upi_id or "").strip()
     payee = (settings.operator_upi_name or "ASVA").strip()
     if not upi:

@@ -182,7 +182,7 @@ def _suggest_command(text: str, lang: str) -> str:
 # The bot number is also the founder's own WhatsApp, so only someone who clearly
 # asks about ASVA gets an automated message. English only, one pitch with a YES
 # call-to-action; a YES after it routes to the team.
-FREE_TRIAL_TEXT = "free for 14 days from the day you start"
+FREE_TRIAL_TEXT = "free for 15 days from the day you start"
 
 # "Asks about ASVA": the word ASVA plus a reason to want it, or a short message
 # that is mostly "ASVA" ("Hi ASVA", "ASVA?"). The website's WhatsApp button
@@ -227,7 +227,7 @@ def _lead_pitch() -> str:
 
 def _lead_interested() -> str:
     return ("Thank you! Our team will message you shortly to set up ASVA. "
-            "The first 14 days are free.")
+            "The first 15 days are free.")
 
 
 def _prospect_reply(db, from_number: str, text: str, upper: str) -> str:

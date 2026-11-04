@@ -19,6 +19,21 @@ class Settings(BaseSettings):
     aisensy_api_base: str = "https://backend.aisensy.com"
     aisensy_webhook_secret: str = ""
 
+    # --- Meta WhatsApp Cloud API: Embedded Signup v4 (app/services/meta_signup.py) ---
+    # All empty = the "Connect WhatsApp" page says it is not set up yet.
+    meta_app_id: str = ""
+    meta_app_secret: str = ""          # also verifies X-Hub-Signature-256 on /webhooks/meta
+    meta_config_id: str = ""           # Facebook Login for Business configuration ID
+    meta_graph_version: str = "v27.0"
+    # ASVA's own system user, given MANAGE on each shop's WhatsApp account at signup
+    # so later sends use ASVA's token and no shop token is ever stored.
+    meta_system_user_id: str = ""
+    meta_system_user_token: str = ""
+    # OFF until the Cloud API send/receive transport exists. Meta disables
+    # unofficial integrations when a number onboards, so connecting a live shop
+    # now would cut its current (Baileys) sending and replies.
+    meta_signup_enabled: bool = False
+
     # --- OpenWA (WhatsApp Node microservice, wa_service/ - port 3001) ---
     openwa_url: str = "http://localhost:3001"
     # Optional SECOND wa_service session (our company/platform number) used
@@ -84,7 +99,10 @@ class Settings(BaseSettings):
     # is suspended. Like a paid app: pay -> access continues; lapse -> a short
     # grace, then cut off. Max 3.
     subscription_grace_days: int = 3
-    trial_days: int = 14             # new shops: full features for 14 days from their start day
+    trial_days: int = 15             # new shops: full features for 15 days from their start day
+    # GST added to yearly-plan payments. 0 until Almmatix LLP has its GSTIN - GST
+    # may not be collected before registration. Then set GST_RATE_PCT=18.
+    gst_rate_pct: int = 0
     # Free pilot: while today <= this date (YYYY-MM-DD), EVERY business is treated
     # as active on the Pro tier - no suspension, no plan-limit block, no renewal
     # nagging. Matches the public "free pilot till 30 Sep 2026" promise. Set to ""

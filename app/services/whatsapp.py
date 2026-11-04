@@ -7,35 +7,106 @@ from __future__ import annotations
 
 import base64
 import logging
+import math
 import uuid
+from datetime import date, timedelta
 from typing import Optional
 
 import httpx
 
 from app.config import settings
 from app.db import require_db
-from app.models import PLAN_LIMITS, Lang, MessageType, Plan
+from app.models import (ADDON_MESSAGES, ADDON_PRICE, OWNER_MESSAGE_TYPES, PLAN_LIMITS,
+                        PRICE_YEARLY, TRIAL_MESSAGE_CAP, Lang, MessageType, Plan, plan_limits)
 
 log = logging.getLogger(__name__)
 
 
-async def _check_usage_and_increment(business_id: str, plan: Plan) -> bool:
-    """Atomically check plan limit and increment usage counter."""
-    db = require_db()
-    limit = PLAN_LIMITS[plan]["messages"]
-    result = db.rpc("increment_usage_if_allowed", {
-        "p_business_id": business_id,
-        "p_limit": limit,
-    }).execute()
+async def _check_usage_and_increment(business_id: str, plan: Plan,
+                                     limit: Optional[int] = None) -> dict:
+    """Atomically take one message from the month's allowance, then from add-ons.
 
-    if not result.data:
-        log.error("increment_usage_if_allowed returned no data for %s", business_id)
-        return False
+    Returns {"allowed", "count", "source": plan|addon|none}. consume_message_quota
+    (migration 066) spends add-on messages under the same row lock; before that
+    migration exists this falls back to increment_usage_if_allowed (no add-ons)."""
+    db = require_db()
+    limit = PLAN_LIMITS[plan]["messages"] if limit is None else limit
+    args = {"p_business_id": business_id, "p_limit": limit}
+    try:
+        result = db.rpc("consume_message_quota", args).execute()
+    except Exception:
+        result = db.rpc("increment_usage_if_allowed", args).execute()
 
     data = result.data
     if isinstance(data, list):
         data = data[0] if data else {}
-    return bool(data.get("allowed", False))
+    if not data:
+        log.error("usage check returned no data for %s", business_id)
+        return {"allowed": False, "source": "none"}
+    data = dict(data)
+    data.setdefault("source", "plan" if data.get("allowed") else "none")
+    return data
+
+
+def _quota_row(db, business_id: str) -> dict:
+    """The fields the send gate needs. price_version arrives with migration 066;
+    without it the shop reads as the monthly price list, i.e. unchanged."""
+    for cols in ("plan_expires_on, subscription_status, price_version",
+                 "plan_expires_on, subscription_status"):
+        try:
+            rows = (db.table("businesses").select(cols).eq("id", business_id)
+                    .limit(1).execute()).data
+            return rows[0] if rows else {}
+        except Exception:
+            continue
+    return {}
+
+
+def _trial_limit(db, business_id: str, biz: dict) -> int:
+    """A yearly-list trial gets TRIAL_MESSAGE_CAP messages in total. The usage
+    counter is monthly, so a trial that began last month counts last month too.
+    shortcut: assumes the default trial length; an ops-extended trial is still
+    capped per two months, so revisit if long trials become common."""
+    try:
+        start = (date.fromisoformat(str(biz.get("plan_expires_on"))[:10])
+                 - timedelta(days=settings.trial_days))
+    except (TypeError, ValueError):
+        return TRIAL_MESSAGE_CAP
+    month = date.today().replace(day=1)
+    if start >= month:
+        return TRIAL_MESSAGE_CAP
+    prev = (month - timedelta(days=1)).replace(day=1)
+    try:
+        rows = (db.table("usage").select("message_count").eq("business_id", business_id)
+                .eq("period_month", prev.isoformat()).limit(1).execute()).data or []
+    except Exception:
+        rows = []
+    used = int(rows[0].get("message_count") or 0) if rows else 0
+    return max(0, TRIAL_MESSAGE_CAP - used)
+
+
+async def _maybe_quota_alert(business_id: str, quota: dict, limit: int,
+                             price_version: Optional[str]) -> None:
+    """Tell a yearly-list owner once at 80% and once at 100% of the month's
+    messages. The counter moves by one under a row lock, so each mark is hit once."""
+    if price_version != PRICE_YEARLY or quota.get("source") != "plan" or limit <= 0:
+        return
+    count = int(quota.get("count") or 0)
+    if count not in (math.ceil(limit * 0.8), limit):
+        return
+    extra = f"{ADDON_MESSAGES:,} extra messages cost Rs {ADDON_PRICE} + GST."
+    team = "".join(ch for ch in (settings.product_team_number or "") if ch.isdigit())
+    ask = f"\nMessage us to add them: https://wa.me/{team}" if team else "\nMessage us to add them."
+    if count >= limit:
+        text = (f"ASVA: all {limit:,} WhatsApp messages for this month are used, so reminders "
+                f"pause until the 1st unless you add more. {extra}{ask}")
+    else:
+        text = (f"ASVA: {count:,} of your {limit:,} WhatsApp messages this month are used. "
+                f"{extra}{ask}")
+    try:
+        await notify_owner(business_id, text, template_name="quota_alert")
+    except Exception:
+        log.exception("quota alert failed for %s", business_id)
 
 
 
@@ -85,17 +156,11 @@ async def send_message(
 
     # ── 0. Subscription gate - the server-side "license check" ────────
     from app.services import subscription as subs
-    biz_row = (
-        db.table("businesses")
-        .select("plan_expires_on")
-        .eq("id", business_id)
-        .limit(1)
-        .execute()
-    )
-    if biz_row.data:
+    biz = _quota_row(db, business_id)
+    if biz:
         # live_status = 'active' for everyone during the free pilot, so nobody is
         # suspended while the pilot runs.
-        status = subs.live_status(biz_row.data[0].get("plan_expires_on"))
+        status = subs.live_status(biz.get("plan_expires_on"))
         if status == "suspended" and message_type != MessageType.owner_alert:
             log.warning("Business %s suspended - send blocked", business_id)
             db.table("messages").insert({
@@ -111,11 +176,22 @@ async def send_message(
             }).execute()
             return {"sent": False, "reason": "subscription_suspended"}
 
-    # ── 1. Atomic plan-limit check ────────────────────────────────────
+    # ── 1. Atomic allowance check (customer-facing sends only) ────────
+    # Owner messages come from ASVA's number and never use the shop's allowance.
     # During the free pilot every business gets Pro-tier limits.
-    plan_for_limit = Plan.pro if subs.free_pilot_active() else plan
-    allowed = await _check_usage_and_increment(business_id, plan_for_limit)
-    if not allowed:
+    if message_type in OWNER_MESSAGE_TYPES:
+        quota = {"allowed": True, "source": "owner"}
+        limit = 0
+    else:
+        version = biz.get("price_version") if biz else None
+        plan_for_limit = Plan.pro if subs.free_pilot_active() else plan
+        limit = int(plan_limits(plan_for_limit, version)["messages"])
+        if version == PRICE_YEARLY and (biz or {}).get("subscription_status") == "trial":
+            limit = _trial_limit(db, business_id, biz)
+        quota = await _check_usage_and_increment(business_id, plan_for_limit, limit)
+        if quota.get("allowed"):
+            await _maybe_quota_alert(business_id, quota, limit, version)
+    if not quota.get("allowed"):
         log.warning("Plan limit reached for business %s - skipping send", business_id)
         db.table("messages").insert({
             "business_id": business_id,

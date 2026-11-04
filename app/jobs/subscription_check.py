@@ -15,7 +15,7 @@ from __future__ import annotations
 import logging
 
 from app.db import require_db
-from app.models import PLAN_LABELS, PLAN_LIMITS, recommend_plan
+from app.models import PLAN_LABELS, plan_limits, price_text, recommend_plan
 from app.services import subscription as subs
 from app.services import whatsapp
 from app.services.license import active_debtor_count
@@ -30,11 +30,11 @@ async def run() -> None:
         log.info("Subscription check skipped - free pilot active")
         return
     db = require_db()
-    biz_resp = (
-        db.table("businesses")
-        .select("id, business_name, plan, subscription_status, plan_expires_on")
-        .execute()
-    )
+    cols = "id, business_name, plan, subscription_status, plan_expires_on"
+    try:   # price_version arrives with migration 066
+        biz_resp = db.table("businesses").select(cols + ", price_version").execute()
+    except Exception:
+        biz_resp = db.table("businesses").select(cols).execute()
 
     for biz in biz_resp.data or []:
         try:
@@ -42,7 +42,8 @@ async def run() -> None:
             live = subs.effective_status(biz.get("plan_expires_on"))
             left = subs.days_left(biz.get("plan_expires_on"))
             name = biz.get("business_name") or "Your shop"
-            pay = subs.renewal_payment_line(biz.get("plan"))
+            version = biz.get("price_version")
+            pay = subs.renewal_payment_line(biz.get("plan"), version)
             tail = ("\n\n" + pay) if pay else ""
 
             # Free trial: on day 5 and day 7 name the plan this shop's debtor
@@ -51,12 +52,12 @@ async def run() -> None:
             if stored == "trial" and left in (2, 0):
                 n = active_debtor_count(db, biz["id"])
                 rec = recommend_plan(n)
-                price = PLAN_LIMITS[rec].get("price", 0)
+                price = price_text(rec, version)
                 when = "today" if left == 0 else "in 2 days"
-                plan_line = (f"your plan is {PLAN_LABELS[rec]} at Rs {price:,} a month "
-                             f"(covers {PLAN_LIMITS[rec]['debtors']:,} debtors)"
+                plan_line = (f"your plan is {PLAN_LABELS[rec]} at {price} "
+                             f"(covers {plan_limits(rec, version)['debtors']:,} debtors)"
                              if price else "message us for a Custom plan")
-                rec_pay = subs.renewal_payment_line(rec.value)
+                rec_pay = subs.renewal_payment_line(rec.value, version)
                 await whatsapp.notify_owner(
                     biz["id"],
                     f"{name}: your ASVA free trial ends {when}. You have {n:,} active "
