@@ -59,16 +59,14 @@ Sales kit (WhatsApp cost, Meta steps, reseller terms, messages, leads):
 
 ## This week (9-13 November)
 
-0. **Put the new website live.** It is committed and pushed to GitHub (e9a3fb9) but
-   Cloudflare refused the deploy: wrangler on this laptop is logged in as
-   lakshbetala15@gmail.com, and tryasva.com lives in the **Almmatix** Cloudflare
-   account. In `C:\Users\laksh\asva-website` run `npx wrangler logout`, then
-   `npx wrangler login` **as the Almmatix account**, then
-   `npx wrangler@4 pages deploy . --project-name asva --branch main`.
-   Then run migrations **065 and 066** in Supabase and deploy the app, so the new
-   prices, caps and add-ons apply to new shops.
-   From then on, answer every "free Money Stuck Report" request by hand within a
+0. **Done 5 Nov:** the new website is live, migrations 065 and 066 ran, and the
+   app is deployed - new shops get the yearly prices, caps and add-ons; the 13
+   existing shops keep theirs. Open the Command Center once and check WhatsApp
+   shows connected (the update restarted it).
+   From now on, answer every "free Money Stuck Report" request by hand within a
    working day, and every "partner program" message the same day.
+   When a trial shop pays: `POST /license/renew` - it now marks the shop active
+   and gives a yearly shop 365 days.
 1. Register the business (Almmatix LLP + GST) - Meta verification needs it.
 2. Start Meta business verification (takes up to 10 working days).
 3. Start the Meta Cloud API connection (plan: `AUDIT-2026-11-05-uae.md` section 6, item 7).
