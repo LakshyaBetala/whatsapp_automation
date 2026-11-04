@@ -29,7 +29,7 @@ from fastapi.responses import PlainTextResponse
 
 from app.config import settings
 from app.db import require_db, get_client
-from app.services import bot, meta_signup
+from app.services import bot, cloud_api, meta_signup
 from app.services.bot import _match_row
 
 log = logging.getLogger(__name__)
@@ -62,7 +62,7 @@ def _token_is_a_business(agent_token: str | None) -> bool:
         return False
 
 
-def _record_inbound(db, sender: str, message_id: str) -> None:
+def _record_inbound(db, sender: str, message_id: str, business_id: str | None = None) -> None:
     """Persist the inbound messageId so the dedup check above actually works.
 
     Without this row, WhatsApp redelivering the same message (e.g. Baileys
@@ -72,8 +72,9 @@ def _record_inbound(db, sender: str, message_id: str) -> None:
     Best-effort: never let bookkeeping break the webhook.
     """
     try:
-        biz = _match_row(db, "businesses", "id", sender)
-        business_id = biz["id"] if biz else None
+        if not business_id:
+            biz = _match_row(db, "businesses", "id", sender)
+            business_id = biz["id"] if biz else None
         if not business_id:
             client = _match_row(db, "clients", "business_id", sender)
             business_id = client["business_id"] if client else None
@@ -155,24 +156,59 @@ def meta_verify(
     return verify_webhook(hub_mode, hub_verify_token, hub_challenge)
 
 
+async def _cloud_inbound(db, m: dict) -> None:
+    """One customer message on a connected shop's number: the same silent
+    reply capture as the Baileys path (PAID, screenshot, promise -> the owner's
+    Payments tab), limited to that shop's customers. Never replies."""
+    business_id = cloud_api.business_for(db, m["phone_number_id"])
+    if not business_id or not m.get("from") or not m.get("id"):
+        return
+    if (db.table("messages").select("id").eq("aisensy_message_id", m["id"])
+            .limit(1).execute()).data:
+        return                                        # Meta redelivered it
+    media = None
+    if m.get("media_id"):
+        media = cloud_api.media_b64(await cloud_api.download_media(m["media_id"]))
+    if not media and not (m.get("text") or "").strip():
+        return
+    await bot.handle(m["from"], (m.get("text") or "").strip(), media_b64=media,
+                     media_type=m.get("media_type") or "image/jpeg", channel="shop",
+                     business_id=business_id)
+    _record_inbound(db, m["from"], m["id"], business_id=business_id)
+
+
 @router.post("/meta")
 async def meta_inbound(request: Request):
-    """Signed by Meta (X-Hub-Signature-256). account_update fires when a shop
-    finishes Embedded Signup. Messages and statuses are only logged until the
-    Cloud API transport replaces Baileys - which is why settings.
-    meta_signup_enabled stays off. Always 200 once the signature checks out, so
-    Meta never retries."""
+    """Signed by Meta (X-Hub-Signature-256). Customer messages and delivery
+    statuses for shops connected through Embedded Signup; other fields
+    (account_update, the owner's own app messages) are only logged. Does
+    nothing beyond logging while settings.meta_signup_enabled is off. Always
+    200 once the signature checks out, so Meta never retries."""
     raw = await request.body()
     if not meta_signup.signature_ok(raw, request.headers.get("x-hub-signature-256")):
         return PlainTextResponse(content="Forbidden", status_code=403)
     try:
-        for entry in (json.loads(raw or b"{}").get("entry") or []):
+        body = json.loads(raw or b"{}")
+        for entry in body.get("entry") or []:
             for change in entry.get("changes") or []:
-                value = change.get("value") or {}
-                log.info("Meta webhook %s for %s: %s", change.get("field"), entry.get("id"),
-                         value.get("event") or "")
+                if change.get("field") != "messages":
+                    log.info("Meta webhook %s for %s: %s", change.get("field"), entry.get("id"),
+                             (change.get("value") or {}).get("event") or "")
+        if settings.meta_signup_enabled:
+            inbound, statuses = cloud_api.parse_webhook(body)
+            db = require_db() if inbound or statuses else None
+            for s in statuses:
+                try:
+                    cloud_api.apply_status(db, s)
+                except Exception:
+                    log.warning("Status update for %s failed", s.get("id"), exc_info=True)
+            for m in inbound:
+                try:
+                    await _cloud_inbound(db, m)
+                except Exception:
+                    log.exception("Cloud inbound %s failed", m.get("id"))
     except Exception:
-        log.exception("Meta webhook parse failed")
+        log.exception("Meta webhook processing failed")
     return PlainTextResponse(content="ok")
 
 

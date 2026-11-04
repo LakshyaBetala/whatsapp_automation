@@ -111,12 +111,23 @@ earns the Rs 2,999) runs the signup **with** the owner:
 
 **To switch on:** run migrations 065 and 066 in Supabase, deploy the app.
 
-**Not built (next project): the Cloud API send/receive transport.** Every
-customer message must become an approved utility template with fixed fields
-(bill, reminder, promise follow-up), created in each shop's WhatsApp account at
-signup; replies and delivery statuses come back through `/webhooks/meta`. It can
-only be tested against a live WhatsApp Business account, so it starts after Meta
-verification.
+**Cloud API send/receive transport - BUILT 5 Nov 2026** (`app/services/cloud_api.py`,
+`test_cloud_api.py` - 15 tests; full suite 1,294 passed). Off while
+`META_SIGNUP_ENABLED=false`; then, for a shop with a `wa_cloud_accounts` row:
+- signup submits two English UTILITY templates to the shop's account for Meta's
+  review: `asva_payment_reminder` and `asva_new_bill` (fixed wording, five
+  single-line fields, the last one the pay link / bank details / cash line)
+- reminders and bill notices go out as those templates, from the server, not the
+  outbox. The discount and closing lines stay out (they would make it marketing);
+  the QR stays out (the pay link holds it)
+- any other customer send (formal letter, etc.) goes as plain text, which Meta
+  only delivers within 24 hours of the customer's last message
+- `/webhooks/meta` feeds replies and payment screenshots into the same silent
+  capture as Baileys, limited to that shop's customers, once each; delivery
+  receipts move `messages.delivery_status` to delivered / read / failed
+
+**Not built yet:** Hinglish template versions, a promise follow-up template and a
+formal-letter template. Test against a live account before the pilot.
 
 ## 4a. Caps - the original design notes
 
@@ -174,8 +185,9 @@ current (Baileys) sending and replies before the Cloud API transport exists.
 6. Create a system user, put its id and token in `META_SYSTEM_USER_ID` /
    `META_SYSTEM_USER_TOKEN`; app id and secret in `META_APP_ID` / `META_APP_SECRET`.
 7. Run migration 065.
-8. **Build the Cloud API transport (send + receive) - not built.** Only then set
-   `META_SIGNUP_ENABLED=true` and connect one shop as a pilot.
+8. The Cloud API transport is built (section 4). Set `META_SIGNUP_ENABLED=true`
+   and connect one shop as a pilot; wait for both templates to show "Approved" in
+   that shop's WhatsApp Manager before its first reminder day.
 
 ## 6. Not verified
 

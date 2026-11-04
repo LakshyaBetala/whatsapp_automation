@@ -16,6 +16,7 @@ import httpx
 
 from app.config import settings
 from app.db import require_db
+from app.services import cloud_api
 from app.models import (ADDON_MESSAGES, ADDON_PRICE, OWNER_MESSAGE_TYPES, PLAN_LIMITS,
                         PRICE_YEARLY, TRIAL_MESSAGE_CAP, Lang, MessageType, Plan, plan_limits)
 
@@ -139,8 +140,11 @@ async def send_message(
     template_name: str = "openwa_custom",
     channel: str = "shop",
     priority: bool = False,
+    cloud_template: Optional[tuple[str, list[str]]] = None,
 ) -> dict:
-    """Send a WhatsApp message via OpenWA.
+    """Send a WhatsApp message via OpenWA, or via Meta's Cloud API for a shop
+    connected through Embedded Signup (``cloud_template`` = (name, fields); see
+    services/cloud_api.py).
 
     channel: "shop" = the business's own number (customer-facing);
     "platform" = our company number (owner-facing: digest/alerts) -
@@ -205,6 +209,31 @@ async def send_message(
             "cost": 0,
         }).execute()
         return {"sent": False, "reason": "limit_reached"}
+
+    # ── 1b. Shops on Meta's Cloud API ─────────────────────────────────
+    # Their number is off Baileys, so customer sends go through Meta: the
+    # approved utility template when the caller has one, else plain text, which
+    # Meta only delivers within 24 hours of the customer's last message.
+    if settings.meta_signup_enabled and channel == "shop":
+        account = cloud_api.account_for(db, business_id)
+        if account:
+            wamid, fail_reason = await cloud_api.send(account, to_number, cloud_template,
+                                                      text=message_text)
+            status = "sent" if wamid else "failed"
+            row = db.table("messages").insert({
+                "business_id": business_id,
+                "client_id": client_id,
+                "bill_id": bill_id,
+                "type": message_type.value,
+                "reminder_day": reminder_day,
+                "template_name": cloud_template[0] if cloud_template else template_name,
+                "language": language.value,
+                "aisensy_message_id": wamid,   # status webhooks find the row by this
+                "delivery_status": status,
+                "cost": 0,
+            }).execute()
+            return {"sent": bool(wamid), "message_id": wamid, "delivery_status": status,
+                    "reason": fail_reason, "db_id": row.data[0]["id"] if row.data else None}
 
     # ── 2. OpenWA API call ───────────────────────────────────────────
     payload = {
@@ -348,6 +377,7 @@ async def send_template(
     image_filename: Optional[str] = None,
     channel: str = "shop",
     priority: bool = False,
+    cloud_template: Optional[tuple[str, list[str]]] = None,
 ) -> dict:
     """Template-shaped send used by jobs and routers.
 
@@ -389,6 +419,7 @@ async def send_template(
         template_name=campaign_name,
         channel=channel,
         priority=priority,
+        cloud_template=cloud_template,
     )
 
 

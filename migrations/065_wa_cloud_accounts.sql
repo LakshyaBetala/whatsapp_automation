@@ -14,3 +14,7 @@ CREATE TABLE IF NOT EXISTS wa_cloud_accounts (
 
 COMMENT ON TABLE wa_cloud_accounts IS
   'Shops connected to the WhatsApp Cloud API via Embedded Signup. One row per shop.';
+
+-- Deny the public anon key, as every ASVA table does (037_rls_lockdown.sql); the
+-- app's service-role key bypasses RLS.
+ALTER TABLE public.wa_cloud_accounts ENABLE ROW LEVEL SECURITY;

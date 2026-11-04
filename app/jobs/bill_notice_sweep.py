@@ -16,8 +16,9 @@ from decimal import Decimal
 
 from app.db import get_client
 from app.models import Lang, MessageType, Plan
-from app.services import upi, whatsapp
+from app.services import cloud_api, upi, whatsapp
 from app.services.bill_notices import compose
+from app.services.templates import inr
 
 log = logging.getLogger(__name__)
 
@@ -84,10 +85,14 @@ async def _send_group(db, business_id: str, client_id: str) -> None:
     except ValueError:
         plan = Plan.starter
 
+    shop = clean_business(biz.get("business_name") or "")
+    cloud = (cloud_api.NEW_BILL, cloud_api.bill_params(
+        client.get("name") or "Customer", shop, bills, inr(total), cloud_api.pay_line(pay, link)))
     result = await whatsapp.send_message(
         business_id=business_id, to_number=client["whatsapp_number"], message_text=text,
         plan=plan, message_type=MessageType.invoice, client_id=client_id,
-        bill_id=bills[0]["id"], language=lang, template_name="bill_notice", priority=True)
+        bill_id=bills[0]["id"], language=lang, template_name="bill_notice", priority=True,
+        cloud_template=cloud)
     if result.get("sent") or result.get("queued"):
         return mark({"status": "sent", "sent_at": _now().isoformat(),
                      "message_db_id": result.get("db_id")})

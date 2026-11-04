@@ -10,7 +10,8 @@ the order Meta's Embedded Signup docs give:
      uses ASVA's one token and the shop's token is never stored (the database
      has no row-level security),
   4. register the number for Cloud API - skipped for a WhatsApp Business app
-     number (coexistence), which Meta says is already registered.
+     number (coexistence), which Meta says is already registered,
+  5. submit ASVA's two utility templates (cloud_api.TEMPLATES) for review.
 Then it records the ids on the shop.
 
 Bundled messaging (Multi-Partner Solution) needs nothing here: the shop signs up
@@ -31,6 +32,7 @@ from typing import Optional
 import httpx
 
 from app.config import settings
+from app.services import cloud_api
 
 log = logging.getLogger(__name__)
 
@@ -144,6 +146,9 @@ async def complete_signup(db, business_id: str, *, code: str, waba_id: str,
             if r.status_code != 200:
                 raise SignupError("Could not switch your number on for WhatsApp's official system. "
                                   + _graph_error(r))
+
+        # 5. ASVA's reminder and bill templates, for Meta to review (never fails the signup)
+        templates = await cloud_api.provision_templates(http, waba_id, token)
     finally:
         if own:
             await http.aclose()
@@ -153,7 +158,8 @@ async def complete_signup(db, business_id: str, *, code: str, waba_id: str,
            "two_step_pin": pin, "status": "connected"}
     db.table("wa_cloud_accounts").upsert(row, on_conflict="business_id").execute()
     log.info("Meta signup done for %s (waba %s, coexistence=%s)", business_id, waba_id, coexistence)
-    return {"ok": True, "coexistence": coexistence, "registered": not coexistence}
+    return {"ok": True, "coexistence": coexistence, "registered": not coexistence,
+            "templates": templates}
 
 
 def signature_ok(raw_body: bytes, header: Optional[str]) -> bool:

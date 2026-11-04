@@ -99,7 +99,8 @@ def test_coexistence_signup_skips_register_and_never_stores_the_token():
     http, db = FakeHTTP(), FakeDB()
     out = run(meta_signup.complete_signup(db, BIZ, code="CODE", waba_id=WABA, phone_number_id=PHONE,
                                           event=meta_signup.COEXISTENCE, http=http))
-    assert out == {"ok": True, "coexistence": True, "registered": False}
+    assert out["ok"] and out["coexistence"] is True and out["registered"] is False
+    assert set(out["templates"].values()) == {"submitted"}       # both sent for review
     urls = [c[1] for c in http.calls]
     assert urls[0].endswith("/oauth/access_token")
     assert any(u.endswith(f"/{WABA}/subscribed_apps") for u in urls)

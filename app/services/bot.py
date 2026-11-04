@@ -27,7 +27,7 @@ from app.db import require_db
 from app.models import DEFAULT_CREDIT_DAYS, Lang, MessageType, Plan, plan_has_bot
 from app.services import checkpoint, i18n, names, promises, proof, replies
 from app.services import payments as payments_service
-from app.services import upi, whatsapp
+from app.services import cloud_api, upi, whatsapp
 from app.services.templates import apply_discount, inr
 
 
@@ -355,7 +355,7 @@ def _clients_by_number(db, from_number: str) -> list[dict]:
 
 async def _handle_shop_inbound(
     db, from_number: str, text: str,
-    media_b64: str | None, media_type: str,
+    media_b64: str | None, media_type: str, business_id: str | None = None,
 ) -> str:
     """Everything the shop's OWN (customer-facing) WhatsApp is allowed to do.
 
@@ -377,6 +377,8 @@ async def _handle_shop_inbound(
     text = (text or "").strip()
     upper = text.upper()
     candidates = _clients_by_number(db, from_number)
+    if business_id:
+        candidates = [c for c in candidates if c.get("business_id") == business_id]
     if not candidates:
         log.info("Shop inbound from unknown number %s: ignored (no reply)", from_number)
         return ""
@@ -479,6 +481,7 @@ async def handle(
     media_b64: str | None = None,
     media_type: str = "image/jpeg",
     channel: str = "shop",
+    business_id: str | None = None,
 ) -> str:
     """Route an inbound WhatsApp message to the right handler.
 
@@ -487,6 +490,8 @@ async def handle(
         text: Message body, already stripped.
         channel: Which number received this - "shop" (customer-facing) or
             "bot" (the ASVA assistant number, which is strictly owner-only).
+        business_id: the shop whose number received it, when known (Cloud API
+            webhooks say which number); limits matching to that shop's customers.
 
     Returns:
         Reply text to send back (via AiSensy or log in dev mode). On the SHOP
@@ -500,7 +505,8 @@ async def handle(
     # screenshot / promise into the owner's Payments tab and nudges the owner.
     # Owner commands live on the bot number only. See _handle_shop_inbound.
     if channel == "shop":
-        return await _handle_shop_inbound(db, from_number, text, media_b64, media_type)
+        return await _handle_shop_inbound(db, from_number, text, media_b64, media_type,
+                                          business_id=business_id)
 
     upper = text.upper().strip()
 
@@ -1675,7 +1681,7 @@ async def _send_consolidated_reminder(business: dict, entry: dict, *, priority: 
     from app.services.batches import batch_payment
     pay = batch_payment(business, batch)
     vpa, bank = pay["vpa"], pay["bank"]
-    qr_b64 = None
+    qr_b64 = pay_link = None
 
     def _upi_lines() -> list[str]:
         """Payment heading + a TAPPABLE link (+ a QR line when one attaches).
@@ -1686,14 +1692,14 @@ async def _send_consolidated_reminder(business: dict, entry: dict, *, priority: 
         pay page instead; it holds the real UPI button, the QR and the bank
         details. The QR still rides along for anyone who prefers to scan.
         """
-        nonlocal qr_b64
+        nonlocal qr_b64, pay_link
         # The reference is what the shop sees on its bank statement, so make it
         # the invoice number when there is exactly one bill.
         ref = (str(bills[0].get("invoice_number") or "").strip()
                if len(bills) == 1 else f"{len(bills)} bills")
         qr_b64 = upi.qr_png_base64(upi.upi_link(vpa, biz_name, pay_amount, ref))
-        link = upi.pay_page_url(business["id"], pay_amount, ref,
-                                client_id=client.get("id"))
+        link = pay_link = upi.pay_page_url(business["id"], pay_amount, ref,
+                                           client_id=client.get("id"))
         out = [("Pay online (UPI, GPay, PhonePe or bank transfer):"
                 if en else "Online payment (UPI, GPay, PhonePe ya bank transfer):"), link]
         if qr_b64:
@@ -1760,6 +1766,10 @@ async def _send_consolidated_reminder(business: dict, entry: dict, *, priority: 
         image_base64=qr_b64,
         image_filename="payment_qr.png",
         priority=priority,   # owner pressed Send Now / typed REMIND -> deliver now
+        # Cloud API shops: the utility template. No discount or closing line -
+        # either would make Meta bill it as marketing.
+        cloud_template=(cloud_api.REMINDER, cloud_api.reminder_params(
+            name, biz_name, inr(total), bills, cloud_api.pay_line(pay, pay_link), today)),
     )
     # The sweep links its cadence markers to the real message (markers.settle).
     entry["db_id"] = result.get("db_id")
