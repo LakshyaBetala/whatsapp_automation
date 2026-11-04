@@ -19,7 +19,7 @@ from pydantic import BaseModel
 
 from app.config import settings
 from app.db import require_db
-from app.models import Plan
+from app.models import PRICE_YEARLY, Plan
 from app.services import i18n
 from app.services import license as lic
 from app.services import outbox
@@ -309,7 +309,8 @@ class RenewPayload(BaseModel):
     agent_token: Optional[str] = None
     license_key: Optional[str] = None
     business_id: Optional[str] = None
-    months: float = 1                 # 30-day cycles to add (fractions ok)
+    months: Optional[float] = None    # 30-day cycles to add (fractions ok); default:
+                                      # 1, or a full year (365 days) for a yearly-price shop
     plan: Optional[str] = None        # optionally move the plan tier
 
 
@@ -323,7 +324,8 @@ def renew(payload: RenewPayload):
     _require_admin(payload.admin_key)
     db = require_db()
 
-    sel = "id, business_name, plan, plan_expires_on, license_key, machine_id, agent_version"
+    sel = ("id, business_name, plan, plan_expires_on, license_key, machine_id, agent_version, "
+           "price_version")
     q = db.table("businesses").select(sel)
     if payload.agent_token:
         q = q.eq("agent_token", payload.agent_token)
@@ -338,17 +340,23 @@ def renew(payload: RenewPayload):
         raise HTTPException(status_code=404, detail="Business not found")
     biz = r.data[0]
 
-    if payload.months <= 0 or payload.months > 60:
+    months = payload.months
+    if months is None:
+        months = (365 / settings.subscription_cycle_days
+                  if biz.get("price_version") == PRICE_YEARLY else 1)
+    if months <= 0 or months > 60:
         raise HTTPException(status_code=400, detail="months must be between 0 and 60")
 
-    update: dict = {}
+    # Paying ends the trial: a shop left marked 'trial' would keep the yearly
+    # trial's 500-message cap and later get "your free trial ends" notices.
+    update: dict = {"subscription_status": "active"}
     if payload.plan:
         try:
             update["plan"] = Plan(payload.plan).value
         except ValueError:
             raise HTTPException(status_code=400,
                                 detail=f"Unknown plan '{payload.plan}'. Use starter/growth/pro/max.")
-    new_expiry = lic.renew_expiry(biz.get("plan_expires_on"), payload.months)
+    new_expiry = lic.renew_expiry(biz.get("plan_expires_on"), months)
     update["plan_expires_on"] = new_expiry.isoformat()
     db.table("businesses").update(update).eq("id", biz["id"]).execute()
 
@@ -361,7 +369,7 @@ def renew(payload: RenewPayload):
 class TrialPayload(BaseModel):
     admin_key: str
     business_id: str
-    days: Optional[int] = None        # default: settings.trial_days (14)
+    days: Optional[int] = None        # default: settings.trial_days (15)
 
 
 @router.post("/trial")
@@ -409,7 +417,7 @@ def renew_until(payload: RenewUntilPayload):
         until = _dt.date.fromisoformat(payload.until[:10])
     except (ValueError, TypeError):
         raise HTTPException(status_code=400, detail="until must be YYYY-MM-DD")
-    update: dict = {"plan_expires_on": until.isoformat()}
+    update: dict = {"plan_expires_on": until.isoformat(), "subscription_status": "active"}
     if payload.plan:
         try:
             update["plan"] = Plan(payload.plan).value

@@ -83,8 +83,10 @@ def register_business(payload: BusinessRegister):
     # Generate agent token
     agent_token = secrets.token_urlsafe(32)
 
-    # Create business - 30-day subscription clock starts now
+    # Create business - the free trial (settings.trial_days, 15) starts now,
+    # the same length the website and license.create_business promise.
     from datetime import timedelta
+    from app.config import settings
     biz_resp = (
         db.table("businesses")
         .insert({
@@ -95,7 +97,7 @@ def register_business(payload: BusinessRegister):
             "tally_company_name": payload.tally_company_name,
             "agent_token": agent_token,
             "subscription_status": "trial",
-            "plan_expires_on": (date.today() + timedelta(days=30)).isoformat(),
+            "plan_expires_on": (date.today() + timedelta(days=settings.trial_days)).isoformat(),
         })
         .execute()
     )

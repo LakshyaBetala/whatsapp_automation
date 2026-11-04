@@ -13,6 +13,8 @@ parameter order in sync when you submit templates to Meta.
 """
 from __future__ import annotations
 
+from datetime import date as _date, timedelta as _timedelta
+
 from app.models import Lang
 
 
@@ -47,6 +49,35 @@ def inr(amount) -> str:
         return str(amount)
     d = inr_digits(amount)
     return ("-" + "₹" + d[1:]) if d.startswith("-") else ("₹" + d)
+
+
+_MONTHS = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split()
+
+
+def days_late(bill: dict, today: _date) -> int:
+    """Days past the bill's due date; negative while it is not due yet. A bill
+    with no due date is due on its invoice date, as the reminder sweep treats it."""
+    raw = bill.get("due_date") or bill.get("invoice_date")
+    try:
+        return (today - _date.fromisoformat(str(raw)[:10])).days
+    except (TypeError, ValueError):
+        return 0
+
+
+def due_status(bill: dict, today: _date, en: bool = True) -> str:
+    """Where a bill stands against its due date: 'due 20 Nov', 'due today' or
+    '12 days overdue'. A customer inside their credit period is not late, so a
+    reminder must never call a not-yet-due bill outstanding by its age."""
+    late = days_late(bill, today)
+    if late < 0:
+        due = today + _timedelta(days=-late)
+        when = f"{due.day} {_MONTHS[due.month - 1]}"     # not %b: that follows the OS locale
+        return f"due {when}" if en else f"{when} tak due"
+    if late == 0:
+        return "due today" if en else "aaj due"
+    if en:
+        return f"{late} day{'s' if late != 1 else ''} overdue"
+    return f"{late} din se overdue"
 
 
 def balance_confirm_text(shop: str, amount, *, en: bool = False) -> str:

@@ -70,8 +70,12 @@ def test_reminder_fields():
     one = [{"invoice_number": "4021", "invoice_date": "2026-10-24"}]
     two = one + [{"invoice_number": "3990", "invoice_date": "2026-09-26"}]
     p = cloud_api.reminder_params("Ramesh", "Gupta Electricals", "₹18,400", one, "Pay online: x", today)
-    assert p == ["Ramesh", "Gupta Electricals", "₹18,400", "invoice 4021 (12 days)", "Pay online: x"]
-    assert cloud_api.reminder_params("R", "G", "₹1", two, "x", today)[3] == "2 invoices, the oldest 40 days"
+    assert p == ["Ramesh", "Gupta Electricals", "₹18,400", "invoice 4021 (12 days overdue)",
+                 "Pay online: x"]
+    assert cloud_api.reminder_params("R", "G", "₹1", two, "x", today)[3] == \
+        "2 invoices, the oldest 40 days overdue"
+    not_due = [dict(one[0], due_date="2026-11-20")]
+    assert cloud_api.reminder_params("R", "G", "₹1", not_due, "x", today)[3] == "invoice 4021 (due 20 Nov)"
 
 
 def test_pay_line_follows_the_collection_method():

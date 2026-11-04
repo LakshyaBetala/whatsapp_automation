@@ -155,9 +155,14 @@ def pay_page(plan: str = "pro", v: str = ""):
     from urllib.parse import quote
     from fastapi.responses import HTMLResponse
     from app.config import settings
+    from app.models import PLAN_LABELS, PRICE_YEARLY
     from app.services.subscription import _plan_price
 
     _plan, price = _plan_price(plan, v)          # v = price list; yearly if "2026-11"
+    yearly = v == PRICE_YEARLY
+    what = f"{PLAN_LABELS.get(_plan, _plan.value)} plan, {'1 year' if yearly else '1 month'}"
+    if yearly and settings.gst_rate_pct:
+        what += f", incl. {settings.gst_rate_pct}% GST"
     upi = (settings.operator_upi_id or "").strip()
     payee = (settings.operator_upi_name or "ASVA").strip()
     if not upi:
@@ -170,7 +175,7 @@ def pay_page(plan: str = "pro", v: str = ""):
     esc_upi, esc_link = escape(upi), escape(link, quote=True)
     html = f"""<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Renew ASVA</title><style>
+<title>Pay for ASVA</title><style>
  body{{font-family:'SF Pro Display','Helvetica Neue',system-ui,sans-serif;background:#F7F6F3;color:#2F3437;margin:0;
   display:flex;min-height:100vh;align-items:center;justify-content:center;padding:20px}}
  .card{{background:#fff;border:1px solid #EAEAEA;border-radius:16px;padding:28px 24px;max-width:360px;width:100%;text-align:center}}
@@ -183,9 +188,9 @@ def pay_page(plan: str = "pro", v: str = ""):
  .upi b{{user-select:all}}
 </style></head><body>
  <div class="card">
-   <div class="sub">Renew ASVA</div>
+   <div class="sub">Pay for ASVA</div>
    <div class="amt">&#8377;{price:,}</div>
-   <div class="sub">{escape(payee)} plan</div>
+   <div class="sub">{escape(what)}</div>
    <a class="pay" id="pay" href="{esc_link}">Pay with any UPI app</a>
    <div class="upi">Or pay this UPI id in your app:<br><b>{esc_upi}</b></div>
  </div>

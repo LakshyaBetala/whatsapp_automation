@@ -28,7 +28,7 @@ from app.models import DEFAULT_CREDIT_DAYS, Lang, MessageType, Plan, plan_has_bo
 from app.services import checkpoint, i18n, names, promises, proof, replies
 from app.services import payments as payments_service
 from app.services import cloud_api, upi, whatsapp
-from app.services.templates import apply_discount, inr
+from app.services.templates import apply_discount, days_late, due_status, inr
 
 
 async def _forward_to_team(business_id: str, business_name: str, from_number: str, message: str) -> str:
@@ -1642,8 +1642,19 @@ async def _send_consolidated_reminder(business: dict, entry: dict, *, priority: 
     batch = resolve_batch(business, client.get("reminder_batch"))
     en = batch["lang"] == "english"
 
-    def _age(b) -> int:
-        return (today - date.fromisoformat(str(b["invoice_date"]))).days
+    # Each bill is described against its DUE date ("due 20 Nov", "due today",
+    # "12 days overdue"). It used to be its age since the invoice - "Rs 18,400
+    # outstanding (3 days)" - which reads as late to a buyer still inside the
+    # credit period the shop gave them.
+    def _st(b) -> str:
+        return due_status(b, today, en)
+
+    def _amount_line(no, amount_text, b) -> str:
+        if days_late(b, today) > 0:
+            return (f"Invoice {no}: {amount_text} outstanding ({_st(b)})." if en
+                    else f"Bill {no} ka {amount_text} baaki hai ({_st(b)}).")
+        return (f"Invoice {no}: {amount_text}, {_st(b)}." if en
+                else f"Bill {no} ka {amount_text} {_st(b)} hai.")
 
     # Tone is DELIBERATELY constant and polite on every cadence send. ASVA never
     # escalates the tone on its own - a firmer, formal message goes out ONLY when
@@ -1654,11 +1665,11 @@ async def _send_consolidated_reminder(business: dict, entry: dict, *, priority: 
         lines = [f"Dear {name},", f"A payment reminder from {biz_name}.", ""]
         if len(bills) == 1:
             b = bills[0]
-            lines.append(f"Invoice {b.get('invoice_number') or '-'}: {inr(total)} outstanding ({_age(b)} days).")
+            lines.append(_amount_line(b.get('invoice_number') or '-', inr(total), b))
         else:
             lines.append(f"You have {len(bills)} pending invoices:")
             for b in bills[:4]:
-                lines.append(f"- {b.get('invoice_number') or '-'}: {inr(Decimal(str(b['outstanding'])))} ({_age(b)} days)")
+                lines.append(f"- {b.get('invoice_number') or '-'}: {inr(Decimal(str(b['outstanding'])))} ({_st(b)})")
             if len(bills) > 4:
                 lines.append(f"- and {len(bills) - 4} more")
             lines.append(f"Total outstanding: {inr(total)}")
@@ -1666,11 +1677,11 @@ async def _send_consolidated_reminder(business: dict, entry: dict, *, priority: 
         lines = [f"Namaste {name} ji,", f"{biz_name} ki taraf se payment ka vinamra reminder.", ""]
         if len(bills) == 1:
             b = bills[0]
-            lines.append(f"Bill {b.get('invoice_number') or '-'} ka {inr(total)} baaki hai ({_age(b)} din).")
+            lines.append(_amount_line(b.get('invoice_number') or '-', inr(total), b))
         else:
             lines.append(f"Aapke {len(bills)} bills baaki hain:")
             for b in bills[:4]:
-                lines.append(f"- {b.get('invoice_number') or '-'}: {inr(Decimal(str(b['outstanding'])))} ({_age(b)} din)")
+                lines.append(f"- {b.get('invoice_number') or '-'}: {inr(Decimal(str(b['outstanding'])))} ({_st(b)})")
             if len(bills) > 4:
                 lines.append(f"- aur {len(bills) - 4} bills")
             lines.append(f"Kul baaki: {inr(total)}")

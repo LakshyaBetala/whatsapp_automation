@@ -53,17 +53,13 @@ def clean(value) -> str:
 # ── the fields for each template ──────────────────────────────────────────
 def reminder_params(name: str, shop: str, total_text: str, bills: list[dict],
                     pay_line: str, today: Optional[date] = None) -> list[str]:
+    from app.services.templates import days_late, due_status
     today = today or date.today()
-
-    def age(b) -> int:
-        try:
-            return (today - date.fromisoformat(str(b.get("invoice_date"))[:10])).days
-        except (TypeError, ValueError):
-            return 0
     if len(bills) == 1:
-        what = f"invoice {bills[0].get('invoice_number') or '-'} ({age(bills[0])} days)"
+        what = f"invoice {bills[0].get('invoice_number') or '-'} ({due_status(bills[0], today)})"
     else:
-        what = f"{len(bills)} invoices, the oldest {max(age(b) for b in bills)} days"
+        worst = max(bills, key=lambda b: days_late(b, today))
+        what = f"{len(bills)} invoices, the oldest {due_status(worst, today)}"
     return [clean(v) for v in (name, shop, total_text, what, pay_line)]
 
 
