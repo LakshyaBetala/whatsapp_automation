@@ -199,9 +199,15 @@ current (Baileys) sending and replies before the Cloud API transport exists.
 6. Create a system user, put its id and token in `META_SYSTEM_USER_ID` /
    `META_SYSTEM_USER_TOKEN`; app id and secret in `META_APP_ID` / `META_APP_SECRET`.
 7. Run migration 065.
-8. The Cloud API transport is built (section 4). Set `META_SIGNUP_ENABLED=true`
-   and connect one shop as a pilot; wait for both templates to show "Approved" in
-   that shop's WhatsApp Manager before its first reminder day.
+8. The Cloud API transport is built (section 4). Run
+   `python deploy/rehearse_meta_signup.py` first: it drives the whole flow in a
+   real browser against ASVA's real code with Meta and the database simulated
+   (connect page -> popup -> code exchange, webhooks, MANAGE, both templates ->
+   account saved -> a real reminder sent as the template -> a reply and a
+   delivery receipt back). 18/18 on 5 Nov 2026. Then set
+   `META_SIGNUP_ENABLED=true` and connect one shop as a pilot; wait for both
+   templates to show "Approved" in that shop's WhatsApp Manager before its first
+   reminder day.
 
 ## 6. Not verified
 
