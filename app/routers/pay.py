@@ -33,7 +33,7 @@ from __future__ import annotations
 
 import json
 import logging
-from datetime import date, datetime
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 
 from fastapi import APIRouter, Query
@@ -43,10 +43,11 @@ from app.config import settings
 from app.db import get_client
 from app.services import pay_signals, promises, replies, upi, whatsapp
 from app.services.batches import bank_details
-from app.services.templates import inr
+from app.services.templates import _MONTHS, inr
 
 log = logging.getLogger(__name__)
 router = APIRouter(tags=["pay"])
+_IST = timezone(timedelta(hours=5, minutes=30))
 
 _ESCAPES = {"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}
 
@@ -157,7 +158,11 @@ _PAGE = """<!doctype html><html lang="en"><head>
   .paid {{ text-align:center; margin:16px 0 0; }}
   .paid button {{ background:none; border:1px solid #D9D7D2; color:var(--ink); font:inherit; font-size:.95rem;
     padding:12px 18px; border-radius:12px; min-height:44px; width:100%; cursor:pointer; }}
-  .paid p {{ color:var(--go); font-size:.92rem; margin:0; }}
+  .paid p {{ color:var(--go); font-size:.92rem; margin:8px 0 0; }}
+  .later {{ margin-top:14px; display:grid; gap:8px; text-align:left; }}
+  .later[hidden] {{ display:none; }}
+  .later label {{ color:var(--mute); font-size:.85rem; }}
+  .later input {{ font:inherit; padding:11px 12px; border:1px solid #D9D7D2; border-radius:12px; min-height:44px; }}
   @media (prefers-reduced-motion: reduce) {{ * {{ transition:none !important; }} }}
 </style></head><body{body_class}><div class="wrap">
   <div class="card">
@@ -563,25 +568,44 @@ def _pay_sections(vpa: str, shop: str, amount, ref: str, bank) -> tuple[str, str
             "Please contact them directly.</div>"), "", ""
 
 
+def _later_window() -> tuple[date, date]:
+    """Dates a customer may pick to pay on: tomorrow (IST) up to the longest
+    hold a promise may have."""
+    today = datetime.now(_IST).date()
+    return today + timedelta(days=1), today + timedelta(days=settings.promise_max_hold_days)
+
+
 def _paid_section(token: str, shop: str) -> str:
-    """One tap instead of typing PAID: a customer who paid by cash, cheque or
-    some other route stops being reminded without having to write anything."""
+    """Two taps instead of typing a reply: "I have already paid" (cash, cheque,
+    another route) or a date to pay on. Either stops the reminders without the
+    customer having to write anything."""
+    lo, hi = _later_window()
+    tok = json.dumps(token)
     return ('<div class="paid"><button type="button" id="paidbtn">I have already paid</button>'
             '<p id="paidok" hidden>Thank you. ' + esc(shop) + ' has been told and will check '
-            'their account. Reminders are paused meanwhile.</p></div>'
-            "<script>(function(){var b=document.getElementById('paidbtn');if(!b)return;"
-            "b.addEventListener('click',function(){b.disabled=true;"
-            "fetch('/pay/'+" + json.dumps(token) + "+'/paid',{method:'POST'})"
-            ".then(function(r){return r.json()}).then(function(d){if(d&&d.ok){b.hidden=true;"
-            "document.getElementById('paidok').hidden=false}else{b.disabled=false}})"
-            ".catch(function(){b.disabled=false})})})();</script>")
+            'their account. Reminders are paused meanwhile.</p>'
+            '<div class="later" id="laterbox"><label for="laterd">Can\'t pay today? Pick a date</label>'
+            '<input type="date" id="laterd" min="' + lo.isoformat() + '" max="' + hi.isoformat() + '">'
+            '<button type="button" id="laterbtn">I will pay on this date</button></div>'
+            '<p id="laterok" hidden>Noted. ' + esc(shop) + ' has been told, and you will not get '
+            'reminders before that date.</p></div>'
+            "<script>(function(){function post(u,b,ok,hide){b.disabled=true;"
+            "fetch('/pay/'+" + tok + "+u,{method:'POST'}).then(function(r){return r.json()})"
+            ".then(function(d){if(d&&d.ok){hide.forEach(function(e){e.hidden=true});"
+            "document.getElementById(ok).hidden=false}else{b.disabled=false}})"
+            ".catch(function(){b.disabled=false})}"
+            "var p=document.getElementById('paidbtn'),l=document.getElementById('laterbtn'),"
+            "x=document.getElementById('laterbox'),d=document.getElementById('laterd');"
+            "p.addEventListener('click',function(){post('/paid',p,'paidok',[p,x])});"
+            "l.addEventListener('click',function(){if(!d.value){d.focus();return}"
+            "post('/later?d='+d.value,l,'laterok',[p,x])})})();</script>")
 
 
-@router.post("/pay/{token}/paid")
-async def pay_already_paid(token: str):
-    """The customer tapped "I have already paid". Same effect as replying PAID on
-    WhatsApp: that customer's reminders pause for promise_grace_days and the owner
-    is told to check the account. Nothing is marked paid or posted to Tally."""
+async def _claim(token: str, *, kind: str, hold_until, promise_date=None,
+                 raw_text: str, owner_text) -> dict:
+    """Record a pay-page claim for the customer the link names, then tell the
+    owner. Same effect as the matching WhatsApp reply. A second claim while a
+    hold is on changes nothing and does not ring the owner again."""
     parsed = upi.parse_pay_token(token)
     if not parsed or not parsed[2]:
         return {"ok": False}
@@ -593,26 +617,55 @@ async def pay_already_paid(token: str):
         rows = (db.table("clients").select("name").eq("id", client_id)
                 .eq("business_id", business_id).limit(1).execute()).data or []
     except Exception:
-        log.exception("already-paid lookup failed")
+        log.exception("pay-page claim lookup failed")
         return {"ok": False}
     if not rows:
         return {"ok": False}
-    # A second tap while the hold is still on must not ring the owner again.
     if client_id in promises.held_now(db, [business_id]).get(business_id, set()):
         return {"ok": True}
-    promises.create(db, business_id, client_id, kind="paid_claim",
-                    hold_until=replies._grace_hold(),
-                    raw_text="Tapped 'I have already paid' on the pay link", source="pay_page")
-    name = rows[0].get("name") or "A customer"
+    promises.create(db, business_id, client_id, kind=kind, hold_until=hold_until,
+                    promise_date=promise_date, raw_text=raw_text, source="pay_page")
     try:
-        await whatsapp.notify_owner(
-            business_id,
+        await whatsapp.notify_owner(business_id, owner_text(rows[0].get("name") or "A customer"))
+    except Exception:
+        log.exception("pay-page claim owner notice failed")
+    return {"ok": True}
+
+
+@router.post("/pay/{token}/paid")
+async def pay_already_paid(token: str):
+    """The customer tapped "I have already paid": like replying PAID, their
+    reminders pause for promise_grace_days and the owner is told to check the
+    account. Nothing is marked paid or posted to Tally."""
+    return await _claim(
+        token, kind="paid_claim", hold_until=replies._grace_hold(),
+        raw_text="Tapped 'I have already paid' on the pay link",
+        owner_text=lambda name: (
             f'{name} tapped "I have already paid" on your pay link. Reminders paused for '
             f"{settings.promise_grace_days} days. Check your account, then reply PAID {name} "
-            f"to record it, or CHASE {name} to resume reminders now.")
-    except Exception:
-        log.exception("already-paid owner notice failed")
-    return {"ok": True}
+            f"to record it, or CHASE {name} to resume reminders now."))
+
+
+@router.post("/pay/{token}/later")
+async def pay_later(token: str, d: str = Query(default="")):
+    """The customer picked a date to pay on: like replying "will pay on the 5th",
+    reminders pause until the end of that day and resume if the money does not
+    come. Only tomorrow up to promise_max_hold_days ahead is accepted."""
+    try:
+        when = date.fromisoformat(d[:10])
+    except ValueError:
+        return {"ok": False}
+    lo, hi = _later_window()
+    if not lo <= when <= hi:
+        return {"ok": False}
+    nice = f"{when.day} {_MONTHS[when.month - 1]}"
+    return await _claim(
+        token, kind="promise", hold_until=replies._promise_hold(when.isoformat()),
+        promise_date=when.isoformat(), raw_text=f"Picked {when.isoformat()} on the pay link",
+        owner_text=lambda name: (
+            f"{name} picked {nice} on your pay link as the day they will pay. Reminders "
+            f"paused till then; they resume if the money does not come. Reply CHASE {name} "
+            f"to resume now."))
 
 
 @router.post("/pay/{token}/tapped")

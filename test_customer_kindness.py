@@ -131,6 +131,39 @@ def test_already_paid_refuses_what_it_cannot_tie_to_a_customer(token, db):
     note.assert_not_awaited()
 
 
+# ── 3. "I will pay on this date" ───────────────────────────────────────────
+def _later(db, token, d):
+    note = AsyncMock()
+    with patch.object(pay_router, "get_client", return_value=db), \
+         patch.object(pay_router.whatsapp, "notify_owner", note):
+        r = client.post(f"/pay/{token}/later", params={"d": d})
+    return r.json(), note
+
+
+def test_picking_a_date_is_a_promise_until_that_day():
+    token = upi.pay_token(BIZ, Decimal("18400"), CUST)
+    lo, hi = pay_router._later_window()
+    when = lo + timedelta(days=4)
+    db = DB()
+    out, note = _later(db, token, when.isoformat())
+    assert out == {"ok": True}
+    (row,) = db.promises
+    assert row["kind"] == "promise" and row["promise_date"] == when.isoformat()
+    assert row["hold_until"][:10] >= when.isoformat()          # held through that day
+    assert f"{when.day} " in note.await_args.args[1] and "CHASE" in note.await_args.args[1]
+
+
+@pytest.mark.parametrize("offset", ["today", "past", "too_far", "junk"])
+def test_only_tomorrow_to_the_max_hold_is_accepted(offset):
+    lo, hi = pay_router._later_window()
+    d = {"today": (lo - timedelta(days=1)).isoformat(), "past": "2020-01-01",
+         "too_far": (hi + timedelta(days=1)).isoformat(), "junk": "next week"}[offset]
+    db = DB()
+    out, note = _later(db, upi.pay_token(BIZ, Decimal("18400"), CUST), d)
+    assert out == {"ok": False} and db.promises == []
+    note.assert_not_awaited()
+
+
 def test_the_button_shows_only_on_a_customer_link():
     biz = {"business_name": "Gupta Electricals", "upi_vpa": "gupta@ybl"}
 
@@ -145,3 +178,6 @@ def test_the_button_shows_only_on_a_customer_link():
         with_cust = client.get(f"/pay/{upi.pay_token(BIZ, Decimal('18400'), CUST)}").text
         without = client.get(f"/pay/{upi.pay_token(BIZ, Decimal('18400'))}").text
     assert "I have already paid" in with_cust and "I have already paid" not in without
+    lo, hi = pay_router._later_window()
+    assert f'min="{lo.isoformat()}" max="{hi.isoformat()}"' in with_cust
+    assert "Pick a date" not in without
