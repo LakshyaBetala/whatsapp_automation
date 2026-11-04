@@ -119,6 +119,10 @@ class Settings(BaseSettings):
     # following days - protects a fresh WhatsApp session from bulk-send
     # ban patterns and customers from a day-1 blast.
     daily_reminder_cap: int = 25
+    # A party owing less than this gets no automatic reminder: Rs 3 of rounding
+    # or TDS left in Tally is not worth "Rs 3 outstanding (40 days overdue)".
+    # The owner can still send one by hand (Send Now / REMIND).
+    min_reminder_amount: int = 100
     # Randomised gap (seconds) between consecutive sends in a sweep so traffic
     # looks human, not a burst. Keep the window wide; the daily cap bounds total.
     send_gap_min_s: float = 12.0

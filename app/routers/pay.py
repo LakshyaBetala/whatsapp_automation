@@ -39,8 +39,9 @@ from decimal import Decimal
 from fastapi import APIRouter, Query
 from fastapi.responses import HTMLResponse, Response
 
+from app.config import settings
 from app.db import get_client
-from app.services import pay_signals, upi
+from app.services import pay_signals, promises, replies, upi, whatsapp
 from app.services.batches import bank_details
 from app.services.templates import inr
 
@@ -153,6 +154,10 @@ _PAGE = """<!doctype html><html lang="en"><head>
   .bar .hint {{ text-align:center; margin-top:7px; font-size:.8rem; }}
   .foot {{ color:var(--mute); font-size:.8rem; text-align:center; margin:22px 0 0; line-height:1.5; }}
   .foot p {{ margin:0 0 6px; }}
+  .paid {{ text-align:center; margin:16px 0 0; }}
+  .paid button {{ background:none; border:1px solid #D9D7D2; color:var(--ink); font:inherit; font-size:.95rem;
+    padding:12px 18px; border-radius:12px; min-height:44px; width:100%; cursor:pointer; }}
+  .paid p {{ color:var(--go); font-size:.92rem; margin:0; }}
   @media (prefers-reduced-motion: reduce) {{ * {{ transition:none !important; }} }}
 </style></head><body{body_class}><div class="wrap">
   <div class="card">
@@ -165,6 +170,7 @@ _PAGE = """<!doctype html><html lang="en"><head>
     {inline_html}
     {other_html}
   </div>
+  {paid_html}
   <div class="foot">
     <p>After paying, send the screenshot to {shop} on WhatsApp so your account is updated.</p>
     <p>You pay {shop} directly. ASVA never collects or holds your money.</p>
@@ -557,6 +563,58 @@ def _pay_sections(vpa: str, shop: str, amount, ref: str, bank) -> tuple[str, str
             "Please contact them directly.</div>"), "", ""
 
 
+def _paid_section(token: str, shop: str) -> str:
+    """One tap instead of typing PAID: a customer who paid by cash, cheque or
+    some other route stops being reminded without having to write anything."""
+    return ('<div class="paid"><button type="button" id="paidbtn">I have already paid</button>'
+            '<p id="paidok" hidden>Thank you. ' + esc(shop) + ' has been told and will check '
+            'their account. Reminders are paused meanwhile.</p></div>'
+            "<script>(function(){var b=document.getElementById('paidbtn');if(!b)return;"
+            "b.addEventListener('click',function(){b.disabled=true;"
+            "fetch('/pay/'+" + json.dumps(token) + "+'/paid',{method:'POST'})"
+            ".then(function(r){return r.json()}).then(function(d){if(d&&d.ok){b.hidden=true;"
+            "document.getElementById('paidok').hidden=false}else{b.disabled=false}})"
+            ".catch(function(){b.disabled=false})})})();</script>")
+
+
+@router.post("/pay/{token}/paid")
+async def pay_already_paid(token: str):
+    """The customer tapped "I have already paid". Same effect as replying PAID on
+    WhatsApp: that customer's reminders pause for promise_grace_days and the owner
+    is told to check the account. Nothing is marked paid or posted to Tally."""
+    parsed = upi.parse_pay_token(token)
+    if not parsed or not parsed[2]:
+        return {"ok": False}
+    business_id, _amount, client_id = parsed
+    db = get_client()
+    if db is None:
+        return {"ok": False}
+    try:
+        rows = (db.table("clients").select("name").eq("id", client_id)
+                .eq("business_id", business_id).limit(1).execute()).data or []
+    except Exception:
+        log.exception("already-paid lookup failed")
+        return {"ok": False}
+    if not rows:
+        return {"ok": False}
+    # A second tap while the hold is still on must not ring the owner again.
+    if client_id in promises.held_now(db, [business_id]).get(business_id, set()):
+        return {"ok": True}
+    promises.create(db, business_id, client_id, kind="paid_claim",
+                    hold_until=replies._grace_hold(),
+                    raw_text="Tapped 'I have already paid' on the pay link", source="pay_page")
+    name = rows[0].get("name") or "A customer"
+    try:
+        await whatsapp.notify_owner(
+            business_id,
+            f'{name} tapped "I have already paid" on your pay link. Reminders paused for '
+            f"{settings.promise_grace_days} days. Check your account, then reply PAID {name} "
+            f"to record it, or CHASE {name} to resume reminders now.")
+    except Exception:
+        log.exception("already-paid owner notice failed")
+    return {"ok": True}
+
+
 @router.post("/pay/{token}/tapped")
 def pay_tapped(token: str, a: str = Query(default=""), n: str = Query(default="")):
     """The customer pressed "Pay by UPI" and was handed to their UPI app.
@@ -685,6 +743,7 @@ def pay_page(token: str, ref: str = Query(default="")):
     return HTMLResponse(_PAGE.format(shop=esc(shop), amount=esc(inr(amount)), sub=sub,
                                      bills_html=bills_html, picker_html=picker_html,
                                      inline_html=inline_html, other_html=other_html,
+                                     paid_html=_paid_section(token, shop) if client_id else "",
                                      bar_html=bar_html,
                                      body_class=("" if bar_html else ' class="nobar"'),
                                      script=script))

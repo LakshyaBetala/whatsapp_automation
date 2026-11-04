@@ -84,7 +84,7 @@ async def _due_parties(db, biz: dict, today: date) -> list[dict]:
             ap = latest_reached_point(points, (today - inv).days)
             if ap and not await _already_sent(bill["id"], ap[0]):
                 due_today = True
-        if due_today and total > 0:
+        if due_today and total > 0 and total >= settings.min_reminder_amount:   # as the sweep
             out.append({"id": cid, "name": c.get("name") or "Customer",
                         "amount": float(total), "days": oldest})
 

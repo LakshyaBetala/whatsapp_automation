@@ -43,6 +43,20 @@ Why the prices hold against competitors:
 
 **Existing customers keep their current price.** The website says so.
 
+### "Shall we increase a little?" - decided 5 Nov: not now
+
+The model at +10% (Lite 8,999 / Collect 11,999 / Recover 16,499): direct margin
+73-76% (from 71-73%), 3-year partner margin 63-66% (from 61-63%), worst case
++Rs 5,200 a shop a year (from +Rs 4,300). That is about Rs 1,000 more a shop a
+year, which does not matter with one paying shop; conversion of the 13 is the
+constraint. And it breaks two anchors: Recover would sit above CredFlow Premium
+(Rs 14,999), and Lite's per-message price (Rs 1.50) would pass CredFlow Saver's
+(Rs 1.43 a credit).
+
+**When:** at the week-12 gate, if 3 or more of the 13 pay. Raise Lite to Rs 8,999
+and Collect to Rs 11,999 for new shops only (a new `price_version`; grandfathering
+is built), keep Recover at Rs 14,999 as the CredFlow anchor.
+
 ## 2. "They are billed under us" - how it actually works
 
 ASVA must be the one Meta bills, while each shop still owns its own WhatsApp

@@ -653,6 +653,11 @@ async def run() -> None:
                 if driver is None or due_date < driver[0]:
                     driver = (due_date, invoice_date, bill)
 
+            # Rounding and TDS leftovers are not worth a message to the customer.
+            if total < settings.min_reminder_amount:
+                skipped += 1
+                continue
+
             # Does the driving bill have a point due today that never went out?
             triggers: list[tuple[dict, int, str]] = []   # (bill, day, kind)
             if driver is not None:
