@@ -14,13 +14,16 @@ returns [] -> nothing to do).
 """
 from __future__ import annotations
 
+import datetime as _dt
 import logging
+from decimal import Decimal
 
 from app.config import settings
 from app.db import require_db
 from app.services import promises, whatsapp
 
 log = logging.getLogger(__name__)
+LATE_RECEIPT_DAYS = 3
 
 
 def _has_open_bills(db, business_id: str, client_id: str) -> bool:
@@ -37,6 +40,38 @@ def _has_open_bills(db, business_id: str, client_id: str) -> bool:
         return True
 
 
+def _paid_between(db, business_id: str, client_id: str, since: str, until: str) -> Decimal:
+    """Receipts (from Tally) for this customer dated since..until. 0 on error."""
+    try:
+        rows = (db.table("tally_receipts").select("amount")
+                .eq("business_id", business_id).eq("client_id", client_id)
+                .gte("receipt_date", since).lte("receipt_date", until).execute()).data or []
+        return sum((Decimal(str(r.get("amount") or 0)) for r in rows), Decimal(0))
+    except Exception:
+        return Decimal(0)
+
+
+def _kept(db, p: dict) -> bool:
+    """Did money follow this promise or "paid" claim? Kept if every bill is
+    cleared, or if receipts from the promise day to one day after its deadline
+    cover the promised amount (any receipt when no amount was named). Owners
+    run several bills per customer, so "no open bills left" alone marked real
+    payments as broken."""
+    biz, cid = p.get("business_id"), p.get("client_id")
+    if not _has_open_bills(db, biz, cid):
+        return True
+    since = str(p.get("created_at") or "")[:10]
+    try:
+        end = _dt.date.fromisoformat(str(p.get("hold_until") or "")[:10]) + _dt.timedelta(days=1)
+    except ValueError:
+        return False
+    if not since:
+        return False
+    paid = _paid_between(db, biz, cid, since, end.isoformat())
+    want = Decimal(str(p.get("amount") or 0))
+    return paid > 0 and (want <= 0 or paid >= want)
+
+
 def _client_name(db, client_id: str) -> str:
     try:
         r = (db.table("clients").select("name").eq("id", client_id).limit(1).execute()).data
@@ -49,6 +84,15 @@ async def run() -> None:
     if not settings.enable_promise_capture:
         return
     db = require_db()
+    # Owners often post a receipt in Tally a day late: a promise marked broken
+    # in the last LATE_RECEIPT_DAYS whose money has since shown up becomes kept,
+    # quietly, so the record (and the reliability grade) tells the truth.
+    for p in promises.recently_broken(db, days=LATE_RECEIPT_DAYS):
+        try:
+            if _kept(db, p):
+                promises.mark(db, p["id"], "kept", followup=True)
+        except Exception:
+            log.exception("late-receipt recheck failed for %s", p.get("id"))
     due = promises.due_followups(db)
     if not due:
         return
@@ -86,7 +130,7 @@ async def run() -> None:
                         f"they still owe. Reminders have resumed; reply STOP {name} if it is "
                         f"not settled.")
                 continue
-            if not _has_open_bills(db, biz_id, client_id):
+            if _kept(db, p):
                 promises.mark(db, pid, "kept", followup=True)
                 kept += 1
                 continue

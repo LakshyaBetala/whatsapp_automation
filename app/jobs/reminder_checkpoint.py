@@ -18,7 +18,7 @@ from decimal import Decimal
 from app.config import settings
 from app.db import require_db
 from app.models import Lang, MessageType, Plan
-from app.services import checkpoint, whatsapp
+from app.services import checkpoint, promises, whatsapp
 from app.services import subscription as subs
 from app.services import license as lic
 from app.services.templates import inr
@@ -92,7 +92,34 @@ async def _due_parties(db, biz: dict, today: date) -> list[dict]:
     return out
 
 
-def _message(items: list[dict]) -> str:
+AT_RISK_SHOWN = 3
+
+
+def _at_risk_lines(db, business_id: str, today: date) -> list[str]:
+    """Open promises due today or tomorrow from customers whose promises are
+    usually broken: the calls worth making. Owner-only, never sent to a
+    customer; empty (and silent) for the usual customer who keeps their word."""
+    items = promises.at_risk(db, business_id, today)
+    if not items:
+        return []
+    items.sort(key=lambda i: float(i.get("amount") or 0), reverse=True)
+    names: dict = {}
+    try:
+        ids = sorted({i["client_id"] for i in items})
+        names = {r["id"]: r.get("name") or "A customer" for r in (
+            db.table("clients").select("id, name").in_("id", ids).execute()).data or []}
+    except Exception:
+        pass
+    lines = ["Promises due that may not come (worth a call):"]
+    for i in items[:AT_RISK_SHOWN]:
+        when = "today" if i.get("promise_date") == today.isoformat() else "tomorrow"
+        amt = f" {inr(i['amount'])}" if i.get("amount") else ""
+        lines.append(f"- {names.get(i['client_id'], 'A customer')}{amt}, promised for {when} "
+                     f"(kept {i['kept']} of {i['total']} before)")
+    return lines
+
+
+def _message(items: list[dict], risky: list[str] | None = None) -> str:
     shown = items[:MAX_LIST]
     total = sum(i["amount"] for i in items)
     lines = [f"Good morning. Today I plan to remind these {len(items)} parties ({inr(total)}):", ""]
@@ -106,6 +133,8 @@ def _message(items: list[dict]) -> str:
         "I will hold that reminder and remind you to enter it in Tally.",
         "Reply OK to send all, or HOLD to pause today.",
     ]
+    if risky:
+        lines += [""] + risky
     return "\n".join(lines)
 
 
@@ -141,9 +170,12 @@ async def run() -> None:
                 continue   # already previewed today
 
             items = await _due_parties(db, biz, today)
-            if not items or not biz.get("whatsapp_number"):
+            risky = _at_risk_lines(db, biz["id"], today)
+            if not (items or risky) or not biz.get("whatsapp_number"):
                 checkpoint.set_today(db, biz["id"], items)   # nothing to send -> done for today
                 continue
+            text = (_message(items, risky) if items
+                    else "\n".join(["Good morning."] + risky))   # no reminders today, just the calls
 
             res = await whatsapp.send_template(
                 business_id=biz["id"],
@@ -154,7 +186,7 @@ async def run() -> None:
                 plan=Plan(biz["plan"]),
                 message_type=MessageType.owner_alert,
                 language=Lang.hi,
-                message_text=_message(items),
+                message_text=text,
                 channel="platform",     # owner-facing -> bot number, never queued
             )
             # Mark done ONLY if it actually went. A failed send (bot down) stays

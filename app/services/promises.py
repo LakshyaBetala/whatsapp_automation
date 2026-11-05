@@ -127,6 +127,48 @@ def due_followups(db) -> list[dict]:
         return []
 
 
+def recently_broken(db, days: int) -> list[dict]:
+    """Promises and "paid" claims marked broken in the last `days` days, for the
+    late-receipt recheck. Tolerant (returns [])."""
+    try:
+        since = (_now() - _dt.timedelta(days=days)).isoformat()
+        return (db.table("payment_promises").select("*")
+                .eq("status", "broken").in_("kind", ["promise", "paid_claim"])
+                .gte("followup_sent_at", since).execute()).data or []
+    except Exception:
+        return []
+
+
+def at_risk(db, business_id: str, today: _dt.date, min_history: int = 2) -> list[dict]:
+    """Open promises due today or tomorrow from customers who kept fewer than
+    half of at least `min_history` earlier ones - the calls worth making today.
+    Each item: the promise's client_id, amount, promise_date plus kept/total.
+    Tolerant (returns [])."""
+    days = [today.isoformat(), (today + _dt.timedelta(days=1)).isoformat()]
+    try:
+        due = (db.table("payment_promises").select("client_id, amount, promise_date")
+               .eq("business_id", business_id).eq("status", "open").eq("kind", "promise")
+               .in_("promise_date", days).execute()).data or []
+        if not due:
+            return []
+        past = (db.table("payment_promises").select("client_id, status")
+                .eq("business_id", business_id)
+                .in_("client_id", sorted({d["client_id"] for d in due}))
+                .in_("status", ["kept", "broken"]).execute()).data or []
+    except Exception:
+        return []
+    record: dict = {}
+    for r in past:
+        kept, total = record.get(r["client_id"], (0, 0))
+        record[r["client_id"]] = (kept + (r["status"] == "kept"), total + 1)
+    out = []
+    for d in due:
+        kept, total = record.get(d["client_id"], (0, 0))
+        if total >= min_history and kept * 2 < total:
+            out.append({**d, "kept": kept, "total": total})
+    return out
+
+
 def mark(db, promise_id: str, status: str, *, followup: bool = False) -> bool:
     """Set a promise's terminal status ('kept' | 'broken'); stamp followup_sent_at
     when followup=True so the date-arrived pass never processes it twice."""
