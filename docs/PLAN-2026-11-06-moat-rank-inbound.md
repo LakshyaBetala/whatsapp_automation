@@ -64,7 +64,8 @@ WebSearch is US-biased, so the ranking notes are indicative, not Google India.
 - The phone app's party page shows "How they pay": the pay day, how many
   payments it is based on, and the reliability grade with its reasons.
 
-**Next, the part that acts on it (your decision): pay-day timing.**
+**The part that acts on it: pay-day timing.** You approved it on 6 Nov; built in
+15f2b2a. `PAY_DAY_TIMING=false` switches it off without a deploy.
 - **What it does:** when a reminder is due and the customer's pay window opens in
   2 to 6 days, it waits. It goes out the day before the window, and is never
   delayed more than 6 days.
@@ -111,7 +112,7 @@ the 13 shops). Nothing here needs ad spend.
 | # | What |
 |---|---|
 | 10 | Recruit 3 to 5 authorised Tally partners. Only partners can list on TallyShop, inside TallyPrime. Takkada pays recurring commission and does a partner's first 3 installs, so match the installs and state the percentage plainly (today: Rs 2,999 setup to the partner + 10%) |
-| 11 | **"Reminders by ASVA" on the customer's pay page** (your decision). A small footer line on the page every debtor opens to pay. Many debtors are retailers who sell on credit too, so each paid reminder is a free impression to the next buyer. The page credits ASVA nowhere today |
+| 11 | **"Reminder sent with ASVA" on the customer's pay page.** You approved it on 6 Nov; built in 15f2b2a. The link carries `?ref=pay` so these visits can be counted. A small footer line on the page every debtor opens to pay. Many debtors are retailers who sell on credit too, so each paid reminder is a free impression to the next buyer. The page credits ASVA nowhere today |
 | 12 | A free tool: "Tally outstanding to a WhatsApp statement from your own number", one click, with reply reading as the upgrade. Fast2SMS ranks on Tally searches with exactly this kind of free plugin. The free report page is its home |
 
 ### What not to do
