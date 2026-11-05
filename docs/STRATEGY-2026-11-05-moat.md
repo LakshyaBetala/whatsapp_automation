@@ -83,6 +83,8 @@ Not before the week-12 gate.
 
 ## 7. What to build for the moat, in order
 
+**Status 6 Nov 2026: 1 to 4 are built and live** (b661faf, 936c646, site 1e8bbec). Only 6 promise outcomes exist yet, so 2 and 3 switch on as the 13 shops come back.
+
 1. **Record an outcome for every reply** (paid within N days of the reply or
    not), not just for promises, which payment_promises already tracks.
 2. **"Promises likely to break"** in the morning checkpoint, from those outcomes.
