@@ -187,6 +187,10 @@ class Settings(BaseSettings):
     # auto-resumes if unpaid, so a false claim never buys permanent silence. The
     # owner is nudged to record real payments in Tally; ASVA never writes Tally.
     enable_promise_capture: bool = True
+    # A reminder due shortly before a customer's usual pay days (from their
+    # Tally receipts, services/rhythm.py) waits and goes the day before them.
+    # PAY_DAY_TIMING=false switches it off without a deploy.
+    pay_day_timing: bool = True
     promise_grace_days: int = 3            # hold length for a bare "paid" (no date)
     promise_max_hold_days: int = 30        # cap: no promise silences reminders longer
     # Below this classifier confidence (or for dispute/unclear), do NOT auto-hold;

@@ -61,12 +61,49 @@ def days_until(r: dict, today: _dt.date) -> int:
     """Days from today to the pattern's next pay day; 0 while inside it."""
     if r["kind"] == "weekday":
         return (r["weekday"] - today.weekday()) % 7
-    if today.day in _month_window(r["start"]):
-        return 0
-    for k in range(1, 32):
-        if (today + _dt.timedelta(days=k)).day == r["start"]:
-            return k
-    return 0                     # start is 31st in a short month: treat as now
+    window = _month_window(r["start"])
+    # the first day ahead that falls in the window: its start, or in a short
+    # month the first day of it that exists ("31st to 6th" opens on the 1st)
+    return next(k for k in range(32) if (today + _dt.timedelta(days=k)).day in window)
+
+
+WAIT_MAX = 6
+
+
+def should_wait(r: dict, today: _dt.date) -> bool:
+    """Hold a due reminder while the pay window opens in 2 to WAIT_MAX days, so
+    it lands the day before. Never longer: a habit is not a promise."""
+    return 2 <= days_until(r, today) <= WAIT_MAX
+
+
+def for_businesses(db, business_ids: list, today: _dt.date) -> dict:
+    """{client_id: pattern} for every customer who has one, across these shops,
+    in one paged read. {} on any error: a failed read only means nobody waits."""
+    if not business_ids:
+        return {}
+    since = (today - _dt.timedelta(days=LOOKBACK)).isoformat()
+    dates: dict = {}
+    try:
+        start = 0
+        while True:
+            batch = (db.table("tally_receipts").select("id, client_id, receipt_date")
+                     .in_("business_id", list(business_ids)).gte("receipt_date", since)
+                     .order("id").range(start, start + 999).execute()).data or []
+            for r in batch:
+                if r.get("client_id") and r.get("receipt_date"):
+                    dates.setdefault(r["client_id"], []).append(
+                        _dt.date.fromisoformat(str(r["receipt_date"])[:10]))
+            if len(batch) < 1000:
+                break
+            start += 1000
+    except Exception:
+        return {}
+    out = {}
+    for cid, ds in dates.items():
+        r = find(ds, today)
+        if r:
+            out[cid] = r
+    return out
 
 
 def for_client(db, business_id: str, client_id: str, today: _dt.date) -> dict | None:

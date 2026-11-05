@@ -103,6 +103,14 @@ def test_copy_is_honest_and_not_a_notice(db):
     assert "—" not in html and "–" not in html   # no em/en dashes
 
 
+def test_the_page_credits_asva_without_leaking_the_pay_link(db):
+    """Every debtor who pays sees one quiet line: most are businesses that give
+    credit too. noreferrer keeps the pay token out of the website's logs."""
+    _, html = _page(db)
+    assert 'href="https://tryasva.com/?ref=pay"' in html
+    assert 'rel="noopener noreferrer"' in html
+
+
 def test_upi_note_names_the_bill_so_the_customer_can_appropriate(db):
     _, html = _page(db)
     assert "'INV ' + t[0].getAttribute('data-n')" in html

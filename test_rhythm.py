@@ -60,3 +60,15 @@ def test_days_until_the_next_pay_day():
     assert rhythm.days_until(first_week, dt.date(2026, 11, 28)) == 3     # 1 Dec
     assert rhythm.days_until({"kind": "month", "start": 27}, dt.date(2026, 12, 1)) == 0
     assert rhythm.days_until({"kind": "weekday", "weekday": 0}, TODAY) == 3   # Fri -> Mon
+
+
+def test_a_window_on_the_31st_opens_on_the_1st_in_a_short_month():
+    # "31st to 6th": in November (30 days) the 1st is the next day of it
+    assert rhythm.days_until({"kind": "month", "start": 31}, dt.date(2026, 11, 29)) == 2
+
+
+def test_a_reminder_waits_only_for_a_pay_day_two_to_six_days_out():
+    monday = {"kind": "weekday", "weekday": 0}
+    waits = {d: rhythm.should_wait(monday, TODAY + dt.timedelta(days=d)) for d in range(7)}
+    # TODAY is a Friday: Fri 3 days out waits, Sun (1 day) and Mon (0) go
+    assert waits == {0: True, 1: True, 2: False, 3: False, 4: True, 5: True, 6: True}

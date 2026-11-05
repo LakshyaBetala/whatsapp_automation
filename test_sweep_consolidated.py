@@ -160,3 +160,52 @@ def test_sweep_failed_send_marks_nothing(monkeypatch):
 
     markers = [m for m in fake.writes["messages"] if m.get("template_name") == "cadence_marker"]
     assert markers == []    # nothing marked -> retried next hour
+
+
+def test_a_reminder_waits_for_the_customers_pay_day(monkeypatch):
+    """A customer who pays on one weekday hears from ASVA the day before it.
+    Due three days before: waits. Due the day before: goes. Switched off: goes."""
+    import pytest
+    from app.jobs import reminder_sweep as rs
+    from app.services import bot as bot_svc
+
+    today = date.today()
+    client = {"id": "c1", "name": "Weekly Payer", "whatsapp_number": "919812345678",
+              "language": "hi", "reminders_enabled": True, "credit_days": 30,
+              "reminder_batch": None, "reminder_anchor": None,
+              "created_at": (today - timedelta(days=40)).isoformat()}
+    bill = {"id": "b1", "invoice_number": "S-1", "amount": 7000.0, "outstanding": 7000.0,
+            "status": "overdue", "due_date": (today - timedelta(days=10)).isoformat(),
+            "invoice_date": (today - timedelta(days=40)).isoformat(), "business_id": "biz1",
+            "client_id": "c1", "clients": client}
+    biz = {"id": "biz1", "business_name": "TEST CO", "whatsapp_number": "919444294894",
+           "plan": "pro", "blackout_dates": [], "reminders_enabled": True, "upi_vpa": "t@ok",
+           "reminder_cadence": None, "weekly_off_day": None, "reminder_style": None,
+           "reminder_custom_line": None, "reminder_hour": 0, "msg_language": "hinglish",
+           "discount_pct": 0, "overdue_repeat_days": 7, "overdue_max_repeats": 3,
+           "plan_expires_on": None, "reminder_batches": None, "last_seen": today.isoformat()}
+    monkeypatch.setattr(rs.settings, "send_gap_min_s", 0.0)
+    monkeypatch.setattr(rs.settings, "send_gap_max_s", 0.0)
+
+    def sends_with(pay_in_days, timing=True):
+        fake = FakeDB({"businesses": [biz], "bills": [bill], "messages": [],
+                       "sweep_runs": [{"run_hour": 0}]})
+        monkeypatch.setattr(rs, "require_db", lambda: fake)
+        monkeypatch.setattr(rs.settings, "pay_day_timing", timing)
+        wd = (today.weekday() + pay_in_days) % 7
+        monkeypatch.setattr(rs.rhythm, "for_businesses",
+                            lambda db, ids, t: {"c1": {"kind": "weekday", "weekday": wd}})
+        sent = []
+
+        async def fake_consolidated(b, entry):
+            sent.append(entry)
+            return True, "sent"
+
+        monkeypatch.setattr(bot_svc, "_send_consolidated_reminder", fake_consolidated)
+        asyncio.run(rs.run())
+        return len(sent)
+
+    assert sends_with(3) == 0                      # pay day in 3 days: wait
+    assert sends_with(1) == 1                      # the day before: send
+    assert sends_with(0) == 1                      # on the pay day: send
+    assert sends_with(3, timing=False) == 1        # switched off: the old cadence

@@ -155,6 +155,7 @@ _PAGE = """<!doctype html><html lang="en"><head>
   .bar .hint {{ text-align:center; margin-top:7px; font-size:.8rem; }}
   .foot {{ color:var(--mute); font-size:.8rem; text-align:center; margin:22px 0 0; line-height:1.5; }}
   .foot p {{ margin:0 0 6px; }}
+  .foot a {{ color:inherit; text-decoration:underline; }}
   .paid {{ text-align:center; margin:16px 0 0; }}
   .paid button {{ background:none; border:1px solid #D9D7D2; color:var(--ink); font:inherit; font-size:.95rem;
     padding:12px 18px; border-radius:12px; min-height:44px; width:100%; cursor:pointer; }}
@@ -179,6 +180,8 @@ _PAGE = """<!doctype html><html lang="en"><head>
   <div class="foot">
     <p>After paying, send the screenshot to {shop} on WhatsApp so your account is updated.</p>
     <p>You pay {shop} directly. ASVA never collects or holds your money.</p>
+    <p>Reminder sent with <a href="https://tryasva.com/?ref=pay" target="_blank"
+       rel="noopener noreferrer">ASVA</a>, for businesses on Tally.</p>
   </div>
 </div>{bar_html}{script}</body></html>"""
 

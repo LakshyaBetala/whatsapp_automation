@@ -28,7 +28,7 @@ from decimal import Decimal
 from app.config import settings
 from app.db import require_db
 from app.models import PLAN_LIMITS, Lang, MessageType, Plan
-from app.services import checkpoint, promises, whatsapp
+from app.services import checkpoint, promises, rhythm, whatsapp
 from app.services.templates import inr
 
 log = logging.getLogger(__name__)
@@ -493,6 +493,10 @@ async def run() -> None:
     # job resumes the single latest reminder if it goes unpaid.
     promised = (promises.held_now(db, list(businesses.keys()))
                 if settings.enable_promise_capture else {})
+    # Each customer's usual pay days, read from their Tally receipts. One paged
+    # query; {} on any error, so a failed read only means nobody waits.
+    pay_days = (rhythm.for_businesses(db, list(businesses.keys()), today)
+                if settings.pay_day_timing else {})
 
     # ── Fetch ALL open bills with client data in one query ────────────
     bills_resp = (
@@ -702,6 +706,16 @@ async def run() -> None:
                 if prev is not None and (today - prev).days < gap:
                     skipped += 1
                     continue
+
+            # Pay-day timing: a customer who pays in the first week of the
+            # month hears from us the day before it, not on a random Tuesday.
+            # Like an off day, the point is not marked sent, so it comes back
+            # tomorrow and never stacks; it waits at most rhythm.WAIT_MAX days.
+            # Owner escalations never wait.
+            if "escalate" not in kinds and client_id in pay_days \
+                    and rhythm.should_wait(pay_days[client_id], today):
+                skipped += 1
+                continue
 
             # Missed-hour catch-up: this party's batch hour passed with NO
             # sweep run (ASVA/laptop was off). Late sends need the owner's
