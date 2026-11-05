@@ -444,15 +444,19 @@ async function handleInbound(msg) {
 
         const text = textOf(msg.message);
 
-        // Bill photos: forward image so the backend can OCR it.
+        // Bill photos: forward image so the backend can OCR it. On the shop number
+        // also a customer's short voice note (the backend hears it inside the
+        // shop's AI allowance); long ones stay on the phone for the owner.
         let media_base64, media_type;
         const img = msg.message.imageMessage;
-        if (img) {
+        const aud = WA_CHANNEL === 'shop' ? msg.message.audioMessage : null;
+        const media = img || (aud && (aud.seconds || 0) <= 75 ? aud : null);
+        if (media) {
             try {
                 const buf = await downloadMediaMessage(msg, 'buffer', {}, { logger, reuploadRequest: sock.updateMediaMessage });
                 if (buf && buf.length < 7_000_000) {
                     media_base64 = buf.toString('base64');
-                    media_type = img.mimetype || 'image/jpeg';
+                    media_type = media.mimetype || (img ? 'image/jpeg' : 'audio/ogg');
                 }
             } catch (e) { console.error('Media download failed:', e.message); }
         }

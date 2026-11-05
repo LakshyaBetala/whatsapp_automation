@@ -214,10 +214,13 @@ def _queue_payment(business_id: str, client: dict, amount, *, ocr_payer=None,
 
 
 async def capture_reply(client: dict, text: str, *, media_b64: str | None = None,
-                        media_type: str = "image/jpeg") -> bool:
+                        media_type: str = "image/jpeg",
+                        heard_verdict: dict | None = None) -> bool:
     """The pipeline. The customer is NEVER replied to. Returns True when ASVA
     acted (paused reminders and/or nudged the owner) so the bot stays silent to
-    the customer; False to fall through to the bot's other handling."""
+    the customer; False to fall through to the bot's other handling.
+    heard_verdict: a voice note already read by intent.hear (text = what was
+    said), so it is not sent to the AI a second time."""
     business_id = client.get("business_id")
     client_id = client.get("id")
     name = client.get("name") or "Customer"
@@ -230,7 +233,8 @@ async def capture_reply(client: dict, text: str, *, media_b64: str | None = None
     row_id = None
     try:
         row_id = conversations.record(require_db(), business_id, client_id,
-                                      "[image]" if _has_img else text,
+                                      "[image]" if _has_img else
+                                      (f"[voice note] {text}" if heard_verdict else text),
                                       intent="image" if _has_img else None)
     except Exception:
         pass
@@ -318,7 +322,7 @@ async def capture_reply(client: dict, text: str, *, media_b64: str | None = None
 
     # 3. Preset rules first (no AI call), then Gemini for the rest (multilingual).
     with ai_budget.scope(business_id, client_id):
-        verdict = reply_rules.match(text) or await intent.classify(text)
+        verdict = reply_rules.match(text) or heard_verdict or await intent.classify(text)
     if verdict is None:
         # AI off, rate-limited or failing: never guess, never pause, never reply
         # to the customer - but show the owner the exact words so the reply is

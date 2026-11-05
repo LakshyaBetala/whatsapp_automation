@@ -353,6 +353,12 @@ def _clients_by_number(db, from_number: str) -> list[dict]:
         return []
 
 
+def _is_optout(upper: str, low: str) -> bool:
+    """STOP and its everyday forms, typed or spoken."""
+    return upper in ("STOP", "UNSUBSCRIBE", "OPTOUT") or any(
+        p in low for p in ("band kar", "mat bhej", "reminder band", "stop reminder", "unsubscribe"))
+
+
 async def _handle_shop_inbound(
     db, from_number: str, text: str,
     media_b64: str | None, media_type: str, business_id: str | None = None,
@@ -387,9 +393,7 @@ async def _handle_shop_inbound(
     # Pauses reminders for EVERY party on this number and nudges the owner; the
     # customer is NOT replied to (the reply is discarded). Keeps the number safe.
     low = text.lower()
-    if upper in ("STOP", "UNSUBSCRIBE", "OPTOUT") or any(
-        p in low for p in ("band kar", "mat bhej", "reminder band", "stop reminder", "unsubscribe")
-    ):
+    if _is_optout(upper, low):
         for c in candidates:
             try:
                 await _handle_customer_optout(c, from_number)
@@ -416,10 +420,37 @@ async def _handle_shop_inbound(
     owing.sort(key=lambda t: t[1], reverse=True)   # the party who owes the most
     client = owing[0][0]
 
+    # A voice note from a customer who owes: ONE AI call hears and reads it,
+    # inside the shop's AI allowance, then it is handled exactly like a typed
+    # reply. Too long, over today's 3, or unreadable: the owner listens himself.
+    heard_verdict = None
+    if media_b64 and (media_type or "").startswith("audio/"):
+        from app.services import intent as intent_svc
+        heard = None
+        if ai_budget.voice_ok(client["business_id"], client["id"], media_b64):
+            with ai_budget.scope(client["business_id"], client["id"]):
+                heard = await intent_svc.hear(media_b64, media_type)
+        media_b64 = None
+        if not heard:
+            await replies._fyi_owner(
+                client["business_id"], client["id"],
+                f'{client.get("name") or "A customer"} sent a voice note ASVA did not read. '
+                f"Please listen to it in WhatsApp. Reminders are unchanged.")
+            return ""
+        text, heard_verdict = heard
+        if _is_optout(text.upper(), text.lower()):      # a spoken "band karo"
+            for c in candidates:
+                try:
+                    await _handle_customer_optout(c, from_number)
+                except Exception:
+                    log.exception("shop opt-out failed for %s", c.get("name"))
+            return ""
+
     if settings.enable_promise_capture:
         try:
             await replies.capture_reply(
-                client, text, media_b64=media_b64, media_type=media_type)
+                client, text, media_b64=media_b64, media_type=media_type,
+                heard_verdict=heard_verdict)
         except Exception:
             log.exception("shop reply-capture failed for %s", client.get("name"))
     elif upper.startswith("PAID"):

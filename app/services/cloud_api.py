@@ -208,7 +208,7 @@ def parse_webhook(body: dict) -> tuple[list[dict], list[dict]]:
                         "text": "", "media_id": None, "media_type": None}
                 if kind == "text":
                     item["text"] = (m.get("text") or {}).get("body") or ""
-                elif kind in ("image", "document"):
+                elif kind in ("image", "document", "audio"):
                     media = m.get(kind) or {}
                     item.update(text=media.get("caption") or "", media_id=media.get("id"),
                                 media_type=media.get("mime_type"))

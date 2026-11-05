@@ -29,6 +29,9 @@ from app.models import Plan, plan_limits
 log = logging.getLogger(__name__)
 
 PER_CUSTOMER_DAY = 10
+VOICE_PER_CUSTOMER_DAY = 3
+VOICE_MAX_BYTES = 200_000       # about a minute of a WhatsApp voice note (Opus)
+_voice: dict = {}
 _scope: contextvars.ContextVar = contextvars.ContextVar("ai_scope", default=None)
 # shortcut: in-process per-customer counter, reset on restart; enough to stop a
 # chatty customer within a day. Move to the database if the backend ever runs
@@ -48,6 +51,18 @@ def scope(business_id: Optional[str], client_id: Optional[str] = None):
 
 def current() -> Optional[tuple]:
     return _scope.get()
+
+
+def voice_ok(business_id: str, client_id: str, audio_b64: str) -> bool:
+    """A voice note is read only if it is short and this customer has sent
+    fewer than VOICE_PER_CUSTOMER_DAY today. Counts the ones it lets through."""
+    if len(audio_b64 or "") * 3 // 4 > VOICE_MAX_BYTES:
+        return False
+    key = (business_id, client_id, date.today())
+    if _voice.get(key, 0) >= VOICE_PER_CUSTOMER_DAY:
+        return False
+    _voice[key] = _voice.get(key, 0) + 1
+    return True
 
 
 def monthly_limit(biz: dict) -> int:

@@ -158,6 +158,39 @@ def _parse(data: dict, today: _dt.date | None = None) -> dict | None:
             "promise_date": promise_date, "confidence": conf}
 
 
+VOICE_SCHEMA = {**RESPONSE_SCHEMA,
+                "properties": {**RESPONSE_SCHEMA["properties"], "transcript": {"type": "STRING"}},
+                "required": ["transcript", "intent", "confidence"]}
+
+
+async def hear(audio_b64: str, media_type: str) -> tuple[str, dict] | None:
+    """A customer's voice note in ONE AI call: (what was said, the same verdict
+    classify() gives). None when there is no AI, no speech, or the call failed or
+    was over the shop's allowance - the caller then hands it to the owner."""
+    if not is_configured() or not audio_b64:
+        return None
+    today = _today_ist()
+    mime = (media_type or "audio/ogg").split(";")[0].strip()   # "audio/ogg; codecs=opus"
+    payload = {
+        "contents": [{"parts": [
+            {"inline_data": {"mime_type": mime, "data": audio_b64}},
+            {"text": _prompt(today) + "\n\nThe message is the attached voice note. Also return "
+                     "transcript: exactly what is said, in Latin letters as spoken (Hinglish "
+                     "stays Hinglish), without translating. Empty if nobody speaks."},
+        ]}],
+        "generationConfig": {"responseMimeType": "application/json",
+                             "responseSchema": VOICE_SCHEMA, "temperature": 0,
+                             "thinkingConfig": {"thinkingBudget": 0}},
+    }
+    data = await llm.generate(payload, timeout=30)
+    verdict = _parse(data, today) if data is not None else None
+    try:
+        words = str(json.loads(llm.text_of(data) or "{}").get("transcript") or "").strip()
+    except (ValueError, AttributeError):
+        words = ""
+    return (words[:1000], verdict) if verdict and words else None
+
+
 async def classify(text: str) -> dict | None:
     """Classify one reply. Returns the verdict dict, or None when no AI is
     configured, the text is empty, or every provider failed (the caller then

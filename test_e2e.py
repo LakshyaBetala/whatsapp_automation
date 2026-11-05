@@ -183,7 +183,7 @@ def test_shop_channel_known_customer_with_dues_captures_silently(monkeypatch):
     from app.services import bot
     calls = []
 
-    async def _fake_capture(c, t, *, media_b64=None, media_type="image/jpeg"):
+    async def _fake_capture(c, t, **kw):
         calls.append((c.get("id"), t))
         return True
 
@@ -202,7 +202,7 @@ def test_shop_channel_known_customer_with_no_dues_is_ignored(monkeypatch):
     from app.services import bot
     calls = []
 
-    async def _fake_capture(c, t, *, media_b64=None, media_type="image/jpeg"):
+    async def _fake_capture(c, t, **kw):
         calls.append((c.get("id"), t))
         return True
 
@@ -225,7 +225,7 @@ def test_shop_channel_two_parties_same_number_does_not_crash(monkeypatch):
     from app.services import bot
     calls = []
 
-    async def _fake_capture(c, t, *, media_b64=None, media_type="image/jpeg"):
+    async def _fake_capture(c, t, **kw):
         calls.append(c.get("id"))
         return True
 
