@@ -1,0 +1,100 @@
+"""Buying a plan from tryasva.com/pricing (app/routers/buy.py, the /pay page).
+
+What must hold: the server picks the price (the browser cannot), GST is added
+only when GST_RATE_PCT is set and the site, the pay page and the UPI amount all
+show the same total; bad input is refused with a plain message; the order is
+recorded for the operator; no personal detail ever goes into a URL; the order
+number rides in the UPI note; and one IP cannot flood the orders.
+"""
+import sys
+from unittest.mock import MagicMock, patch
+from urllib.parse import unquote
+
+import pytest
+
+sys.modules.setdefault("weasyprint", MagicMock())
+
+from fastapi.testclient import TestClient
+
+from app import main
+from app.config import settings
+from app.routers import buy
+
+client = TestClient(main.app)
+FORM = {"plan": "growth", "business_name": "Gupta Electricals", "whatsapp_number": "98123 45678",
+        "owner_name": "Ramesh"}
+
+
+@pytest.fixture(autouse=True)
+def pay_setup(monkeypatch):
+    monkeypatch.setattr(settings, "operator_upi_id", "asva@ybl")
+    monkeypatch.setattr(settings, "gst_rate_pct", 0)
+    main._rl_hits.clear()
+
+
+def test_price_list_for_the_site(monkeypatch):
+    r = client.get("/api/prices", headers={"origin": "https://tryasva.com"})
+    body = r.json()
+    assert [p["label"] for p in body["plans"]] == ["Lite", "Collect", "Recover"]
+    assert [p["total"] for p in body["plans"]] == [7999, 10999, 14999]
+    assert r.headers["access-control-allow-origin"] == "https://tryasva.com"
+    assert "access-control-allow-origin" not in client.get(
+        "/api/prices", headers={"origin": "https://evil.example"}).headers
+    monkeypatch.setattr(settings, "gst_rate_pct", 18)
+    collect = client.get("/api/prices").json()["plans"][1]
+    assert (collect["price"], collect["gst"], collect["total"]) == (10999, 1980, 12979)
+
+
+def _buy(form, **kw):
+    db = MagicMock()
+    with patch.object(buy, "get_client", return_value=db), \
+         patch("app.services.alerts.send_email", return_value=False) as mail:
+        r = client.post("/buy", data=form, follow_redirects=False, **kw)
+    return r, db, mail
+
+
+def test_an_order_goes_to_the_pay_page_with_only_plan_and_order_number():
+    r, db, mail = _buy(FORM)
+    assert r.status_code == 303
+    loc = r.headers["location"]
+    assert loc.startswith("/pay?plan=growth&v=2026-11&ref=")
+    ref = loc.rsplit("=", 1)[1]
+    assert buy.REF.match(ref)
+    assert "Gupta" not in loc and "98123" not in loc                      # nothing personal
+    row = db.table.return_value.insert.call_args.args[0]
+    assert row["kind"] == "order" and ref in row["title"] and "+919812345678" in row["body"]
+    assert row["resolved_at"]                                              # never a watchdog problem
+    assert mail.call_args.args[0].startswith(f"[ASVA order] New order {ref}")
+
+
+@pytest.mark.parametrize("field,value,says", [
+    ("plan", "max", "three plans"),
+    ("plan", "free", "three plans"),
+    ("business_name", "", "business name"),
+    ("whatsapp_number", "12345", "10-digit"),
+    ("whatsapp_number", "5812345678", "10-digit"),                         # not a mobile
+])
+def test_bad_input_is_refused_plainly(field, value, says):
+    r, db, _ = _buy({**FORM, field: value})
+    assert r.status_code == 400 and says in r.text
+    db.table.assert_not_called()
+
+
+def test_pay_page_shows_the_order_and_puts_it_in_the_upi_note():
+    page = client.get("/pay", params={"plan": "growth", "v": "2026-11", "ref": "A1B2C3"}).text
+    assert "Order A1B2C3" in page and "am=10999" in page
+    assert "ASVA Collect A1B2C3" in unquote(page)
+    assert "No GST is charged yet" in page and "data:image/png;base64," in page    # QR for computers
+    assert "Order " not in client.get("/pay", params={"plan": "growth", "v": "2026-11",
+                                                      "ref": "<script>"}).text
+
+
+def test_with_gst_on_the_pay_page_charges_price_plus_gst(monkeypatch):
+    monkeypatch.setattr(settings, "gst_rate_pct", 18)
+    page = client.get("/pay", params={"plan": "growth", "v": "2026-11", "ref": "A1B2C3"}).text
+    assert "am=12979" in page and "GST 18%" in page and "&#8377;1,980" in page
+
+
+def test_one_ip_cannot_flood_orders():
+    codes = [_buy(FORM, headers={"cf-connecting-ip": "1.2.3.4"})[0].status_code for _ in range(6)]
+    assert codes[:5] == [303] * 5 and codes[5] == 429
