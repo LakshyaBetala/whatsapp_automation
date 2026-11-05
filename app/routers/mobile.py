@@ -117,6 +117,10 @@ def _build_summary(db, biz: dict) -> dict:
         worst_due[cid] = max(worst_due.get(cid, 0), od)
 
     held = promises.held_now(db, [bid]).get(bid, set())
+    # Why each held party is held: "bill galat hai" is not a promise to pay,
+    # and a list that calls it one sends the owner chasing the wrong thing.
+    hold_kind = {r.get("client_id"): r.get("kind") or "promise"
+                 for r in promises.open_for_business(db, bid)}   # latest hold wins
     # "Reminders on" is the number that matters most on this screen now: a shop
     # can have a crore outstanding and ASVA chasing nobody, and before the pick
     # flow existed nothing on any screen said so.
@@ -142,6 +146,7 @@ def _build_summary(db, biz: dict) -> dict:
             "amt": float(amt),                 # numeric -> phone sorts by amount
             "overdue_days": worst_due.get(cid, 0),
             "paused": cid in held,
+            "hold": hold_kind.get(cid, "promise") if cid in held else "",
             # the Parties tab filters on this, so a party ASVA is ignoring is
             # findable instead of silently absent
             "reminders_on": bool(c.get("reminders_enabled")),
@@ -198,7 +203,8 @@ def _build_party(db, biz: dict, client_id: str) -> dict:
     today = _dt.datetime.now(IST).date()
     bid = biz["id"]
     cr = (db.table("clients")
-          .select("id, name, whatsapp_number, credit_days, excluded, reminders_enabled")
+          .select("id, name, tally_ledger_name, whatsapp_number, credit_days, excluded, "
+                  "reminders_enabled")
           .eq("id", client_id).eq("business_id", bid).limit(1).execute())
     if not cr.data:
         raise HTTPException(status_code=404, detail="Party not found")
@@ -250,6 +256,27 @@ def _build_party(db, biz: dict, client_id: str) -> dict:
             "date": str(b.get("invoice_date") or "")[:10],
         } for b in settled[:40]],
         "settled_count": len(settled),
+        "record": _record(db, bid, c, today),
+    }
+
+
+def _record(db, bid: str, client: dict, today) -> dict:
+    """How this party pays: the SCORE card the bot used to send, plus the pay
+    day read from their Tally receipts. Owner-facing only, never shown to the
+    customer and never shared with another shop."""
+    from app.services import rhythm, scorecard
+    try:
+        sc = scorecard.build_scorecard(db, bid, client, today=today)
+    except Exception:
+        sc = {}
+    r = rhythm.for_client(db, bid, client["id"], today)
+    return {
+        "grade": sc.get("grade") or "",
+        "label": sc.get("grade_label") or "",
+        "color": sc.get("color") or "",
+        "reasons": sc.get("reasons") or [],
+        "pays": r["label"] if r else "",
+        "pays_basis": f"{r['hits']} of their last {r['of']} payment days" if r else "",
     }
 
 
@@ -471,6 +498,9 @@ class _MPhotoSave(BaseModel):
     bill_number: str = ""
     amount: float | None = None
     bill_date: str | None = None
+    # None: an older screen that never showed the number. "" : the owner
+    # cleared a wrong one, so nothing is sent.
+    phone: str | None = None
 
 
 class _MNewParty(BaseModel):
@@ -613,12 +643,21 @@ async def api_photo_bill_save(p: _MPhotoSave):
         patch["amount"] = p.amount
     if p.bill_date:
         patch["bill_date"] = p.bill_date
+    if p.phone is not None:
+        # A misread digit on a new party's bill sends it to a stranger, so the
+        # owner sees the number and it is checked like every other number.
+        if p.phone.strip() and not bot._normalize_phone(p.phone):
+            raise HTTPException(status_code=400, detail="Enter the 10 digit mobile number.")
+        patch["phone"] = bot._normalize_phone(p.phone)
     if patch:
         db.table("photo_bills").update(patch).eq(
             "business_id", biz["id"]).eq("status", "pending").execute()
     msg = await bot._confirm_photo_bill({"id": biz["id"],
                                          "business_name": biz.get("business_name") or "",
-                                         "plan": biz.get("plan") or "starter"})
+                                         "plan": biz.get("plan") or "starter"},
+                                        fix_name="Type the full name as it is in Tally.")
+    if not msg.startswith("Bill created"):          # _confirm_photo_bill's only success
+        raise HTTPException(status_code=400, detail=msg)
     return JSONResponse({"ok": True, "message": msg})
 
 
@@ -654,7 +693,7 @@ def api_today(token: str = Query("")):
     snap["stage"] = st["what"]
     snap["stage_on"] = st["on"]
     snap["tally_synced"] = _tally_ago(db, biz["id"])
-    snap["sent_today"] = _sent_today(db, biz["id"])
+    snap["sent_today"], snap["sent_names"] = _sent_today(db, biz["id"])
     snap["wa"] = _wa_health(full)
     return JSONResponse(snap)
 
@@ -684,19 +723,16 @@ def _wa_health(biz: dict) -> dict:
     return {"state": state, "transport": biz.get("wa_transport") or "laptop"}
 
 
-def _sent_today(db, bid: str) -> int:
-    """How many reminders actually left today. Cadence markers are bookkeeping
-    rows, not messages, so they are excluded - counting them was how a shop that
-    sent nothing could still look busy."""
+def _sent_today(db, bid: str) -> tuple[int, list[str]]:
+    """How many reminders left today, and to whom: the chat's SENT, so the
+    owner can catch a wrong send before a customer complains. Cadence markers
+    are bookkeeping rows and never count."""
+    from app.services import bot
     try:
-        start = _dt.datetime.now(IST).replace(hour=0, minute=0, second=0,
-                                              microsecond=0).astimezone(_dt.timezone.utc)
-        rows = (db.table("messages").select("id, template_name")
-                .eq("business_id", bid).eq("delivery_status", "sent")
-                .gte("created_at", start.isoformat()).limit(2000).execute()).data or []
-        return sum(1 for r in rows if r.get("template_name") != "cadence_marker")
+        delivered, _, _ = bot.sent_today(db, bid)
     except Exception:
-        return 0
+        return 0, []
+    return sum(delivered.values()), [names.clean_display(n) or n for n in sorted(delivered)]
 
 
 @router.get("/api/money")

@@ -68,7 +68,7 @@ APP_HTML = r"""<!doctype html><html lang="en"><head>
  header .n{font-weight:700;font-size:.97rem;letter-spacing:-.01em;white-space:nowrap;
    overflow:hidden;text-overflow:ellipsis}
  header .s{font-size:.73rem;color:var(--muted);margin-top:1px}
- header .back{flex:none;width:34px;height:34px;border:1px solid var(--line);background:var(--card);
+ header .back{flex:none;width:40px;height:40px;border:1px solid var(--line);background:var(--card);
    color:var(--ink);border-radius:999px;font-size:1.1rem;line-height:1;cursor:pointer}
  .wrap{padding:16px 16px 26px;max-width:620px;margin:0 auto}
 
@@ -177,7 +177,12 @@ APP_HTML = r"""<!doctype html><html lang="en"><head>
    background:var(--bg2);position:relative;cursor:pointer;transition:background .18s}
  .sw::after{content:'';position:absolute;top:3px;left:3px;width:22px;height:22px;border-radius:999px;
    background:#fff;box-shadow:0 1px 3px rgba(0,0,0,.22);transition:transform .18s}
+ .sw::before{content:'';position:absolute;inset:-9px -6px}  /* a thumb-sized target */
  .sw.on{background:var(--accent);border-color:var(--accent)}
+ .sent{margin-top:8px;text-align:left}
+ .sent summary{cursor:pointer;color:var(--ink2);font-weight:600;padding:8px 0;list-style:none}
+ .sent summary::-webkit-details-marker{display:none}
+ .sent ol{margin:4px 0 0;padding-left:22px;color:var(--ink2);line-height:1.7}
  .sw.on::after{transform:translateX(20px)}
 
  /* ── controls ───────────────────────────────────────────────────────── */
@@ -296,6 +301,23 @@ function dmy(iso){
   var m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(iso||''));
   if (!m) return String(iso||'');
   return String(+m[3]) + ' ' + MON[+m[2]-1];
+}
+// Why a party is paused. Someone who wrote "bill galat hai" has not promised
+// anything, and calling it a promise sends the owner chasing the wrong thing.
+function holdWords(kind, promiseDate, holdUntil){
+  var until = holdUntil ? dmy(holdUntil) : '';
+  if (kind === 'dispute') return {head: 'Questioned a bill' + (until ? ', paused until ' + until : ''),
+    tag: 'questioned a bill', btn: 'Sorted out, chase again', list: 'questioned a bill'};
+  if (kind === 'paid_claim') return {head: 'Says they have paid' + (until ? ', paused until ' + until : ''),
+    tag: 'says paid', btn: 'Not paid yet, chase again', list: 'says paid'};
+  var by = dmy(promiseDate || holdUntil || '');
+  return {head: 'Promised to pay' + (by ? ' by ' + by : ''), tag: 'promised' + (by ? ' ' + by : ''),
+    btn: 'Not paid yet, chase again', list: 'promised to pay' + (by ? ' by ' + by : '')};
+}
+function prettyPhone(w){
+  var t = digits(w);
+  if (t.length === 12 && t.slice(0,2) === '91') t = t.slice(2);
+  return t.length === 10 ? '+91 ' + t.slice(0,5) + ' ' + t.slice(5) : String(w || '');
 }
 
 var I = {
@@ -566,8 +588,12 @@ async function renderToday(){
         ? '<div style="margin-top:12px"><button class="btn btn-full" onclick="go(\'parties\')">'
           + 'See all parties</button></div>' : '')
     + '<div class="foot">'
-    + (d.sent_today ? '<b>' + d.sent_today + '</b> reminder'
-        + (d.sent_today === 1 ? '' : 's') + ' went out today.<br>' : '')
+    // Who was reminded, by name: the chat's SENT, so a wrong send is caught
+    // before the customer complains.
+    + (d.sent_today ? '<details class="sent"><summary><b>' + d.sent_today + '</b> reminder'
+        + (d.sent_today === 1 ? '' : 's') + ' went out today. See who &#8250;</summary><ol>'
+        + (d.sent_names || []).map(function(n){ return '<li>' + esc(n) + '</li>'; }).join('')
+        + '</ol></details>' : '')
     + 'This is the same list as your morning message.<br>'
     + 'ASVA sends from your own WhatsApp number.</div>');
 }
@@ -609,7 +635,7 @@ function renderParties(){
     + '<select id="srt"><option value="overdue">Most late</option>'
     + '<option value="amount">Biggest</option><option value="name">A to Z</option></select></div>'
     + '<div id="plist"></div><div id="ppage"></div>');
-  var chips = [['owing','Owing'],['chasing','ASVA chasing'],['promise','On promise'],
+  var chips = [['owing','Owing'],['chasing','ASVA chasing'],['promise','On hold'],
                ['off','Not chased'],['nonum','No number'],['all','All']];
   document.getElementById('pchips').innerHTML = chips.map(function(c){
     return '<button class="chip ' + (PF===c[0]?'on':'') + '" onclick="setPF(' + jq(c[0]) + ')">'
@@ -688,7 +714,7 @@ function paintParties(){
     // severity() already answers "on promise" when paused, so ask it for the
     // lateness instead and add the state once, not twice.
     var late = severity(p.overdue_days, false)[1];
-    var tag = p.paused ? 'on promise \u00b7 ' + late
+    var tag = p.paused ? holdWords(p.hold).tag + ' \u00b7 ' + late
             : (p.reminders_on === false ? late + ' \u00b7 not chased' : late);
     return '<button class="row ' + (p.paused ? '' : sv[0]) + '" onclick="partyView(' + jq(p.id) + ')">'
      + '<span class="stripe"></span>'
@@ -727,29 +753,51 @@ function paintParty(){
    + '<div class="v num">' + rupee(d.outstanding) + '</div><div class="s">'
    + (d.open_bills.length ? d.open_bills.length + ' open bill'
         + (d.open_bills.length>1?'s':'') : 'no open bills')
-   + ' · <span class="pill ' + (d.reminders_on ? 'pill-on' : 'pill-off') + '">'
-   + (d.reminders_on ? 'ASVA is chasing' : 'not being chased') + '</span></div></div>';
+   + ' · <span class="pill ' + (d.reminders_on && !d.promise ? 'pill-on' : 'pill-off') + '">'
+   + (d.promise ? 'on hold' : (d.reminders_on ? 'ASVA is chasing' : 'not being chased'))
+   + '</span></div></div>';
 
   var reach = w
     ? '<a class="btn btn-wa" href="https://wa.me/' + esc(w) + '" target="_blank" rel="noopener">'
       + I.wa + ' WhatsApp</a>' + (t ? '<a class="btn" href="tel:'+esc(t)+'">'+I.call+' Call</a>' : '')
     : (t ? '<a class="btn btn-wa" href="tel:'+esc(t)+'">' + I.call + ' Call</a>'
          : '<button class="btn btn-pri btn-full" onclick="numberView()">Add a WhatsApp number</button>');
+  // No "Remind now" while they are on hold: a reminder to someone who has just
+  // promised, paid or questioned a bill is the nagging ASVA exists to prevent.
+  // The hold card's own button is the way back to chasing.
   var actions = '<div class="acts fade d1" style="margin-top:12px">' + reach
-   + (w ? '<button class="btn" onclick="doRemind(this)">' + I.bell + ' Remind now</button>' : '')
+   + (w && !d.promise ? '<button class="btn" onclick="doRemind(this)">' + I.bell
+       + ' Remind now</button>' : '')
    + '</div>';
 
   var promise = '';
   if (d.promise) {
-    var when = d.promise.promise_date || d.promise.hold_until || '';
+    var hw = holdWords(d.promise.kind, d.promise.promise_date, d.promise.hold_until);
     promise = '<div class="card fade d1" style="margin-top:12px;border-color:'
      + 'color-mix(in srgb,var(--warn) 32%,transparent)">'
-     + '<b>On promise' + (when ? ' until ' + esc(dmy(when)) : '') + '</b>'
+     + '<b>' + esc(hw.head) + '</b>'
      + (d.promise.said ? '<div class="msg" style="border:0;padding:8px 0 0">&ldquo;'
          + esc(d.promise.said) + '&rdquo;</div>' : '')
+     + (d.promise.kind === 'dispute'
+         ? '<div style="color:var(--muted);font-size:.84rem;margin-top:8px;line-height:1.5">'
+           + 'Sort the bill out with them. ASVA sends them nothing until then.</div>' : '')
      + '<div style="margin-top:11px"><button class="btn btn-full" onclick="doRelease(this)">'
-     + 'He has not paid, chase again</button></div></div>';
+     + esc(hw.btn) + '</button></div></div>';
   }
+
+  // How this party pays: the chat's SCORE, plus their pay day from Tally.
+  var rc = d.record || {};
+  var record = (rc.label || rc.pays)
+    ? '<div class="sect">How they pay</div><div class="card fade d1">'
+      + (rc.label ? '<b><span class="gd" style="background:' + esc(rc.color || 'var(--muted)')
+          + '"></span>' + esc(rc.label) + '</b>' : '')
+      + (rc.pays ? '<div class="msg"' + (rc.label ? '' : ' style="border-top:0"')
+          + '>Usually pays: <b>' + esc(rc.pays) + '</b><span>' + esc(rc.pays_basis)
+          + ', from Tally</span></div>' : '')
+      + (rc.reasons || []).map(function(r){
+          return '<div class="msg">' + esc(r) + '</div>'; }).join('')
+      + '</div>'
+    : '';
 
   var sched = (d.schedule && d.schedule.label)
     ? '<div class="card fade d1" style="margin-top:12px;display:flex;'
@@ -791,7 +839,7 @@ function paintParty(){
           + '" aria-label="Reminders" onclick="toggleRem(this)"></button>')
    + srow('Credit days', (d.credit_days || 30) + ' days to pay after a bill',
           '<button class="btn" style="min-height:40px;padding:9px 13px" onclick="termsView()">Change</button>')
-   + srow('WhatsApp number', d.whatsapp ? esc(d.whatsapp) : 'none saved, so ASVA cannot reach them',
+   + srow('WhatsApp number', d.whatsapp ? esc(prettyPhone(d.whatsapp)) : 'none saved, so ASVA cannot reach them',
           '<button class="btn" style="min-height:40px;padding:9px 13px" onclick="numberView()">'
           + (d.whatsapp ? 'Change' : 'Add') + '</button>')
    + srow('Do not chase', d.excluded ? 'this party is on the do-not-chase list'
@@ -810,11 +858,12 @@ function paintParty(){
        ? '<button class="btn btn-full fade d2" style="margin-top:9px"'
          + ' onclick="letterView()">Formal reminder letter</button>' : '');
 
-  app.innerHTML = header(d.name, d.whatsapp || 'no number saved', 'go(\'' + TAB + '\')')
+  app.innerHTML = header(d.name, d.whatsapp ? prettyPhone(d.whatsapp) : 'no number saved',
+                         'go(\'' + TAB + '\')')
    + '<div class="wrap">' + head + actions + promise
-   + sched
+   + replies + record + sched
    + (bills ? '<div class="sect">Open bills</div>' + bills : '')
-   + settled + book + settings + replies + '</div>' + tabs();
+   + settled + book + settings + '</div>' + tabs();
 }
 function srow(title, sub, control){
   return '<div class="srow"><div class="sl"><b>' + esc(title) + '</b><span>' + sub
@@ -990,14 +1039,17 @@ async function renderMoney(){
     ? '<div class="rows fade d2">' + m.promises.map(function(p){
         // What he actually said beats the date we parsed out of it: "Friday
         // pakka sir" is the thing the owner recognises.
-        var when = p.promise_date || p.hold_until || '';
-        var line = p.said ? '“' + p.said + '”' : 'promised to pay';
-        if (when) line += ' · ' + dmy(when);
-        return '<div class="row" style="cursor:default">'
+        var hw = holdWords(p.kind, p.promise_date, p.hold_until);
+        var line = hw.list + (p.said ? ' · “' + p.said + '”' : '');
+        return '<div class="row" style="cursor:pointer" onclick="partyView(' + jq(p.client_id) + ')">'
          + '<span class="nm"><b>' + esc(p.name) + '</b><span>' + esc(line) + '</span></span>'
-         + '<button class="btn" style="min-height:40px;padding:9px 12px" onclick="releaseFrom('
-         + jq(p.client_id) + ',this)">Chase again</button></div>'; }).join('') + '</div>'
-    : emptyBox(I.tick, 'No open promises', 'Nobody has asked for more time.');
+         // a questioned bill is settled on the party page, with the bills in view
+         + (p.kind === 'dispute'
+             ? '<span class="chev">&#8250;</span>'
+             : '<button class="btn" style="min-height:40px;padding:9px 12px" onclick="event.stopPropagation();'
+               + 'releaseFrom(' + jq(p.client_id) + ',this)">Chase again</button>')
+         + '</div>'; }).join('') + '</div>'
+    : emptyBox(I.tick, 'Nobody is on hold', 'No promises, payment claims or questioned bills right now.');
 
   // "Someone says they paid" used to arrive as a chat nudge and was settled
   // by scrolling back up the thread to find it. It is a list now.
@@ -1050,7 +1102,7 @@ async function renderMoney(){
     + rupee(m.coming_total) + '</div><div class="s">next ' + m.coming_days + ' days</div></div>'
     + '<div class="big fade d1"><div class="l">Billed</div><div class="v num">'
     + rupee(m.billed_this_month) + '</div><div class="s">this month</div></div></div>'
-    + '<div class="sect">Promised to pay<span class="cnt">' + (m.promises||[]).length + '</span></div>'
+    + '<div class="sect">Waiting on them<span class="cnt">' + (m.promises||[]).length + '</span></div>'
     + promises
     + '<div class="sect">Add a bill</div>'
     + '<button class="btn btn-full fade" onclick="photoPick()">' + I.cam
@@ -1117,21 +1169,26 @@ function photoForm(rd){
    + esc(rd.party_name || '') + '" placeholder="Party name"></div>'
    + '<div><label class="fl" for="pbamt">Amount</label><input id="pbamt" type="number"'
    + ' inputmode="decimal" value="' + esc(rd.amount == null ? '' : rd.amount) + '"></div>'
+   // The bill goes to this number for a new party, so the owner sees it.
+   + '<div><label class="fl" for="pbph">Their WhatsApp number</label><input id="pbph" type="tel"'
+   + ' inputmode="numeric" placeholder="leave empty to not send it" value="'
+   + esc(String(rd.phone || '').slice(-10)) + '"></div>'
    + '<div><label class="fl" for="pbno">Bill number</label><input id="pbno" value="'
    + esc(rd.bill_number || '') + '"></div>'
    + '<div><label class="fl" for="pbdate">Bill date</label><input id="pbdate" type="date"'
    + ' value="' + esc(rd.bill_date || today()) + '"></div></div>'
    + '<div style="margin-top:16px"><button class="btn btn-pri btn-full" id="pbsave"'
    + ' onclick="photoSave(this)">Save this bill</button></div></div>'
-   + '<div class="foot">Saving creates the bill and, if the party has a number, '
-   + 'ASVA sends it to them.</div></div>';
+   + '<div class="foot">Saving creates the bill and sends it: to the number already saved '
+   + 'for this party, or else to the number above.</div></div>';
 }
 async function photoSave(btn){
-  var nm = fval('pbname'), amt = parseFloat(fval('pbamt'));
+  var nm = fval('pbname'), amt = parseFloat(fval('pbamt')), ph = digits(fval('pbph'));
   if (!nm) return toast('Enter the party name.');
   if (!(amt > 0)) return toast('Enter the bill amount.');
+  if (ph && ph.length < 10) return toast('Enter the 10 digit mobile number.');
   var done = busy(btn, 'Saving...');
-  try { await post('photo-bill/save', {party_name: nm, amount: amt,
+  try { await post('photo-bill/save', {party_name: nm, amount: amt, phone: ph,
           bill_number: fval('pbno'), bill_date: fval('pbdate') || null});
         toast('Bill saved'); await refresh(); go('money'); }
   catch (e) { toast('Could not save: ' + e.message); done(); }
@@ -1160,7 +1217,11 @@ function waWord(){
   if (st === 'down') return 'nothing can go out until it is reconnected on the shop computer';
   return 'ASVA has not checked recently';
 }
-function renderSetup(){
+async function renderSetup(){
+  // Any action clears the brief, and without it the WhatsApp row said
+  // "unknown" on a phone that had checked a minute ago.
+  if (!S.today) { try { S.today = await api('today'); } catch (e) {} }
+  if (TAB !== 'setup') return;              // the owner moved on while it loaded
   var d = S.today || S.sum;
   // the brief calls it reminders_on_count, the summary calls it reminders_on
   var onN = (d.reminders_on_count !== undefined) ? d.reminders_on_count

@@ -1081,7 +1081,8 @@ async def _cancel_photo_bill(business_id: str) -> str:
     return "OK, that bill is cancelled."
 
 
-async def _confirm_photo_bill(business: dict) -> str:
+async def _confirm_photo_bill(business: dict, *,
+                              fix_name: str = "Send NAAM and the full name.") -> str:
     from datetime import timedelta
 
     business_id = business["id"]
@@ -1095,15 +1096,22 @@ async def _confirm_photo_bill(business: dict) -> str:
 
     db = require_db()
 
-    # Find or create the client
-    client_resp = (
+    # Find or create the client. The exact name wins; a partial match is used
+    # only when it is the only one. Taking the first of several put "Ram"'s
+    # bill on Ramesh Traders and sent it to Ramesh.
+    name = str(pb["party_name"]).strip()
+    found = (
         db.table("clients").select("id, name, whatsapp_number, credit_days")
         .eq("business_id", business_id)
-        .ilike("name", f"%{pb['party_name']}%")
+        .ilike("name", f"%{name}%")
         .execute()
-    )
-    if client_resp.data:
-        client = client_resp.data[0]
+    ).data or []
+    exact = [c for c in found if str(c.get("name") or "").strip().lower() == name.lower()]
+    if not exact and len(found) > 1:
+        listed = ", ".join(str(c.get("name")) for c in found[:4])
+        return f"More than one party matches \"{name}\": {listed}.\n{fix_name}"
+    if exact or found:
+        client = (exact or found)[0]
         if pb.get("phone") and not client.get("whatsapp_number"):
             db.table("clients").update({"whatsapp_number": pb["phone"]}).eq("id", client["id"]).execute()
             client["whatsapp_number"] = pb["phone"]
@@ -2066,11 +2074,9 @@ def _day_start_utc_iso() -> str:
     return midnight.astimezone(timezone.utc).isoformat()
 
 
-async def _handle_sent_today(business_id: str) -> str:
-    """SENT - the parties ASVA reminded today, BY NAME. The digest gives only a
-    count; owners asked to see exactly who was chased, so they can eyeball the
-    list and catch a wrong send before a customer complains."""
-    db = require_db()
+def sent_today(db, business_id: str) -> tuple[dict[str, int], int, int]:
+    """({party name: reminders sent today}, queued, failed). Shared by the SENT
+    command and the phone's Today tab, so both name the same parties."""
     rows = (
         db.table("messages")
         .select("client_id, delivery_status, template_name, clients(name)")
@@ -2095,7 +2101,14 @@ async def _handle_sent_today(business_id: str) -> str:
             queued += 1
         elif status in ("failed", "limit_reached", "suspended"):
             failed += 1
+    return delivered, queued, failed
 
+
+async def _handle_sent_today(business_id: str) -> str:
+    """SENT - the parties ASVA reminded today, BY NAME. The digest gives only a
+    count; owners asked to see exactly who was chased, so they can eyeball the
+    list and catch a wrong send before a customer complains."""
+    delivered, queued, failed = sent_today(require_db(), business_id)
     if not delivered:
         if queued:
             return (f"No reminders have gone out yet today.\n"

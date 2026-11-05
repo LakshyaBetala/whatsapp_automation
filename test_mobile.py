@@ -28,6 +28,8 @@ class _Q:
     def eq(self, f, v): self._filters.append((f, "eq", v)); return self
     def in_(self, f, v): self._filters.append((f, "in", list(v))); return self
     def is_(self, f, v): self._filters.append((f, "is", v)); return self
+    def gte(self, f, v): self._filters.append((f, "gte", v)); return self
+    def update(self, patch): self._patch = patch; return self
     def order(self, *a, **k): return self
     def limit(self, n): self._n = n; return self
 
@@ -40,6 +42,8 @@ class _Q:
             # .is_(col, "null") must match a row that simply has no such key,
             # which is how every fixture here stores "not archived".
             if op == "is" and str(v) == "null" and r.get(f) is not None:
+                return False
+            if op == "gte" and str(r.get(f)) < str(v):
                 return False
         return True
 
@@ -376,6 +380,7 @@ CHAT_CAPABILITIES = {
     "BILL":       "/m/api/bill",
     "PHOTO BILL": "/m/api/photo-bill",
     "LETTER":     "/m/api/letter",
+    "SCORE":      "/m/api/party",
 }
 
 
@@ -409,3 +414,84 @@ def test_the_bill_photo_can_come_from_the_gallery():
     from app.routers.mobile_ui import APP_HTML
     assert 'id="pbfile" accept="image/*"' in APP_HTML
     assert "capture=" not in APP_HTML
+
+
+# ── a route existing is not the chat's answer being there ───────────────────
+# The bot now answers SCORE and SENT with "that is in the app". These check the
+# app actually carries what the chat used to send, not just that a route exists.
+def test_a_held_party_says_why_it_is_held(monkeypatch):
+    monkeypatch.setattr(promises, "held_now", lambda db, bids: {"biz1": {"c1"}})
+    monkeypatch.setattr(promises, "open_for_business",
+                        lambda db, bid: [{"client_id": "c1", "kind": "dispute"}])
+    rows = {p["name"]: p for p in mobile._build_summary(_db(_clients(), _bills()), BIZ)["chase"]}
+    assert rows["Ramesh"]["hold"] == "dispute"          # "bill galat hai" is not a promise
+    assert rows["Suresh"]["hold"] == ""
+
+
+def test_the_party_page_carries_the_score_and_the_pay_day():
+    import datetime as dt
+    first_week = [dt.date(2026, mo, d) for mo in (5, 6, 7, 8, 9, 10) for d in (2, 5)]
+    db = FakeDB({"businesses": [BIZ],
+                 "clients": [{"id": "c1", "business_id": "biz1", "name": "Ramesh", "reminders_enabled": True}],
+                 "bills": [],
+                 "tally_receipts": [{"business_id": "biz1", "client_id": "c1", "amount": 1000,
+                                     "receipt_date": d.isoformat()} for d in first_week]})
+    rec = mobile._record(db, BIZ["id"], {"id": "c1", "name": "Ramesh"}, dt.date(2026, 11, 6))
+    assert rec["label"] == "Reliable payer" and any("payment" in r for r in rec["reasons"])
+    assert rec["pays"] == "1st to 7th of the month"
+    assert rec["pays_basis"] == "12 of their last 12 payment days"
+    # and the page itself carries it
+    assert "record" in mobile._build_party(db, BIZ, "c1")
+
+
+def test_today_names_who_was_reminded(monkeypatch):
+    from app.services import bot
+    monkeypatch.setattr(bot, "sent_today",
+                        lambda db, bid: ({"RAMESH TRADERS": 2, "Gupta Kirana": 1}, 4, 0))
+    n, who = mobile._sent_today(None, "biz1")
+    assert n == 3 and len(who) == 2 and "Gupta Kirana" in who
+
+
+def test_a_photo_bill_number_is_checked_and_a_failed_save_says_so(monkeypatch):
+    from app.services import bot
+    seen = {}
+
+    async def confirm(biz, **kw):
+        seen["fix"] = kw.get("fix_name")
+        return seen.get("reply", "Bill created.\n\nRamesh: Rs 500 (77)")
+
+    monkeypatch.setattr(bot, "_confirm_photo_bill", confirm)
+    c = _client(monkeypatch, _db([], []))
+    body = {"token": "tok-good", "party_name": "Ramesh", "amount": 500}
+    assert c.post("/m/api/photo-bill/save", json={**body, "phone": "12345"}).status_code == 400
+    assert c.post("/m/api/photo-bill/save", json={**body, "phone": "98123 45678"}).json()["ok"]
+    assert "full name" in seen["fix"]                   # app wording, not "send NAAM"
+    seen["reply"] = 'More than one party matches "Ram": Ram Stores, Ramesh.\nType the full name.'
+    r = c.post("/m/api/photo-bill/save", json=body)
+    assert r.status_code == 400 and "More than one party" in r.json()["detail"]
+
+
+def test_a_photo_bill_never_guesses_between_two_parties(monkeypatch):
+    """"Ram" matched Ramesh Traders first and the bill went to Ramesh."""
+    import asyncio
+    from app.services import bot
+
+    async def pending(bid):
+        return {"id": "pb1", "party_name": "Ram", "amount": 500, "phone": None}
+
+    clients = [{"id": "a", "business_id": "biz1", "name": "Ramesh Traders"},
+               {"id": "b", "business_id": "biz1", "name": "Ram Stores"}]
+
+    class Q(_Q):
+        def ilike(self, f, v): return self
+
+    class DB(FakeDB):
+        def table(self, name):
+            if name != "clients":
+                raise AssertionError("nothing may be written: " + name)
+            return Q(clients)
+
+    monkeypatch.setattr(bot, "_latest_pending_photo_bill", pending)
+    monkeypatch.setattr(bot, "require_db", lambda: DB({}))
+    msg = asyncio.run(bot._confirm_photo_bill({"id": "biz1", "plan": "starter"}))
+    assert msg.startswith('More than one party matches "Ram"') and "NAAM" in msg
