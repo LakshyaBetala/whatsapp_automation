@@ -30,7 +30,7 @@ import re
 from app.config import settings
 from app.db import require_db
 from app.models import Lang, MessageType, Plan
-from app.services import conversations, intent, names, promises, reply_rules, whatsapp
+from app.services import ai_budget, conversations, intent, names, promises, reply_rules, whatsapp
 from app.services import receipts_queue as rq
 from app.services.templates import inr
 
@@ -245,7 +245,8 @@ async def capture_reply(client: dict, text: str, *, media_b64: str | None = None
         pe = None
         try:
             from app.services import ocr
-            pe = await ocr.extract_payment(media_b64, media_type)
+            with ai_budget.scope(business_id, client_id):
+                pe = await ocr.extract_payment(media_b64, media_type)
         except Exception:
             log.exception("screenshot OCR failed")
 
@@ -316,7 +317,8 @@ async def capture_reply(client: dict, text: str, *, media_b64: str | None = None
         return True
 
     # 3. Preset rules first (no AI call), then Gemini for the rest (multilingual).
-    verdict = reply_rules.match(text) or await intent.classify(text)
+    with ai_budget.scope(business_id, client_id):
+        verdict = reply_rules.match(text) or await intent.classify(text)
     if verdict is None:
         # AI off, rate-limited or failing: never guess, never pause, never reply
         # to the customer - but show the owner the exact words so the reply is

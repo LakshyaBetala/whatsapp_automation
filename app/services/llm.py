@@ -22,6 +22,7 @@ import time
 import httpx
 
 from app.config import settings
+from app.services import ai_budget
 
 log = logging.getLogger(__name__)
 
@@ -97,6 +98,11 @@ async def _call(url: str, *, label: str, timeout: float, attempts: int = 2,
 
 async def generate(payload: dict, *, vertex_model: str | None = None,
                    studio_model: str | None = None, timeout: float = 30.0) -> dict | None:
+    # The shop's AI allowance (ai_budget.scope set by the caller). Over it, None:
+    # the caller degrades exactly as it does when the AI is down.
+    shop = ai_budget.current()
+    if shop and not await ai_budget.allow(*shop):
+        return None
     body = _with_user_role(payload)
     if settings.vertex_project:
         tok = await _metadata_token()

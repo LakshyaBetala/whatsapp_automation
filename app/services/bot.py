@@ -27,7 +27,7 @@ from app.db import require_db
 from app.models import DEFAULT_CREDIT_DAYS, Lang, MessageType, Plan, plan_has_bot
 from app.services import checkpoint, i18n, names, promises, proof, replies
 from app.services import payments as payments_service
-from app.services import cloud_api, upi, whatsapp
+from app.services import ai_budget, cloud_api, upi, whatsapp
 from app.services.templates import apply_discount, days_late, due_status, inr
 
 
@@ -770,7 +770,8 @@ async def handle(
         # commands are ever run this way (owner_intent).
         from app.services import owner_intent
         if owner_intent.looks_like_question(text):
-            routed = await owner_intent.route(text)
+            with ai_budget.scope(business_id):
+                routed = await owner_intent.route(text)
             if routed and routed[0] == "run":
                 return await handle(from_number, routed[1], channel=channel)
             if routed and routed[0] == "suggest":
@@ -986,7 +987,8 @@ async def _handle_photo_bill(business: dict, media_b64: str, media_type: str) ->
             "(Needs GEMINI_API_KEY - free at aistudio.google.com.)"
         )
 
-    extract = await ocr.extract_bill(media_b64, media_type)
+    with ai_budget.scope(business.get("id")):
+        extract = await ocr.extract_bill(media_b64, media_type)
     if extract is None or not extract.readable:
         return (
             "Could not read the photo clearly.\n\n"
