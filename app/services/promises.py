@@ -127,6 +127,20 @@ def due_followups(db) -> list[dict]:
         return []
 
 
+def track_record(db, business_id: str, client_id: str | None) -> tuple[int, int]:
+    """(kept, total) over this customer's closed promises and "paid" claims.
+    Disputes are 'cancelled' and never counted. (0, 0) on any error."""
+    if not client_id:
+        return 0, 0
+    try:
+        rows = (db.table("payment_promises").select("status")
+                .eq("business_id", business_id).eq("client_id", client_id)
+                .in_("status", ["kept", "broken"]).execute()).data or []
+    except Exception:
+        return 0, 0
+    return sum(1 for r in rows if r.get("status") == "kept"), len(rows)
+
+
 def recently_broken(db, days: int) -> list[dict]:
     """Promises and "paid" claims marked broken in the last `days` days, for the
     late-receipt recheck. Tolerant (returns [])."""

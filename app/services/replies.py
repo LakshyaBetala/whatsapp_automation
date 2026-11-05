@@ -101,6 +101,28 @@ def _disputed_recently(business_id: str, client_id: str | None) -> bool:
         return True
 
 
+SHORT_PAUSE_DAYS = 2
+PAUSE_RECORD_MIN = 3
+
+
+def pause_for(business_id: str, client_id: str | None, base: _dt.datetime,
+              usual: str) -> tuple[_dt.datetime, str]:
+    """How long to pause this customer, and how to say it to the owner.
+
+    A customer who kept fewer than half of at least PAUSE_RECORD_MIN earlier
+    promises or "paid" claims gets SHORT_PAUSE_DAYS instead of `base`, never
+    longer: their word has not been worth a full pause. Everyone else gets
+    `base`, described as `usual`."""
+    try:
+        kept, total = promises.track_record(require_db(), business_id, client_id)
+    except Exception:
+        kept, total = 0, 0
+    short = _now() + _dt.timedelta(days=SHORT_PAUSE_DAYS)
+    if total >= PAUSE_RECORD_MIN and kept * 2 < total and short < base:
+        return short, f"for {SHORT_PAUSE_DAYS} days only (they kept {kept} of {total} before)"
+    return base, usual
+
+
 async def _notify_owner(business_id: str, text: str) -> None:
     try:
         await whatsapp.notify_owner(business_id, text)
@@ -274,21 +296,22 @@ async def capture_reply(client: dict, text: str, *, media_b64: str | None = None
 
         # (c) A genuine payment proof. Pause on grace + log the claim.
         amount, payer, ref, conf = pe.amount, pe.payer, pe.ref, pe.confidence
+        until, how = pause_for(business_id, client_id, _grace_hold(), f"for {settings.promise_grace_days} days")
         promises.create(require_db(), business_id, client_id, kind="paid_claim",
-                        hold_until=_grace_hold(), amount=amount,
+                        hold_until=until, amount=amount,
                         raw_text="[payment screenshot]", source="screenshot")
         if amount and _queue_payment(business_id, client, amount, ocr_payer=payer,
                                      ocr_ref=ref, ocr_confidence=conf):
             caption = (
                 f"{name} sent a payment screenshot for {inr(amount)}. It is in your "
                 f"Payments tab - check the account and post it into Tally. Reminders "
-                f"paused for {settings.promise_grace_days} days. Reply CHASE {name} to resume.")
+                f"paused {how}. Reply CHASE {name} to resume.")
         else:
             # A payment proof we could not read an amount off: forward it, pause on
             # grace, but never queue a guessed amount.
             caption = (
                 f"{name} sent a payment screenshot but ASVA could not read the amount. "
-                f"Reminders paused for {settings.promise_grace_days} days (nothing was replied "
+                f"Reminders paused {how} (nothing was replied "
                 f"to {name}). Check the image, then reply PAID {name} <amount> to record it "
                 f"(you confirm the account in the app, then it posts to Tally). "
                 f"Reply CHASE {name} to resume now.")
@@ -302,20 +325,21 @@ async def capture_reply(client: dict, text: str, *, media_b64: str | None = None
     m = _PAID_RE.match(text)
     if m:
         amount = _extract_amount(m.group(1))
+        until, how = pause_for(business_id, client_id, _grace_hold(), f"for {settings.promise_grace_days} days")
         promises.create(require_db(), business_id, client_id, kind="paid_claim",
-                        hold_until=_grace_hold(), amount=amount, raw_text=text,
+                        hold_until=until, amount=amount, raw_text=text,
                         source="keyword")
         queued = _queue_payment(business_id, client, amount)
         if queued:
             await _notify_owner(business_id,
                 f'{name} says they paid {inr(amount)}. It is in your Payments tab - '
-                f"check the account and post it into Tally. Reminders paused for "
-                f"{settings.promise_grace_days} days. Reply CHASE {name} to resume.")
+                f"check the account and post it into Tally. Reminders paused "
+                f"{how}. Reply CHASE {name} to resume.")
             return True
         await _notify_owner(business_id,
             f'{name} replied: "{text[:200]}". ASVA read this as "already paid"'
-            f'{_amt_phrase(amount)} and PAUSED their reminders for {settings.promise_grace_days} '
-            f"days (nothing was replied to {name}). When it lands, reply PAID {name} to record "
+            f'{_amt_phrase(amount)} and PAUSED their reminders {how} '
+            f"(nothing was replied to {name}). When it lands, reply PAID {name} to record "
             f"it (confirm the amount + account in the app, then it posts to Tally). "
             f"Reply CHASE {name} to resume reminders now.")
         return True
@@ -386,19 +410,20 @@ async def capture_reply(client: dict, text: str, *, media_b64: str | None = None
 
     # Confident paid_claim.
     if kind == "paid_claim":
+        until, how = pause_for(business_id, client_id, _grace_hold(), f"for {settings.promise_grace_days} days")
         promises.create(require_db(), business_id, client_id, kind="paid_claim",
-                        hold_until=_grace_hold(), amount=amount, raw_text=text,
+                        hold_until=until, amount=amount, raw_text=text,
                         source="text", confidence=conf)
         if _queue_payment(business_id, client, amount):
             await _notify_owner(business_id,
                 f'{name} says they paid {inr(amount)} ("{text[:120]}"). It is in your '
                 f"Payments tab - check the account and post it into Tally. Reminders "
-                f"paused for {settings.promise_grace_days} days. Reply CHASE {name} to resume.")
+                f"paused {how}. Reply CHASE {name} to resume.")
             return True
         await _notify_owner(business_id,
             f'{name} replied: "{text[:200]}". ASVA read this as "already paid"'
-            f'{_amt_phrase(amount)} and PAUSED their reminders for {settings.promise_grace_days} '
-            f"days (nothing was replied to {name}). When it lands, reply PAID {name} to record "
+            f'{_amt_phrase(amount)} and PAUSED their reminders {how} '
+            f"(nothing was replied to {name}). When it lands, reply PAID {name} to record "
             f"it (confirm the amount + account in the app, then it posts to Tally). "
             f"Reply CHASE {name} to resume reminders now.")
         return True
@@ -406,12 +431,13 @@ async def capture_reply(client: dict, text: str, *, media_b64: str | None = None
     # Confident promise with a date.
     if kind == "promise":
         pdate = verdict["promise_date"]
+        until, how = pause_for(business_id, client_id, _promise_hold(pdate), "till then")
         promises.create(require_db(), business_id, client_id, kind="promise",
-                        hold_until=_promise_hold(pdate), amount=amount,
+                        hold_until=until, amount=amount,
                         promise_date=pdate, raw_text=text, source="text", confidence=conf)
         await _notify_owner(business_id,
             f'{name} replied: "{text[:200]}". ASVA read this as a promise to pay by '
-            f"{pdate}{_amt_phrase(amount)} and PAUSED their reminders till then (nothing was "
+            f"{pdate}{_amt_phrase(amount)} and PAUSED their reminders {how} (nothing was "
             f"replied to {name}). Enter it in Tally when it lands. Reply CHASE {name} to "
             f"resume reminders now.")
         return True

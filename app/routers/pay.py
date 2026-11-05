@@ -601,7 +601,7 @@ def _paid_section(token: str, shop: str) -> str:
             "post('/later?d='+d.value,l,'laterok',[p,x])})})();</script>")
 
 
-async def _claim(token: str, *, kind: str, hold_until, promise_date=None,
+async def _claim(token: str, *, kind: str, hold_until, usual: str, promise_date=None,
                  raw_text: str, owner_text) -> dict:
     """Record a pay-page claim for the customer the link names, then tell the
     owner. Same effect as the matching WhatsApp reply. A second claim while a
@@ -623,10 +623,12 @@ async def _claim(token: str, *, kind: str, hold_until, promise_date=None,
         return {"ok": False}
     if client_id in promises.held_now(db, [business_id]).get(business_id, set()):
         return {"ok": True}
-    promises.create(db, business_id, client_id, kind=kind, hold_until=hold_until,
+    until, how = replies.pause_for(business_id, client_id, hold_until, usual)
+    promises.create(db, business_id, client_id, kind=kind, hold_until=until,
                     promise_date=promise_date, raw_text=raw_text, source="pay_page")
     try:
-        await whatsapp.notify_owner(business_id, owner_text(rows[0].get("name") or "A customer"))
+        await whatsapp.notify_owner(business_id,
+                                    owner_text(rows[0].get("name") or "A customer", how))
     except Exception:
         log.exception("pay-page claim owner notice failed")
     return {"ok": True}
@@ -639,10 +641,11 @@ async def pay_already_paid(token: str):
     account. Nothing is marked paid or posted to Tally."""
     return await _claim(
         token, kind="paid_claim", hold_until=replies._grace_hold(),
+        usual=f"for {settings.promise_grace_days} days",
         raw_text="Tapped 'I have already paid' on the pay link",
-        owner_text=lambda name: (
-            f'{name} tapped "I have already paid" on your pay link. Reminders paused for '
-            f"{settings.promise_grace_days} days. Check your account, then reply PAID {name} "
+        owner_text=lambda name, how: (
+            f'{name} tapped "I have already paid" on your pay link. Reminders paused '
+            f"{how}. Check your account, then reply PAID {name} "
             f"to record it, or CHASE {name} to resume reminders now."))
 
 
@@ -661,10 +664,11 @@ async def pay_later(token: str, d: str = Query(default="")):
     nice = f"{when.day} {_MONTHS[when.month - 1]}"
     return await _claim(
         token, kind="promise", hold_until=replies._promise_hold(when.isoformat()),
+        usual="till then",
         promise_date=when.isoformat(), raw_text=f"Picked {when.isoformat()} on the pay link",
-        owner_text=lambda name: (
+        owner_text=lambda name, how: (
             f"{name} picked {nice} on your pay link as the day they will pay. Reminders "
-            f"paused till then; they resume if the money does not come. Reply CHASE {name} "
+            f"paused {how}; they resume if the money does not come. Reply CHASE {name} "
             f"to resume now."))
 
 
