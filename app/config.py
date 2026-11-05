@@ -123,6 +123,9 @@ class Settings(BaseSettings):
     # or TDS left in Tally is not worth "Rs 3 outstanding (40 days overdue)".
     # The owner can still send one by hand (Send Now / REMIND).
     min_reminder_amount: int = 100
+    # A clear dispute reply pauses that customer's reminders this long while the
+    # owner sorts it out (CHASE resumes sooner).
+    dispute_hold_days: int = 7
     # Randomised gap (seconds) between consecutive sends in a sweep so traffic
     # looks human, not a burst. Keep the window wide; the daily cap bounds total.
     send_gap_min_s: float = 12.0

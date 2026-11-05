@@ -1,8 +1,9 @@
 """Reply-capture pipeline (capture_reply).
 
 Covers every branch: keyword PAID (+amount), a confident promise (with date),
-a confident paid_claim, the confidence gate (dispute / low confidence forward to
-the owner, no hold), chatter falls through, Gemini-off degrades to silent, and a
+a confident paid_claim, a clear dispute (paused, owner told), the confidence gate
+(unclear / low confidence forward to the owner, no hold), chatter falls
+through, Gemini-off degrades to silent, and a
 screenshot forwards proof + holds. Everything at the boundary is mocked, so no
 network and no DB.
 """
@@ -121,13 +122,26 @@ def test_confident_paid_claim(monkeypatch):
     assert rec.created[0]["kind"] == "paid_claim" and rec.created[0]["amount"] == 5000.0
 
 
-def test_dispute_forwards_to_owner_no_hold(monkeypatch):
+def test_clear_dispute_pauses_reminders_and_never_replies(monkeypatch):
+    """Chasing someone who says the bill is wrong only hardens them: a clear
+    dispute holds that customer for dispute_hold_days and tells the owner."""
     rec = _setup(monkeypatch, verdict={"intent": "dispute", "amount": None,
                                        "promise_date": None, "confidence": 0.9})
-    out = _run("bill galat hai")
-    assert rec.created == []                      # NOT auto-held
-    assert rec.owner and "needs your eye" in rec.owner[0]
+    monkeypatch.setattr(replies, "_disputed_recently", lambda *a: False)
+    out = _run("bill galat hai, maal wapas kiya tha")
+    (held,) = rec.created
+    assert held["kind"] == "dispute"
+    days = (held["hold_until"] - dt.datetime.now(dt.timezone.utc)).days
+    assert replies.settings.dispute_hold_days - 1 <= days <= replies.settings.dispute_hold_days
+    assert "disputes the bill" in rec.owner[0] and "PAUSED" in rec.owner[0]
     assert out is True                            # owner nudged -> bot silent to customer
+
+
+def test_unsure_dispute_changes_nothing(monkeypatch):
+    rec = _setup(monkeypatch, verdict={"intent": "dispute", "amount": None,
+                                       "promise_date": None, "confidence": 0.3})
+    assert _run("bill dekh lena") is True
+    assert rec.created == [] and "needs your eye" in rec.owner[0]
 
 
 def test_low_confidence_forwards_no_hold(monkeypatch):
@@ -272,11 +286,24 @@ def test_rule_settles_without_calling_the_model(monkeypatch):
     assert rec.created == []                 # nothing paused
 
 
-def test_nill_balance_is_a_dispute_not_a_pause(monkeypatch):
+def test_nill_balance_pauses_once_then_the_owner_decides(monkeypatch):
+    """A preset rule reads "Nill balance" as a dispute with no AI call. The
+    first one pauses; a repeat within DISPUTE_REPAUSE_DAYS does not, so a
+    debtor cannot stall forever by typing "no dues" every week."""
     rec = _setup(monkeypatch)
+    monkeypatch.setattr(replies, "_disputed_recently", lambda *a: False)
     _run("Nill balance")
-    assert rec.created == []
-    assert rec.owner and "did NOT act" in rec.owner[0]
+    assert rec.created[0]["kind"] == "dispute" and "PAUSED" in rec.owner[0]
+    rec = _setup(monkeypatch)
+    monkeypatch.setattr(replies, "_disputed_recently", lambda *a: True)
+    _run("Nill balance")
+    assert rec.created == [] and "did NOT act" in rec.owner[0]
+
+
+def test_dispute_check_failing_means_no_pause(monkeypatch):
+    rec = _setup(monkeypatch)                     # require_db() -> object(): the check errors
+    _run("Nill balance")
+    assert rec.created == [] and "did NOT act" in rec.owner[0]
 
 
 def test_auto_greeting_and_order_are_silent(monkeypatch):

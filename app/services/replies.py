@@ -83,6 +83,24 @@ def _promise_hold(promise_date: str) -> _dt.datetime:
     return _cap(max(end_ist.astimezone(_dt.timezone.utc), _grace_hold()))
 
 
+DISPUTE_REPAUSE_DAYS = 30
+
+
+def _disputed_recently(business_id: str, client_id: str | None) -> bool:
+    """Has this customer already had a dispute pause in the last
+    DISPUTE_REPAUSE_DAYS? Unknown counts as yes: no pause, the owner decides."""
+    if not client_id:
+        return True
+    try:
+        since = (_now() - _dt.timedelta(days=DISPUTE_REPAUSE_DAYS)).isoformat()
+        r = (require_db().table("payment_promises").select("id")
+             .eq("business_id", business_id).eq("client_id", client_id)
+             .eq("kind", "dispute").gte("created_at", since).limit(1).execute())
+        return bool(r.data)
+    except Exception:
+        return True
+
+
 async def _notify_owner(business_id: str, text: str) -> None:
     try:
         await whatsapp.notify_owner(business_id, text)
@@ -332,7 +350,24 @@ async def capture_reply(client: dict, text: str, *, media_b64: str | None = None
             f"REMIND {name} to send their full balance with the pay link.")
         return True
 
-    # 4. Confidence gate: dispute / unclear / low confidence -> owner decides, no pause.
+    # 4a. A clear dispute ("bill galat hai", "maal wapas kiya") pauses that
+    #     customer: chasing someone who says the bill is wrong only hardens them.
+    #     Nothing is sent to the customer. The hold is kind 'dispute', so it never
+    #     counts as a kept or broken promise (promise_followup closes it 'cancelled').
+    #     Once per customer per DISPUTE_REPAUSE_DAYS: a debtor must not be able
+    #     to stall forever by typing "no dues" every week. A repeat goes to 4b.
+    if (kind == "dispute" and conf >= settings.promise_confidence_threshold
+            and not _disputed_recently(business_id, client_id)):
+        promises.create(require_db(), business_id, client_id, kind="dispute",
+                        hold_until=_cap(_now() + _dt.timedelta(days=settings.dispute_hold_days)),
+                        raw_text=text, source="text", confidence=conf)
+        await _notify_owner(business_id,
+            f'{name} disputes the bill: "{text[:300]}". ASVA PAUSED their reminders for '
+            f"{settings.dispute_hold_days} days (nothing was replied to {name}). Sort it out "
+            f"with them, then reply CHASE {name} to resume, or STOP {name}.")
+        return True
+
+    # 4b. Confidence gate: unclear / low confidence -> owner decides, no pause.
     if kind in ("dispute", "unclear") or conf < settings.promise_confidence_threshold:
         msg = (f'{name} replied: "{text[:300]}". ASVA did NOT act on this (it needs your '
                f"eye). Reminders are unchanged. Message {name} yourself, or reply "

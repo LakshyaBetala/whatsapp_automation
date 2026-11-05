@@ -74,6 +74,18 @@ async def run() -> None:
         if biz_id in dormant:
             continue
         try:
+            if p.get("kind") == "dispute":
+                # Not a promise: closed 'cancelled' so it never moves the
+                # reliability grade either way.
+                promises.mark(db, pid, "cancelled", followup=True)
+                if _has_open_bills(db, biz_id, client_id):
+                    name = _client_name(db, client_id)
+                    await whatsapp.notify_owner(
+                        biz_id,
+                        f"{name}'s dispute has been paused {settings.dispute_hold_days} days and "
+                        f"they still owe. Reminders have resumed; reply STOP {name} if it is "
+                        f"not settled.")
+                continue
             if not _has_open_bills(db, biz_id, client_id):
                 promises.mark(db, pid, "kept", followup=True)
                 kept += 1
