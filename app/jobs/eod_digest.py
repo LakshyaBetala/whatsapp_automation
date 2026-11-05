@@ -58,6 +58,30 @@ def _today_utc_range_for_ist(ist_date: date) -> tuple[str, str]:
 # Core digest builder (shared by run() and preview())
 # ======================================================================
 
+def small_balance_note(db, business_id: str) -> str:
+    """The parties under settings.min_reminder_amount, which the reminder sweep
+    skips, so the owner can clear rounding or TDS leftovers in Tally."""
+    rows = (db.table("bills").select("outstanding, client_id, clients(name)")
+            .eq("business_id", business_id).in_("status", ["pending", "partial", "overdue"])
+            .execute()).data or []
+    per: dict = {}
+    for b in rows:
+        out = Decimal(str(b.get("outstanding") or 0))
+        if out > 0 and b.get("client_id"):
+            e = per.setdefault(b["client_id"], {
+                "name": (b.get("clients") or {}).get("name") or "-", "total": Decimal(0)})
+            e["total"] += out
+    small = sorted((e for e in per.values() if e["total"] < settings.min_reminder_amount),
+                   key=lambda e: e["total"], reverse=True)
+    if not small:
+        return ""
+    shown = ", ".join(f"{names.clean_display(e['name']) or e['name']} {inr(e['total'])}"
+                      for e in small[:3])
+    more = f" and {len(small) - 3} more" if len(small) > 3 else ""
+    return (f"\n\nNOT REMINDED (under {inr(settings.min_reminder_amount)} each)\n"
+            f"{shown}{more}. If it is rounding or TDS, clear it in Tally.")
+
+
 async def _build_digest(business_id: str, business: dict) -> dict | None:
     """Build the 5 EOD metrics for one business.
 
@@ -256,6 +280,15 @@ async def _build_digest(business_id: str, business: dict) -> dict | None:
             action_lines += "\n\n" + note
     except Exception:
         log.exception("Debtor cap note failed - digest continues")
+
+    # ── Mondays: parties ASVA does not remind because they owe so little ─
+    # Usually rounding or TDS left in Tally. Weekly, not nightly: the same four
+    # Rs 3 leftovers every evening would be noise.
+    if today.weekday() == 0:
+        try:
+            action_lines += small_balance_note(db, business_id)
+        except Exception:
+            log.exception("Small-balance note failed - digest continues")
 
     # ── Month-end (last day of the month): the full Recovery Report Card ─
     if _is_month_end(today):

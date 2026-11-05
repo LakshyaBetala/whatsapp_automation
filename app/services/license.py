@@ -19,7 +19,7 @@ from typing import Optional
 
 from app.config import settings
 from app.models import PLAN_LABELS, PLAN_LIMITS, PRICE_MONTHLY, Plan, plan_limits, recommend_plan
-from app.services import i18n
+from app.services import festivals, i18n
 from app.services import subscription as subs
 
 log = logging.getLogger(__name__)
@@ -86,6 +86,7 @@ def create_business(db, *, owner_name: str, whatsapp_number: str,
                             else renew_expiry(None, months, today)).isoformat(),
         "subscription_status": "trial" if trial else "active",
         "onboarding_status": "active",
+        "blackout_dates": festivals.upcoming(today),     # no reminders on Diwali etc.
     }
     res = db.table("businesses").insert(row).execute()
     created = res.data[0] if getattr(res, "data", None) else row

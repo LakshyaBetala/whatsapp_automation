@@ -14,7 +14,7 @@ from pydantic import BaseModel, Field, field_validator
 
 from app.db import require_db
 from app.models import PLAN_LIMITS, Plan
-from app.services import whatsapp
+from app.services import festivals, whatsapp
 
 log = logging.getLogger(__name__)
 router = APIRouter(tags=["businesses"])
@@ -98,6 +98,7 @@ def register_business(payload: BusinessRegister):
             "agent_token": agent_token,
             "subscription_status": "trial",
             "plan_expires_on": (date.today() + timedelta(days=settings.trial_days)).isoformat(),
+            "blackout_dates": festivals.upcoming(),     # no reminders on Diwali etc.
         })
         .execute()
     )
