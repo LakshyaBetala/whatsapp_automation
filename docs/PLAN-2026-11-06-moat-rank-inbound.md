@@ -1,7 +1,8 @@
 # The moat, the ranking plan, and the phone app check
 
-**Date:** 6 November 2026. **For:** Lakshya. **Status:** proposal plus the parts
-already built (commit 36fa0aa, site dec4606, neither deployed yet).
+**Date:** 6 November 2026. **For:** Lakshya. **Status:** backend 36fa0aa + 15f2b2a deployed 6 Nov;
+site dec4606 + 1a4a211 waiting on the Cloudflare login (KIT step 0). Everything
+to paste or send: `KIT-2026-11-06-inbound.md`.
 
 Competitor facts come from a research pass on 6 Nov 2026. Labels: **seen** (read
 on the vendor's own page), **claim** (vendor says so, untested), **unverified**.
@@ -93,10 +94,10 @@ the 13 shops). Nothing here needs ad spend.
 | # | What | Who | Status |
 |---|---|---|---|
 | 1 | Comparison page with checked facts, sources and "tell us a mistake" | Claude | Done, dec4606, waiting to publish |
-| 2 | Three head-to-head pages: ASVA vs CredFlow, vs Takkada, vs TallyPrime WhatsApp. Each one table, sourced and dated | Claude | To build |
-| 3 | The guide "TallyPrime WhatsApp payment reminders: what it can and cannot do". Tally's FAQ is the source. Target searches: "tally whatsapp payment reminder", "outstanding payment reminder tally" | Claude | To build |
-| 4 | llms.txt and FAQ: add the sourced comparison facts so AI answers cite them | Claude | To build |
-| 5 | Listings on SoftwareSuggest (its "Tally Mobile Apps" list has 5 products), Techjockey (AR, startups), Capterra.in (AR) and Slashdot/SourceForge (AR India). Claude writes the copy; you create the accounts | Lakshya | To do |
+| 2 | Three head-to-head pages: ASVA vs CredFlow, vs Takkada, vs TallyPrime WhatsApp. Each one table, sourced and dated | Claude | Built: /asva-vs-credflow, /asva-vs-takkada (site 1a4a211), waiting to publish |
+| 3 | The guide "TallyPrime WhatsApp payment reminders: what it can and cannot do". Tally's FAQ is the source. Target searches: "tally whatsapp payment reminder", "outstanding payment reminder tally" | Claude | Built: /tallyprime-whatsapp-reminders (1a4a211), waiting to publish |
+| 4 | llms.txt and FAQ: add the sourced comparison facts so AI answers cite them | Claude | Done in llms.txt (1a4a211) |
+| 5 | Listings on SoftwareSuggest (its "Tally Mobile Apps" list has 5 products), Techjockey (AR, startups), Capterra.in (AR) and Slashdot/SourceForge (AR India). Claude writes the copy; you create the accounts | Lakshya | Copy ready in `KIT-2026-11-06-inbound.md` |
 
 ### Weeks 2-6: proof that others repeat
 
