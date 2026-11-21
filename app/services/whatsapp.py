@@ -141,6 +141,7 @@ async def send_message(
     channel: str = "shop",
     priority: bool = False,
     cloud_template: Optional[tuple[str, list[str]]] = None,
+    metered: bool = False,
 ) -> dict:
     """Send a WhatsApp message via OpenWA, or via Meta's Cloud API for a shop
     connected through Embedded Signup (``cloud_template`` = (name, fields); see
@@ -183,7 +184,9 @@ async def send_message(
     # ── 1. Atomic allowance check (customer-facing sends only) ────────
     # Owner messages come from ASVA's number and never use the shop's allowance.
     # During the free pilot every business gets Pro-tier limits.
-    if message_type in OWNER_MESSAGE_TYPES:
+    # metered=True: a reply that is normally free (e.g. "order noted" past the
+    # month's included replies) takes from the shop's allowance like a reminder.
+    if message_type in OWNER_MESSAGE_TYPES and not metered:
         quota = {"allowed": True, "source": "owner"}
         limit = 0
     else:

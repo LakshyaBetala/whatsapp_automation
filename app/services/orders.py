@@ -33,6 +33,11 @@ OPEN = ("drafted", "confirmed", "posting", "failed")
 POSTING_STALE_MINUTES = 10
 NOTICE_GAP_MINUTES = 10        # owner hears about new orders at most this often
 PAGE = 1000                    # Supabase returns at most 1,000 rows per call
+REPLIES_INCLUDED = 1000        # "order noted" replies a month in Sales; past it they use the
+                               # shop's message allowance (Meta's free service replies per number)
+PRACTICE = "Practice order"    # pasted by the owner at setup: no customer, no reply, never Tally
+SETUP_ORDERS = 20              # Day 0 step 5: confirmed orders before the shop counts as set up
+DONE = ("confirmed", "posting", "posted", "noted")
 
 
 def _now() -> _dt.datetime:
@@ -172,7 +177,8 @@ def _total(lines: list[dict]) -> float | None:
     return float(sum((_money(ln["qty"]) * _money(ln["rate"]) for ln in priced), Decimal(0)))
 
 
-def capture(db, business_id: str, client: dict, text: str) -> dict | None:
+def capture(db, business_id: str, client: dict, text: str, *,
+            practice: bool = False) -> dict | None:
     """Turn a customer's message into a drafted order. Returns the row, or None
     when the message has no line code can read AND nothing to show the owner.
 
@@ -187,9 +193,12 @@ def capture(db, business_id: str, client: dict, text: str) -> dict | None:
         parsed = [{"words": order_match.alias_key(text)[:200], "qty": None, "unit": None}]
     items = load_items(db, business_id)
     lines = [_line_out(ln, order_match.match(ln["words"], items)) for ln in parsed]
+    if practice:
+        client = {}
     row = {
         "business_id": business_id, "client_id": client.get("id"),
-        "party_display": client.get("name"), "party_ledger": client.get("name"),
+        "party_display": PRACTICE if practice else client.get("name"),
+        "party_ledger": client.get("name"),
         "raw_text": text[:order_match.MAX_TEXT], "lines": lines,
         "total": _total(lines), "status": "drafted",
     }
@@ -199,6 +208,35 @@ def capture(db, business_id: str, client: dict, text: str) -> dict | None:
     except Exception:
         log.exception("could not store order (business %s)", business_id)
         return None
+
+
+def is_practice(order: dict) -> bool:
+    return order.get("party_display") == PRACTICE and not order.get("client_id")
+
+
+def _month_start_utc() -> str:
+    m = _now().astimezone(IST).replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+    return m.astimezone(_dt.timezone.utc).isoformat()
+
+
+def _count(q) -> int:
+    try:
+        return q.limit(1).execute().count or 0
+    except Exception:
+        return 0
+
+
+def replies_this_month(db, business_id: str) -> int:
+    """Customers told "order noted" since the 1st (IST). Bounds the running cost:
+    past REPLIES_INCLUDED a reply is metered against the shop's allowance."""
+    return _count(db.table("orders").select("id", count="exact").eq("business_id", business_id)
+                  .eq("reply_sent", True).gte("confirmed_at", _month_start_utc()))
+
+
+def confirmed_count(db, business_id: str) -> int:
+    """Orders the owner has confirmed, ever, practice ones included: Day 0 progress."""
+    return _count(db.table("orders").select("id", count="exact").eq("business_id", business_id)
+                  .in_("status", list(DONE)))
 
 
 def summary(order: dict) -> str:

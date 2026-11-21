@@ -60,7 +60,7 @@ from decimal import Decimal
 
 from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from app.db import require_db
 from app.services import conversations, names, promises, proof
@@ -541,6 +541,11 @@ class _MOrderConfirm(BaseModel):
     send_reply: bool = True
 
 
+class _MPractice(BaseModel):
+    token: str
+    text: str = Field("", max_length=4000)
+
+
 class _MItems(BaseModel):
     token: str
     csv: str
@@ -600,6 +605,10 @@ def api_orders(token: str = Query("")):
     except Exception:
         n_items = 0
     return JSONResponse({"enabled": True, "tally_write": f["tally_write"], "items": n_items,
+                         "confirmed": orders.confirmed_count(db, biz["id"]),
+                         "setup_orders": orders.SETUP_ORDERS,
+                         "replies_month": orders.replies_this_month(db, biz["id"]),
+                         "replies_included": orders.REPLIES_INCLUDED,
                          "orders": [_order_out(o, owes) for o in rows]})
 
 
@@ -631,14 +640,19 @@ async def _send_order_reply(db, bid: str, order: dict) -> str:
         lang = Lang(c[0].get("language") or "hi")
     except ValueError:
         lang = Lang.hi
+    # shortcut: two confirms in the same second at the boundary can both go free;
+    # one extra reply, not worth a lock.
+    metered = orders.replies_this_month(db, bid) >= orders.REPLIES_INCLUDED
     res = await whatsapp.send_message(
         business_id=bid, to_number=phone,
         message_text=orders.reply_text(order, names.clean_business(b.get("business_name") or "")),
         plan=plan, message_type=MessageType.bot_reply, client_id=cid, language=lang,
-        template_name="order_noted", channel="shop", priority=True)
+        template_name="order_noted", channel="shop", priority=True, metered=metered)
     if res.get("sent") or res.get("queued"):
         orders.mark_replied(db, bid, order["id"])
         return "sent"
+    if res.get("reason") == "limit_reached":
+        return "not sent: this month's messages are used up"
     return "not sent: " + str(res.get("reason") or "unknown")
 
 
@@ -655,10 +669,30 @@ async def api_order_confirm(p: _MOrderConfirm):
         raise HTTPException(status_code=404, detail="Order not found")
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
+    if orders.is_practice(o):
+        return {"ok": True, "status": o.get("status"), "reply": None, "practice": True}
     reply = None
     if p.send_reply and not o.get("reply_sent") and o.get("status") in ("confirmed", "noted"):
         reply = await _send_order_reply(db, biz["id"], o)
     return {"ok": True, "status": o.get("status"), "reply": reply}
+
+
+@router.post("/api/order/practice")
+def api_order_practice(p: _MPractice):
+    """Setup without a partner: the owner pastes an order a customer once sent
+    him. It becomes a card like any other; fixing it teaches ASVA the shop's
+    words. No customer is attached, so nothing is sent and nothing goes to Tally."""
+    biz = _biz(p.token)
+    db = require_db()
+    from app.services import orders
+    if not orders.enabled(db, biz["id"]):
+        raise HTTPException(status_code=409, detail="Orders are not switched on for this shop.")
+    if not p.text.strip():
+        raise HTTPException(status_code=400, detail="Paste the order first.")
+    o = orders.capture(db, biz["id"], {}, p.text, practice=True)
+    if not o:
+        raise HTTPException(status_code=500, detail="Could not save it. Try again.")
+    return {"ok": True, "id": o.get("id")}
 
 
 @router.post("/api/order/reject")

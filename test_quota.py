@@ -112,6 +112,16 @@ def test_owner_messages_never_use_the_allowance():
     assert out.get("queued") and db.rpcs == []
 
 
+def test_a_metered_reply_uses_the_allowance():
+    """'Order noted' past the month's included replies (orders.REPLIES_INCLUDED)."""
+    db = FakeDB(biz(price_version=PRICE_YEARLY), {"allowed": True, "count": 10, "source": "plan"})
+    with patch.object(whatsapp, "require_db", return_value=db):
+        out = asyncio.run(whatsapp.send_message(
+            business_id=BIZ, to_number="919812345678", message_text="Order noted",
+            plan=Plan.growth, message_type=MessageType.bot_reply, channel="shop", metered=True))
+    assert out.get("queued") and db.rpcs[0][0] == "consume_message_quota"
+
+
 def test_yearly_shop_gets_its_yearly_allowance():
     db = FakeDB(biz(price_version=PRICE_YEARLY), {"allowed": True, "count": 10, "source": "plan"})
     assert send(db).get("queued")

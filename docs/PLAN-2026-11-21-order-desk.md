@@ -43,7 +43,7 @@ partner can do it after watching it done once.
 | 2 | **WhatsApp connected** on the shop's own number | Setup shows "connected" |
 | 3 | **Order Desk switched on** by ASVA (section 4). Tally writing stays off | Setup shows the Orders section |
 | 4 | **Prices checked.** Open five common items; the rate shown is what this shop charges. If not, fix the price list in Tally or the CSV and re-upload | Five out of five right |
-| 5 | **20 real orders confirmed with the owner.** Take the last 20 orders from his WhatsApp. Forward or retype each to the shop number from a test phone saved as a customer, then confirm each on the phone, using Fix where ASVA did not know the item. Each Fix teaches ASVA that shop's word for the item | 20 confirmed; the last 5 needed no Fix, or the owner has seen why |
+| 5 | **20 real orders confirmed with the owner.** Take the last 20 orders from his WhatsApp. Paste each into the phone app (Setup, Teach ASVA your items, Paste one) and confirm it, using Fix where ASVA did not know the item. Each Fix teaches ASVA that shop's word for the item. Practice orders reach nobody and never go into Tally | Setup shows 20 of 20; the last 5 needed no Fix, or the owner has seen why |
 | 6 | **The owner does three himself:** Confirm, Fix, Not an order | He has done each once without help |
 | 7 | **Tally writing (Tally shops only, optional).** Switch it on, confirm one real order, open Tally and find the Sales Order with the right party, items and amount | The Sales Order is in Tally and correct. If not, switch writing off and report what Tally said |
 
@@ -72,9 +72,9 @@ three buttons on his own customers' orders, which is why it is worth paying for.
 | Switch | `POST /license/set-order-desk` | Operator only, at onboarding |
 | Database | `migrations/068_order_desk.sql` | Two switches on `businesses`, and the `stock_items` and `orders` tables, with RLS on |
 
-Tests: `test_order_desk.py`, 67 cases, covering every rule above, both inbound
+Tests: `test_order_desk.py`, 72 cases, covering every rule above, both inbound
 paths, the phone endpoints, the Tally claim and report cycle, the XML, and the
-agent's drain with a failure. Full suite: 1,463 pass. One failure,
+agent's drain with a failure, the reply meter and practice orders. Full suite: 1,469 pass. One failure,
 `test_quota.py::test_trial_that_began_last_month_counts_last_month`, fails on
 `main` too and is not touched by this work.
 
@@ -113,9 +113,6 @@ every button on one line, the full Fix flow sends the right edit.
   company. Step 7 is that check. Until it passes for a shop, keep writing off.
 - **Price levels** (a different price for each party) are not read. The card
   shows the item's standard price; the owner changes it on Fix.
-- **No reply cap or meter yet.** The pricing assumes 1,000 order replies a month
-  in the bundle. Replies only go when the owner confirms, which bounds them, but
-  they are not counted against an allowance yet. Build that before charging.
 - **Late confirms on the official API.** Meta delivers a plain "order noted"
   only within 24 hours of the customer's message. Confirm later and the owner
   is told it could not be sent.
@@ -135,4 +132,43 @@ reminders deliver (`DO-THIS.md`). When the gate allows:
 
 1. Deposits: three Tally wholesalers put down Rs 5,000 refundable.
 2. Run Day 0 on the first one, including step 7 on their Tally.
-3. Build the reply meter (section 6) before the first invoice.
+3. Decide what a busy shop pays for replies past its allowance (section 8).
+
+## 8. Running cost, measured from the code (added the same day)
+
+| Cost | Per order | Why |
+|---|---|---|
+| AI | Rs 0 | Code reads orders (`order_match.py`). The cost model had Rs 0.03 per order; corrected to 0 |
+| "Order noted" reply | Rs 0 up to 1,000 a month | Meta's free service replies per number. Past that, each reply is **metered**: it uses a message from the shop's plan, the same atomic counter as reminders (`send_message(metered=True)`). The owner sees "x of 1,000" under Setup |
+| Owner notice | Rs 0 | From ASVA's own number, at most one per ten minutes |
+| Database | under Rs 15 a shop a month | Items refreshed every 6 hours, orders kept as rows |
+| **Support** | the real cost | About Rs 100 a shop a month in the model. Practice orders are meant to cut it |
+
+An average shop (30 orders a day, 900 replies) costs nothing extra to run. A busy
+shop (130 a day) sends 2,900 replies past the included 1,000. On Recover that
+uses almost the whole 3,000-message allowance, so its reminders would stop. **To
+decide:** sell that shop add-ons (Rs 399 per 1,000, already built), or include
+more replies in the bundle. Model: `docs/models/sales_bundle_model.py`.
+
+## 9. Selling without a partner
+
+The same Day 0, run by ASVA on a video call instead of a partner on the premises.
+The owner pastes 20 of his own past orders into the phone app (step 5), so no
+test phone and no visit are needed. About 3 hours of staff time, roughly Rs 450,
+against Rs 9,999 charged.
+
+Rules that keep partners selling:
+
+1. **One price, whoever sells.** A direct shop pays the same Rs 9,999 onboarding
+   and the same bundle price. If ASVA direct is ever cheaper, partners stop
+   selling.
+2. **Onboarding is part of the bundle, not optional.** A shop can do the steps
+   itself, but it still pays. Otherwise a partner's customer asks why he paid
+   for something another shop got free.
+3. **A shop ASVA finds stays ASVA's.** No 10% renewal share on it. If a partner
+   does its Day 0 in person, the partner keeps the Rs 9,999, as on its own sales.
+4. **Shops in a partner's city go to the partner** once that partner has done 5
+   Day 0s that passed, so ASVA's time goes to towns no partner covers.
+
+What a direct shop buys is the same checklist. What changes is who sits with
+the owner.

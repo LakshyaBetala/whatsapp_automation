@@ -539,10 +539,93 @@ def test_phone_item_search(monkeypatch):
     assert names == ["FINOLEX 1.5 SQMM", "FINOLEX 2.5 SQMM"]
 
 
+# ── running cost: order replies are counted ────────────────────────────────
+def _fake_send(monkeypatch, result=None):
+    sent = []
+
+    async def send_message(**k):
+        sent.append(k)
+        return result or {"sent": True}
+
+    from app.services import whatsapp
+    monkeypatch.setattr(whatsapp, "send_message", send_message)
+    return sent
+
+
+def test_order_replies_are_free_up_to_the_included_count_then_metered(monkeypatch):
+    mobile, db = _phone(monkeypatch)
+    sent = _fake_send(monkeypatch)
+    monkeypatch.setattr(orders, "REPLIES_INCLUDED", 1)
+    for _ in range(2):
+        o = orders.capture(db, "b1", CUSTOMER, "20 box finolex 2.5 sqmm")
+        asyncio.run(mobile.api_order_confirm(mobile._MOrderConfirm(token="tok", id=o["id"])))
+    assert [m["metered"] for m in sent] == [False, True]
+    assert orders.replies_this_month(db, "b1") == 2
+
+
+def test_a_reply_past_the_allowance_tells_the_owner_plainly(monkeypatch):
+    mobile, db = _phone(monkeypatch)
+    _fake_send(monkeypatch, {"sent": False, "reason": "limit_reached"})
+    o = orders.capture(db, "b1", CUSTOMER, "20 box finolex 2.5 sqmm")
+    r = asyncio.run(mobile.api_order_confirm(mobile._MOrderConfirm(token="tok", id=o["id"])))
+    assert r["reply"] == "not sent: this month's messages are used up"
+    assert orders.replies_this_month(db, "b1") == 0            # not counted as told
+
+
+def test_replies_from_last_month_do_not_count(monkeypatch):
+    db = _shop()
+    old = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=40)).isoformat()
+    db.tables["orders"] = [{"id": "x", "business_id": "b1", "reply_sent": True,
+                            "confirmed_at": old, "status": "noted"}]
+    assert orders.replies_this_month(db, "b1") == 0
+    assert orders.confirmed_count(db, "b1") == 1
+
+
+# ── setting up without a partner: practice orders ──────────────────────────
+def test_practice_order_teaches_but_never_sends_or_posts(monkeypatch):
+    import json
+    mobile, db = _phone(monkeypatch, order_desk_tally_write=True)
+    sent = _fake_send(monkeypatch)
+    told = []
+
+    async def notify(*a, **k):
+        told.append(a)
+
+    from app.services import whatsapp
+    monkeypatch.setattr(whatsapp, "notify_owner", notify)
+    r = mobile.api_order_practice(mobile._MPractice(token="tok", text="20 box sharma wala wire"))
+    body = json.loads(mobile.api_orders(token="tok").body)
+    (card,) = body["orders"]
+    assert card["party"] == orders.PRACTICE and card["owes"] is None
+    assert body["confirmed"] == 0 and body["setup_orders"] == 20
+    item = next(i for i in orders.load_items(db, "b1") if i["name"] == "FINOLEX 2.5 SQMM")
+    out = asyncio.run(mobile.api_order_confirm(mobile._MOrderConfirm(
+        token="tok", id=r["id"], lines=[mobile._MOrderEdit(item_id=item["id"], rate=1850)])))
+    assert out == {"ok": True, "status": "noted", "reply": None, "practice": True}
+    assert sent == [] and told == []                           # nobody hears a thing
+    assert orders.claim_confirmed(db, "b1") == []              # never into Tally
+    # the owner's fix is remembered: a real customer writing it the same way matches
+    real = orders.capture(db, "b1", CUSTOMER, "5 box sharma wala wire")
+    assert real["lines"][0]["item_name"] == "FINOLEX 2.5 SQMM"
+    assert json.loads(mobile.api_orders(token="tok").body)["confirmed"] == 1
+
+
+def test_practice_needs_order_desk_and_some_text(monkeypatch):
+    from fastapi import HTTPException
+    mobile, _ = _phone(monkeypatch)
+    with pytest.raises(HTTPException) as e:
+        mobile.api_order_practice(mobile._MPractice(token="tok", text="   "))
+    assert e.value.status_code == 400
+    mobile, _ = _phone(monkeypatch, order_desk_enabled=False)
+    with pytest.raises(HTTPException) as e:
+        mobile.api_order_practice(mobile._MPractice(token="tok", text="20 box x"))
+    assert e.value.status_code == 409
+
+
 def test_the_screens_are_wired():
     from app.routers.mobile_ui import APP_HTML
     for call in ("api('orders')", "post('order/confirm'", "post('order/reject'",
-                 "post('items/upload'", "api('items?q='"):
+                 "post('items/upload'", "api('items?q='", "post('order/practice'"):
         assert call in APP_HTML, call
     assert "Not an order" in APP_HTML and "Confirm this order" in APP_HTML
 

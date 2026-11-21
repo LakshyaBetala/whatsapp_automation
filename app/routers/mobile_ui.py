@@ -218,9 +218,10 @@ APP_HTML = r"""<!doctype html><html lang="en"><head>
  .btn-full{width:100%}
  .acts{display:flex;gap:9px;flex-wrap:wrap}
  .acts .btn{flex:1 1 0;min-width:132px}
- input,select{font:inherit;width:100%;padding:12px 13px;border:1px solid var(--line);
+ input,select,textarea{font:inherit;width:100%;padding:12px 13px;border:1px solid var(--line);
    border-radius:var(--r2);background:var(--card);color:var(--ink);min-height:48px}
- input:focus-visible,select:focus-visible,.btn:focus-visible,.row:focus-visible,
+ textarea{min-height:150px;resize:vertical;line-height:1.5}
+ input:focus-visible,select:focus-visible,textarea:focus-visible,.btn:focus-visible,.row:focus-visible,
  nav.tabs button:focus-visible,.sw:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
  label.fl{display:block;font-size:.78rem;font-weight:600;color:var(--muted);margin:0 0 6px 2px}
  .fgrid{display:grid;gap:12px}
@@ -681,6 +682,8 @@ function orderCard(o){
        + '</b></div>' : '')
    + (o.status === 'failed' ? '<div class="oerr">Tally did not take it: '
        + esc(o.error || 'no reason given') + '</div>' : '')
+   + (o.party === 'Practice order' ? '<div class="ohint">Practice. Nothing is sent to anyone'
+       + ' and nothing goes into Tally. What you fix here, ASVA remembers.</div>' : '')
    + (miss ? '<div class="ohint">' + miss + (miss > 1 ? ' items are' : ' item is')
        + ' not matched. Tap Fix to pick ' + (miss > 1 ? 'them' : 'it') + '.</div>' : '')
    + '<div class="ract" style="margin-left:0;margin-top:12px">'
@@ -706,6 +709,7 @@ function orderCards(){
           + '</span>' : '') + '</div>'; }).join('') + '</div>' : '');
 }
 function orderToast(r){
+  if (r.practice) return 'Saved. ASVA will match these items on its own next time.';
   var where = r.status === 'confirmed' ? 'It goes into Tally when the shop computer is on.'
                                        : 'Kept as an order slip.';
   var told = r.reply === 'sent' ? ' The customer has been told.'
@@ -1403,11 +1407,21 @@ async function renderSetup(){
   var od = S.orders || {};
   var orderRows = od.enabled
     ? '<div class="sect">Orders</div><div class="rows fade d1">'
-      + srow('Your items', (od.items || 0) + ' items ASVA can match orders to. '
+      + ((od.confirmed || 0) < (od.setup_orders || 20)
+         ? srow('Teach ASVA your items', (od.confirmed || 0) + ' of ' + (od.setup_orders || 20)
+                + ' orders confirmed. Paste an order a customer sent you before, then fix'
+                + ' what ASVA got wrong. Nothing is sent to anyone.',
+                '<button class="btn" style="min-height:40px;padding:9px 13px"'
+                + ' onclick="practiceView()">Paste one</button>')
+         : '')
+      + srow('Your items', inr(od.items || 0) + ' items ASVA can match orders to. '
              + (od.tally_write ? 'Confirmed orders go into Tally.'
                                : 'Confirmed orders are kept as order slips.'),
              '<button class="btn" style="min-height:40px;padding:9px 13px"'
              + ' onclick="itemsPick()">Upload list</button>')
+      + srow('Order replies this month', inr(od.replies_month || 0) + ' of '
+             + inr(od.replies_included || 1000) + ' included. After that, each one uses'
+             + ' a message from your plan.', '')
       + '</div><input type="file" id="itfile" accept=".csv,text/csv"'
       + ' style="display:none" onchange="itemsRead(this)">'
       + '<div class="hint" style="margin-top:9px;color:var(--muted);font-size:.8rem;'
@@ -1455,6 +1469,30 @@ async function renderSetup(){
     + '</div>'
     + '<div class="foot">ASVA never files anything with anyone.<br>'
     + 'Reminders go from your own WhatsApp number.</div>');
+}
+
+// Practice: an order the owner pastes in, so a shop can set itself up
+// without a partner. It lands on Today as a card like any other.
+function practiceView(){
+  document.body.classList.add('noTabs');
+  app.innerHTML = header('Practice order', 'Nothing is sent to anyone', "go('setup')")
+   + '<div class="wrap"><label class="fl" for="ptext">Paste an order a customer sent you'
+   + ' on WhatsApp</label><textarea id="ptext" maxlength="4000"'
+   + ' placeholder="20 box finolex 2.5 sqmm&#10;10 coil havells 1.5"></textarea>'
+   + '<button class="btn btn-pri btn-full" style="margin-top:12px"'
+   + ' onclick="practiceSave(this)">Read it</button>'
+   + '<div class="foot">ASVA reads it the same way it reads messages from your customers.'
+   + ' Fix anything it got wrong and confirm. After about 20, it knows how your'
+   + ' customers write your items.</div></div>';
+}
+async function practiceSave(btn){
+  var t = fval('ptext');
+  if (!String(t).trim()) return toast('Paste the order first.');
+  var done = busy(btn, 'Reading...');
+  try { await post('order/practice', {text: t});
+        toast('Here it is. Fix anything ASVA got wrong, then Confirm.');
+        S.orders = null; S.today = null; go('today'); }
+  catch (e) { toast('Could not read it: ' + e.message); done(); }
 }
 
 function itemsPick(){ var f = document.getElementById('itfile'); if (f) f.click(); }

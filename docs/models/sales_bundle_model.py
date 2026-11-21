@@ -23,7 +23,7 @@ ORDERS_PER_DAY = 30                 # typical credit-selling wholesaler (guess)
 ORDERS_PER_DAY_BUSY = 130           # busy shop, worst case
 REPLY_PER_ORDER = 1                 # one "order noted" after the owner confirms
 FREE_SERVICE = 1000                 # Meta free service replies / number / month (secondary sources)
-AI_PER_ORDER = 0.03                 # Rs, Gemini extraction; measured Rs 0.02 per classified reply
+AI_PER_ORDER = 0.0                  # code reads orders (order_match.py); no AI call per order
 EXTRA_INFRA = 15                    # Rs/shop/month for stock items, aliases, orders (guess)
 SUPPORT_COLLECT = 50                # Rs/shop/month: Rs 25,000 support salary / 500 shops (memory)
 SUPPORT_BUNDLE = 100                # order matching doubles support load (guess)
@@ -32,6 +32,8 @@ FIXED_AT_100 = 8150                 # Rs/month, all shops: box, disk, network, S
 
 BUNDLE_PRICES = (24999, 27999, 29999)
 ONBOARDING = 9999                   # one-time, Day 0 done for you (proposal); a partner keeps it
+DAY0_HOURS_DIRECT = 3               # ASVA runs Day 0 on a video call; practice orders do step 5
+STAFF_PER_HOUR = 150                # Rs: Rs 25,000 a month support salary / ~170 hours
 
 
 def monthly_cost(orders_per_day, reminders, rate, billed_free=True):
@@ -75,6 +77,16 @@ def main():
     alone = year_net(SALES_ADDON, ORDERS_PER_DAY, 0)
     print(f"\nSales alone at Rs {SALES_ADDON:,}: keeps Rs {alone:,.0f} ({alone/SALES_ADDON:.0%}).")
     print(f"Photo index for 10,000 designs: about Rs {PHOTO_INDEX_ONCE}, once.")
+
+    day0 = DAY0_HOURS_DIRECT * STAFF_PER_HOUR
+    y1 = year_net(mid, ORDERS_PER_DAY, expected) + ONBOARDING - day0
+    print("")
+    print(f"Sold direct (no partner): Day 0 costs about Rs {day0:,} of staff time against "
+          f"Rs {ONBOARDING:,} charged. Year one keeps Rs {y1:,.0f}.")
+    for opd in (ORDERS_PER_DAY, ORDERS_PER_DAY_BUSY):
+        replies = opd * 30
+        print(f"  {opd} orders a day: {replies:,} replies a month, "
+              f"{max(0, replies - FREE_SERVICE):,} past the included {FREE_SERVICE:,} (metered)")
     assert alone / SALES_ADDON >= 0.70, "Sales alone under 70%"
     print("\nchecks: bundle direct >= 70% at every price, worst case profitable, sales alone >= 70%  OK")
 
