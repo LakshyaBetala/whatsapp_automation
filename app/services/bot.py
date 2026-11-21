@@ -409,6 +409,21 @@ async def _handle_shop_inbound(
                 log.exception("shop opt-in failed for %s", c.get("name"))
         return ""
 
+    # Order Desk: a known customer ordering goods. Runs before the "owes money"
+    # filter below, because customers who pay on time order too. Code decides
+    # (a quantity with a unit, nothing about money), never the AI, so a payment
+    # promise is never read as an order. Silent to the customer, like everything
+    # on this number; the owner confirms in the app.
+    if text and not media_b64:
+        from app.services import order_match, orders
+        if (order_match.looks_like_order(text)
+                and orders.enabled(db, candidates[0]["business_id"])):
+            try:
+                await orders.capture_and_tell(db, candidates[0], text)
+            except Exception:
+                log.exception("order capture failed for %s", candidates[0].get("name"))
+            return ""
+
     # The reply-capture features run ONLY for a matched customer who owes money.
     # If two parties share this number (a demo/dedup mistake), the payment
     # belongs to whoever actually has an outstanding - pick that one, never crash.

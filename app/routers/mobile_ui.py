@@ -167,6 +167,25 @@ APP_HTML = r"""<!doctype html><html lang="en"><head>
    .big .l{letter-spacing:.06em}
  }
 
+ /* ── order cards (Order Desk) ───────────────────────────────────────── */
+ .ocard{margin-bottom:12px}
+ .ohead{display:flex;justify-content:space-between;align-items:baseline;gap:10px}
+ .ohead b{font-weight:700;font-size:.98rem;min-width:0;overflow-wrap:anywhere}
+ .ohead span{font-size:.75rem;color:var(--muted);white-space:nowrap}
+ .owes{color:var(--crit);font-weight:600;font-size:.8rem;margin-top:3px}
+ .said{font-size:.8rem;color:var(--muted);margin-top:6px;overflow-wrap:anywhere;white-space:pre-line}
+ .oline{display:flex;align-items:flex-start;gap:12px;padding:10px 0 0;margin-top:10px;
+   border-top:1px solid var(--line2)}
+ .oline .nm{flex:1;min-width:0}
+ .oline .nm b{display:block;font-weight:600;font-size:.9rem;overflow-wrap:anywhere}
+ .oline .nm span{display:block;font-size:.77rem;color:var(--muted);margin-top:2px}
+ .otot{display:flex;justify-content:space-between;align-items:baseline;margin-top:10px;
+   padding-top:10px;border-top:1px solid var(--line)}
+ .otot b{font-weight:700}
+ .oerr{margin-top:10px;font-size:.8rem;color:var(--crit)}
+ .ohint{margin-top:10px;font-size:.8rem;color:var(--warn)}
+ .fitem{margin-top:6px;font-size:.92rem}
+
  /* ── settings rows ──────────────────────────────────────────────────── */
  .srow{display:flex;align-items:center;gap:12px;padding:14px;border-top:1px solid var(--line2)}
  .srow:first-child{border-top:0}
@@ -283,7 +302,7 @@ try {
 } catch (e) { TOKEN = ''; }
 
 var app = document.getElementById('app');
-var S = {sum:null, today:null, money:null, picks:null, inbox:null, cp:null};
+var S = {sum:null, today:null, money:null, picks:null, inbox:null, cp:null, orders:null};
 var TAB = 'today';
 var INSTALL_EVT = null;
 window.addEventListener('beforeinstallprompt', function(e){ e.preventDefault(); INSTALL_EVT = e; });
@@ -485,6 +504,7 @@ async function renderToday(){
     catch (e) { if (String(e.message) !== 'unauthorised')
                   shell(shopName(), shopSub(), errBox('renderToday()')); return; }
     try { S.cp = await api('checkpoint'); } catch (e) { S.cp = {}; }
+    try { S.orders = await api('orders'); } catch (e) { S.orders = {}; }
   }
   var d = S.today;
   var act = actCard();
@@ -580,7 +600,7 @@ async function renderToday(){
   shell(shopName(), shopSub(),
     installBar() + waDown + hello + money
     + (act ? '<div style="margin-top:14px">' + act + '</div>' : '')
-    + dec + checkpoint
+    + orderCards() + dec + checkpoint
     + '<div class="sect">Chase today<span class="cnt">'
     + (d.chase_overdue_count || chase.length) + ' overdue</span></div>'
     + list
@@ -621,6 +641,163 @@ async function rowStop(cid, name, isOn, btn){
         toast(isOn ? name + ' will not be chased' : 'ASVA will chase ' + name);
         S.today = null; S.sum = null; await refresh(); renderToday(); }
   catch (e) { toast('Could not save: ' + e.message); done(); }
+}
+
+// ── orders (Order Desk) ─────────────────────────────────────────────────
+// A customer's typed order becomes one card: their own words, the matched
+// items with stock and price, and what they owe. Nothing reaches the customer
+// until Confirm. A shop without Order Desk switched on never sees any of this.
+function clock(iso){
+  var d = new Date(iso); if (isNaN(d)) return '';
+  var hm = d.toLocaleTimeString('en-IN', {hour:'numeric', minute:'2-digit'});
+  return d.toDateString() === new Date().toDateString() ? hm + ' today'
+                                                       : dmy(String(iso).slice(0, 10));
+}
+function has(v){ return v !== null && v !== undefined && v !== ''; }
+function orderLine(l){
+  var unit = l.item_unit || l.unit || '';
+  var qty = has(l.qty) ? (+l.qty) + (unit ? ' ' + esc(unit) : '') : 'quantity not given';
+  var name = l.item_name ? esc(l.item_name)
+    : '<span style="color:var(--crit)">Not matched: ' + esc(l.words || 'no item named') + '</span>';
+  // Out of stock is the one thing the owner must not miss before he says yes.
+  var asOf = l.stock_as_of ? ' · as of ' + esc(clock(l.stock_as_of)) : '';
+  var stock = !has(l.stock) ? ''
+    : (+l.stock <= 0 ? '<span style="color:var(--crit);font-weight:600">out of stock' + asOf + '</span>'
+                     : '<span>stock ' + esc(+l.stock) + asOf + '</span>');
+  return '<div class="oline"><span class="nm"><b>' + name + '</b><span>' + qty
+   + (has(l.rate) ? ' × ' + rupee(inr(l.rate)) : '') + '</span>' + stock + '</span>'
+   + (l.amount ? '<span class="amt num">' + rupee(l.amount) + '</span>' : '') + '</div>';
+}
+function orderCard(o){
+  var miss = (o.lines || []).filter(function(l){ return !l.item_name; }).length;
+  return '<div class="card ocard fade">'
+   + '<div class="ohead"><b>' + esc(o.party || 'A customer') + '</b><span>'
+   + esc(clock(o.at)) + '</span></div>'
+   + (o.owes ? '<div class="owes">owes ' + rupee(o.owes)
+       + (o.days_late ? ' · ' + o.days_late + ' days late' : '') + '</div>' : '')
+   + '<div class="said">said: “' + esc(o.said) + '”</div>'
+   + (o.lines || []).map(orderLine).join('')
+   + (o.total ? '<div class="otot"><span>Total</span><b class="num">' + rupee(o.total)
+       + '</b></div>' : '')
+   + (o.status === 'failed' ? '<div class="oerr">Tally did not take it: '
+       + esc(o.error || 'no reason given') + '</div>' : '')
+   + (miss ? '<div class="ohint">' + miss + (miss > 1 ? ' items are' : ' item is')
+       + ' not matched. Tap Fix to pick ' + (miss > 1 ? 'them' : 'it') + '.</div>' : '')
+   + '<div class="ract" style="margin-left:0;margin-top:12px">'
+   + '<button class="qa qa-pri" onclick="orderOk(' + jq(o.id) + ',this)">' + I.tick
+   + ' Confirm</button>'
+   + '<button class="qa" onclick="orderFix(' + jq(o.id) + ')">Fix</button>'
+   + '<button class="qa" onclick="orderNo(' + jq(o.id) + ',this)">Not an order</button>'
+   + '</div></div>';
+}
+function orderCards(){
+  var od = S.orders || {};
+  var all = od.orders || [];
+  if (!od.enabled || !all.length) return '';
+  var open = all.filter(function(o){ return o.status === 'drafted' || o.status === 'failed'; });
+  var going = all.filter(function(o){ return o.status === 'confirmed' || o.status === 'posting'; });
+  return (open.length ? '<div class="sect">New orders<span class="cnt">' + open.length
+          + '</span></div>' + open.map(orderCard).join('') : '')
+   + (going.length ? '<div class="sect">Going into Tally<span class="cnt">' + going.length
+       + '</span></div><div class="rows fade">' + going.map(function(o){
+         return '<div class="row" style="cursor:default"><span class="nm"><b>'
+          + esc(o.party || 'A customer') + '</b><span>posts when the shop computer is on'
+          + '</span></span>' + (o.total ? '<span class="amt num">' + rupee(o.total)
+          + '</span>' : '') + '</div>'; }).join('') + '</div>' : '');
+}
+function orderToast(r){
+  var where = r.status === 'confirmed' ? 'It goes into Tally when the shop computer is on.'
+                                       : 'Kept as an order slip.';
+  var told = r.reply === 'sent' ? ' The customer has been told.'
+    : r.reply === 'no number' ? ' They have no WhatsApp number, so they were not told.'
+    : r.reply ? ' Could not tell the customer: ' + String(r.reply).replace(/^not sent: /, '') + '.'
+    : '';
+  return 'Confirmed. ' + where + told;
+}
+async function orderOk(id, btn){
+  var done = busy(btn, 'Confirming...');
+  try { var r = await post('order/confirm', {id: id});
+        toast(orderToast(r)); S.orders = null; S.today = null; renderToday(); }
+  catch (e) { toast('Could not confirm: ' + e.message); done(); }
+}
+async function orderNo(id, btn){
+  var done = busy(btn, '...');
+  try { await post('order/reject', {id: id}); toast('Removed. Nothing was sent to them.');
+        S.orders = null; S.today = null; renderToday(); }
+  catch (e) { toast('Could not remove: ' + e.message); done(); }
+}
+
+// The Fix page: pick the right item, change a quantity or a rate. Every item
+// picked here is remembered as this shop's word for it.
+var FIX = null, FIXT = null;
+function orderFix(id){
+  var o = ((S.orders || {}).orders || []).filter(function(x){ return x.id === id; })[0];
+  if (!o) return;
+  FIX = {id: id, order: o, lines: (o.lines || []).map(function(l){
+    return {words: l.words, item_id: l.item_id || null, item_name: l.item_name || '',
+            qty: l.qty, rate: l.rate, candidates: l.candidates || []}; })};
+  document.body.classList.add('noTabs');
+  app.innerHTML = header('Fix this order', esc(o.party || ''), "S.today=null;go('today')")
+   + '<div class="wrap"><div class="said" style="margin:0 0 12px">They said: “'
+   + esc(o.said) + '”</div>' + FIX.lines.map(fixLine).join('')
+   + '<button class="btn btn-pri btn-full" onclick="fixSave(this)">Confirm this order</button>'
+   + '<div class="foot">Every item you pick here is remembered. The next time a customer '
+   + 'writes it the same way, ASVA matches it on its own.</div></div>';
+}
+function fixLine(l, i){
+  var picks = (l.candidates || []).map(function(c){ return pickBtn(i, c); }).join('');
+  return '<div class="card fade" style="margin-bottom:12px">'
+   + '<div class="fl">Line ' + (i + 1) + ': “' + esc(l.words || '') + '”</div>'
+   + '<div class="fitem" id="fx' + i + '">' + (l.item_name ? '<b>' + esc(l.item_name) + '</b>'
+       : '<span style="color:var(--crit)">No item picked yet</span>') + '</div>'
+   + (picks ? '<div class="fl" style="margin-top:12px">Did they mean</div>'
+       + '<div class="ract" style="margin:6px 0 0;flex-wrap:wrap">' + picks + '</div>' : '')
+   + '<label class="fl" for="fs' + i + '" style="margin-top:12px">Find another item</label>'
+   + '<input id="fs' + i + '" placeholder="Type part of the name" autocomplete="off"'
+   + ' oninput="fixFind(' + i + ',this.value)">'
+   + '<div id="fr' + i + '" class="ract" style="margin:8px 0 0;flex-wrap:wrap"></div>'
+   + '<div class="fgrid" style="margin-top:12px">'
+   + '<div><label class="fl" for="fq' + i + '">Quantity</label><input id="fq' + i
+   + '" type="number" inputmode="decimal" min="0" step="any" value="' + esc(has(l.qty) ? l.qty : '') + '"></div>'
+   + '<div><label class="fl" for="fp' + i + '">Rate, &#8377;</label><input id="fp' + i
+   + '" type="number" inputmode="decimal" min="0" step="any" value="' + esc(has(l.rate) ? l.rate : '') + '"></div>'
+   + '</div></div>';
+}
+function pickBtn(i, c){
+  return '<button class="qa" onclick="fixPick(' + i + ',' + jq(c.id) + ',' + jq(c.name) + ','
+   + (has(c.rate) ? Number(c.rate) : 'null') + ')">' + esc(c.name) + '</button>';
+}
+function fixPick(i, id, name, rate){
+  FIX.lines[i].item_id = id; FIX.lines[i].item_name = name;
+  var el = document.getElementById('fx' + i); if (el) el.innerHTML = '<b>' + esc(name) + '</b>';
+  var rp = document.getElementById('fp' + i);
+  if (rp && !rp.value && rate !== null) rp.value = rate;
+  var res = document.getElementById('fr' + i); if (res) res.innerHTML = '';
+}
+function fixFind(i, q){
+  clearTimeout(FIXT);
+  FIXT = setTimeout(async function(){
+    var box = document.getElementById('fr' + i); if (!box) return;
+    if (String(q).trim().length < 2) { box.innerHTML = ''; return; }
+    try { var r = await api('items?q=' + encodeURIComponent(q));
+          box.innerHTML = (r.items || []).slice(0, 8).map(function(c){ return pickBtn(i, c); }).join('')
+            || '<span style="font-size:.8rem;color:var(--muted)">No item has that in its name.</span>'; }
+    catch (e) { box.innerHTML = ''; }
+  }, 250);
+}
+async function fixSave(btn){
+  var edits = [];
+  for (var i = 0; i < FIX.lines.length; i++) {
+    var q = fval('fq' + i), p = fval('fp' + i);
+    if (q !== '' && !(parseFloat(q) > 0)) return toast('Line ' + (i + 1) + ': the quantity must be more than 0.');
+    if (p !== '' && !(parseFloat(p) >= 0)) return toast('Line ' + (i + 1) + ': the rate cannot be negative.');
+    edits.push({item_id: FIX.lines[i].item_id, qty: q === '' ? null : parseFloat(q),
+                rate: p === '' ? null : parseFloat(p)});
+  }
+  var done = busy(btn, 'Confirming...');
+  try { var r = await post('order/confirm', {id: FIX.id, lines: edits});
+        toast(orderToast(r)); FIX = null; S.orders = null; S.today = null; go('today'); }
+  catch (e) { toast('Could not confirm: ' + e.message); done(); }
 }
 
 // ── 2. PARTIES ───────────────────────────────────────────────────────────
@@ -1221,7 +1398,23 @@ async function renderSetup(){
   // Any action clears the brief, and without it the WhatsApp row said
   // "unknown" on a phone that had checked a minute ago.
   if (!S.today) { try { S.today = await api('today'); } catch (e) {} }
+  if (!S.orders) { try { S.orders = await api('orders'); } catch (e) { S.orders = {}; } }
   if (TAB !== 'setup') return;              // the owner moved on while it loaded
+  var od = S.orders || {};
+  var orderRows = od.enabled
+    ? '<div class="sect">Orders</div><div class="rows fade d1">'
+      + srow('Your items', (od.items || 0) + ' items ASVA can match orders to. '
+             + (od.tally_write ? 'Confirmed orders go into Tally.'
+                               : 'Confirmed orders are kept as order slips.'),
+             '<button class="btn" style="min-height:40px;padding:9px 13px"'
+             + ' onclick="itemsPick()">Upload list</button>')
+      + '</div><input type="file" id="itfile" accept=".csv,text/csv"'
+      + ' style="display:none" onchange="itemsRead(this)">'
+      + '<div class="hint" style="margin-top:9px;color:var(--muted);font-size:.8rem;'
+      + 'line-height:1.5">Items from Tally arrive on their own. From any other software, '
+      + 'save the item report as a CSV file with a column called Item or Name. Rate and '
+      + 'Stock columns are used when they are there.</div>'
+    : '';
   var d = S.today || S.sum;
   // the brief calls it reminders_on_count, the summary calls it reminders_on
   var onN = (d.reminders_on_count !== undefined) ? d.reminders_on_count
@@ -1243,6 +1436,7 @@ async function renderSetup(){
            + (d.tally_synced === 'today' ? 'fresh' : 'check') + '</span>')
     + srow('Your WhatsApp', waWord(),
            '<span class="pill ' + waPill() + '">' + waTag() + '</span>') + '</div>'
+    + orderRows
     + '<div class="sect">Help</div><div class="rows fade d1">'
     + srow('Ask ASVA', 'Message the ASVA number on WhatsApp and someone answers',
            '<a class="btn" style="min-height:40px;padding:9px 13px" target="_blank" rel="noopener"'
@@ -1261,6 +1455,23 @@ async function renderSetup(){
     + '</div>'
     + '<div class="foot">ASVA never files anything with anyone.<br>'
     + 'Reminders go from your own WhatsApp number.</div>');
+}
+
+function itemsPick(){ var f = document.getElementById('itfile'); if (f) f.click(); }
+function itemsRead(inp){
+  var f = inp.files && inp.files[0]; if (!f) return;
+  if (f.size > 5000000) { inp.value = ''; return toast('That file is too big. Keep it under 5 MB.'); }
+  var rd = new FileReader();
+  rd.onload = async function(){
+    try { var r = await post('items/upload', {csv: String(rd.result || '')});
+          toast('Saved ' + r.stored + ' items' + (r.priced < r.stored
+                ? ', ' + r.priced + ' with a rate' : '') + '.');
+          S.orders = null; renderSetup(); }
+    catch (e) { toast('Could not read it: ' + e.message); }
+    inp.value = '';
+  };
+  rd.onerror = function(){ toast('Could not open that file.'); inp.value = ''; };
+  rd.readAsText(f);
 }
 
 // ── 6. PICK TEN ──────────────────────────────────────────────────────────
@@ -1368,7 +1579,7 @@ function doLogin(){
   try { localStorage.setItem('asva_m_token', v); } catch(e){}
   TOKEN = v; boot();
 }
-async function refresh(){ S.today = null; S.money = null; S.inbox = null; S.cp = null;
+async function refresh(){ S.today = null; S.money = null; S.inbox = null; S.cp = null; S.orders = null;
   try { S.sum = await api('summary'); } catch (e) {} }
 
 // ── go ───────────────────────────────────────────────────────────────────

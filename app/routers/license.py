@@ -453,6 +453,30 @@ def set_plan(payload: SetPlanPayload):
     return {"ok": True, "plan": plan}
 
 
+class SetOrderDeskPayload(BaseModel):
+    admin_key: str
+    business_id: str
+    enabled: bool
+    tally_write: bool = False
+
+
+@router.post("/set-order-desk")
+def set_order_desk(payload: SetOrderDeskPayload):
+    """OPS ONLY: switch Order Desk on or off for a shop at onboarding (Day 0).
+    tally_write also posts confirmed orders into Tally as Sales Orders; keep it
+    off until one test order has gone through that shop's own Tally."""
+    _require_admin(payload.admin_key)
+    db = require_db()
+    r = (db.table("businesses")
+         .update({"order_desk_enabled": payload.enabled,
+                  "order_desk_tally_write": payload.enabled and payload.tally_write})
+         .eq("id", payload.business_id).execute())
+    if not r.data:
+        raise HTTPException(status_code=404, detail="Business not found")
+    return {"ok": True, "enabled": payload.enabled,
+            "tally_write": payload.enabled and payload.tally_write}
+
+
 class SuspendPayload(BaseModel):
     admin_key: str
     business_id: str

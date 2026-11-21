@@ -393,6 +393,65 @@ def receipts_report(payload: ReceiptReportPayload):
     return {"recorded": True}
 
 
+# ── Order Desk (app/services/orders.py) ──────────────────────────────────
+class StockItemIn(BaseModel):
+    name: str
+    unit: Optional[str] = None
+    stock: Optional[float] = None
+    rate: Optional[float] = None
+
+
+class StockItemsPayload(BaseModel):
+    business_id: uuid.UUID
+    agent_token: str
+    items: list[StockItemIn]
+
+
+@router.post("/stock-items")
+def push_stock_items(payload: StockItemsPayload):
+    """The agent sends the shop's full stock-item list from Tally. It replaces
+    the Tally-sourced list; items no longer in Tally are switched off, and the
+    shop's learned words for each item are kept."""
+    db = _verify_token(payload.business_id, payload.agent_token)
+    from app.services import order_match, orders
+    if len(payload.items) > order_match.MAX_ITEMS:
+        raise HTTPException(status_code=413, detail="Too many items")
+    n = orders.store_items(db, str(payload.business_id),
+                           [i.model_dump() for i in payload.items], source="tally")
+    return {"stored": n}
+
+
+@router.post("/orders/claim")
+def orders_claim(payload: ClaimPayload):
+    """The agent CLAIMS confirmed orders to write into Tally as Sales Orders,
+    exactly like receipts: each is handed out once. `enabled` tells the agent
+    whether to keep this shop's item list fresh at all."""
+    db = _verify_token(payload.business_id, payload.agent_token)
+    from app.services import orders
+    bid = str(payload.business_id)
+    f = orders.flags(db, bid)
+    rows = orders.claim_confirmed(db, bid) if f["tally_write"] else []
+    return {"enabled": f["enabled"], "orders": [orders.for_agent(r) for r in rows]}
+
+
+class OrderReportPayload(BaseModel):
+    business_id: uuid.UUID
+    agent_token: str
+    id: str
+    ok: bool
+    voucher_id: Optional[str] = None
+    error: Optional[str] = None
+
+
+@router.post("/orders/report")
+def orders_report(payload: OrderReportPayload):
+    db = _verify_token(payload.business_id, payload.agent_token)
+    from app.services import orders
+    orders.report(db, str(payload.business_id), payload.id, payload.ok,
+                  voucher_id=payload.voucher_id, error=payload.error)
+    return {"recorded": True}
+
+
 class RegisterCompanyPayload(BaseModel):
     account_token: str      # agent_token of the customer's PRIMARY company
     company_name: str       # the Tally company to add

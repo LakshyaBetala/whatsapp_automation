@@ -445,6 +445,63 @@ async def _push_deposit_ledgers(config: dict) -> int:
         return 0
 
 
+async def _push_stock_items(config: dict) -> int:
+    """Send the shop's stock items to the backend so customers' orders can be
+    matched to them. Heavy read, so only for Order Desk shops, on a slow beat."""
+    xml = await fetch_and_parse(config, tally_xml.build_stock_items_query(config['company_name']))
+    items = tally_xml.parse_stock_items(xml)
+    if not items:
+        return 0
+    base = config['backend_url'].rstrip('/')
+    async with httpx.AsyncClient(timeout=120.0, headers={"User-Agent": USER_AGENT}) as http:
+        r = await http.post(f"{base}/tally/stock-items", json={
+            "business_id": config['business_id'], "agent_token": config['agent_token'],
+            "items": items})
+        r.raise_for_status()
+        return int(r.json().get("stored") or 0)
+
+
+async def run_orders_drain(config: dict) -> tuple[int, bool]:
+    """Write every owner-confirmed order into Tally as a Sales Order, exactly
+    like receipts: claim (each order is handed out once), post, check that
+    Tally accepted it, report. Returns (posted, order_desk_enabled)."""
+    base = config['backend_url'].rstrip('/')
+    company = config['company_name']
+    posted = 0
+    async with httpx.AsyncClient(timeout=60.0, headers={"User-Agent": USER_AGENT}) as http:
+        r = await http.post(f"{base}/tally/orders/claim", json={
+            "business_id": config['business_id'], "agent_token": config['agent_token']})
+        if r.status_code != 200:
+            return 0, False                     # an older backend: Order Desk not there
+        body = r.json()
+        for od in body.get("orders", []):
+            ok, voucher_id, err = False, None, None
+            try:
+                xml = tally_xml.build_sales_order_import(
+                    company, od['party_ledger'], od['date'], od['lines'],
+                    sales_ledger=config.get('sales_ledger') or 'Sales',
+                    order_no=od.get('order_no') or '')
+                text = tally_xml.sanitize_xml(
+                    await post_to_tally(config['tally_host'], config['tally_port'], xml))
+                ok = tally_xml.import_succeeded(text)
+                if ok:
+                    voucher_id = tally_xml.parse_import_voucher_id(text)
+                else:
+                    err = ("Tally did not accept the order. Check the party, the item "
+                           "names and the sales ledger, then confirm it again.")
+            except Exception as e:                              # noqa: BLE001
+                err = str(e)[:300]
+            try:
+                await http.post(f"{base}/tally/orders/report", json={
+                    "business_id": config['business_id'], "agent_token": config['agent_token'],
+                    "id": od['id'], "ok": ok, "voucher_id": voucher_id, "error": err})
+            except Exception as e:                              # noqa: BLE001
+                log_and_print(f"Order report failed for {od.get('id')}: {e}", is_error=True)
+            if ok:
+                posted += 1
+        return posted, bool(body.get("enabled"))
+
+
 async def run_receipts_drain(config: dict, push_ledgers: bool = False) -> int:
     """Post every owner-confirmed receipt into Tally. Returns how many posted.
     Each failure is reported (not raised) so one bad receipt never blocks the
@@ -721,6 +778,7 @@ async def run_watch(config: dict):
     last_ledgers = 0.0       # deposit-ledger cache push (heavy read; slow cadence)
     receipts_every = max(15, int(config.get('receipts_every_seconds', 25) or 25))
     ledgers_every = max(1800, int(config.get('deposit_ledgers_every_seconds', 21600) or 21600))
+    order_desk_on = False    # learned from the backend; reads stock items only when on
     failures = 0
 
     # ── Tally readiness gate (three stages + cooldown) ───────────────────────
@@ -897,6 +955,25 @@ async def run_watch(config: dict):
         except Exception as e:
             _note_tally_failure()
             log_and_print(f"[{stamp}] Receipt drain failed ({e}) - will retry.", is_error=True)
+
+        # Order Desk: confirmed orders into Tally as Sales Orders, on the receipt
+        # beat; and the stock-item list, when Order Desk is first switched on and
+        # then on the slow ledger beat. Shops without Order Desk read nothing extra.
+        try:
+            if due_rcpt0 and tally_ok:
+                n, now_on = await run_orders_drain(config)
+                if n:
+                    log_and_print(f"[{stamp}] Wrote {n} confirmed order(s) into Tally.")
+                if now_on and (not order_desk_on or due_ledg0):
+                    k = await _push_stock_items(config)
+                    if k:
+                        log_and_print(f"[{stamp}] Items synced for orders ({k}).")
+                order_desk_on = now_on
+        except KeyboardInterrupt:
+            raise
+        except Exception as e:
+            _note_tally_failure()
+            log_and_print(f"[{stamp}] Order drain failed ({e}) - will retry.", is_error=True)
 
         await asyncio.sleep(folder_poll)
 

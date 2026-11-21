@@ -365,6 +365,15 @@ async def capture_reply(client: dict, text: str, *, media_b64: str | None = None
     except Exception:
         pass
 
+    # An order the AI recognised but code could not read on its own ("bhaiya
+    # wahi wala finolex bhej do"): Order Desk keeps it, with the line left for
+    # the owner to fix, instead of it being dropped as it was before.
+    if kind == "order":
+        from app.services import orders
+        if orders.enabled(require_db(), business_id):
+            await orders.capture_and_tell(require_db(), client, text)
+            return True
+
     # Not about money owed (greeting, order, a business auto-reply): nothing to
     # do here; the owner sees it on their own phone.
     if kind in ("chatter", "order", "auto_greeting"):

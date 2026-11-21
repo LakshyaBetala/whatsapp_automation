@@ -523,6 +523,130 @@ def parse_cash_bank_ledgers(masters_xml: str) -> List[str]:
     return out
 
 
+# ── Order Desk: stock items in, Sales Orders out ─────────────────────────
+# NOT YET VERIFIED against a live Tally (unlike everything above). The field
+# names follow Tally's documented stock-item and voucher structure; check them
+# with one real company before switching Sales Order writing on for a shop
+# (docs/PLAN-2026-11-21-order-desk.md, "the spike").
+
+def build_stock_items_query(company: str = "") -> str:
+    """Every stock item: name, base unit, closing quantity and standard selling
+    price. Prices by price level are not read yet; the owner sees the standard
+    price and can change it on the order card."""
+    return _collection_query(
+        'StockItem', ['Name', 'Parent', 'BaseUnits', 'ClosingBalance', 'StandardPriceList'],
+        company)
+
+
+def _first_number(raw: Optional[str]) -> Optional[float]:
+    m = re.search(r'-?\d[\d,]*(?:\.\d+)?', raw or '')
+    return float(m.group(0).replace(',', '')) if m else None
+
+
+def parse_stock_items(xml_text: str) -> List[Dict[str, Any]]:
+    """[{name, unit, stock, rate}] from the stock-item collection. Closing
+    balance arrives as text like ' 140 box'; the rate as '1850.00/box'. The last
+    standard price in the list is the newest one."""
+    try:
+        root = ET.fromstring(xml_text)
+    except ET.ParseError:
+        return []
+    out: List[Dict[str, Any]] = []
+    for it in root.iter('STOCKITEM'):
+        name = _elem_name(it)
+        if not name:
+            continue
+        rate = None
+        for pl in it.iter('STANDARDPRICELIST.LIST'):
+            r = _first_number(pl.findtext('RATE'))
+            if r is not None:
+                rate = abs(r)
+        out.append({
+            'name': name,
+            'unit': (it.findtext('BASEUNITS', '') or '').strip() or None,
+            'stock': _first_number(it.findtext('CLOSINGBALANCE')),
+            'rate': rate,
+        })
+    return out
+
+
+def build_sales_order_import(company: str, party_ledger: str, date_yyyymmdd: str,
+                             lines: List[Dict[str, Any]], sales_ledger: str = 'Sales',
+                             order_no: str = '', godown: str = 'Main Location',
+                             narration: str = 'Order taken on WhatsApp (entered by ASVA)') -> str:
+    """An 'Import Data' envelope that CREATES a Sales Order voucher.
+
+    lines: [{item_name, qty, unit, rate}] - unit must be the item's base unit in
+    Tally. The party is debited the total; each line credits `sales_ledger`.
+    'Main Location' is the godown every Tally company starts with."""
+    from decimal import Decimal, ROUND_HALF_UP
+
+    def money(x) -> Decimal:
+        return Decimal(str(x)).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
+
+    entries, total = [], Decimal(0)
+    for ln in lines:
+        qty = Decimal(str(ln['qty']))
+        if qty <= 0 or not ln.get('item_name'):
+            raise ValueError('every line needs an item and a quantity above 0')
+        rate = money(ln['rate'])
+        amt = money(qty * rate)
+        total += amt
+        unit = escape(str(ln.get('unit') or '').strip())
+        q = f"{qty.normalize():f} {unit}".strip()
+        r = f"{rate}/{unit}" if unit else f"{rate}"
+        entries.append(
+            f'<ALLINVENTORYENTRIES.LIST>'
+            f'<STOCKITEMNAME>{escape(ln["item_name"])}</STOCKITEMNAME>'
+            f'<ISDEEMEDPOSITIVE>No</ISDEEMEDPOSITIVE>'
+            f'<RATE>{r}</RATE><AMOUNT>{amt}</AMOUNT>'
+            f'<ACTUALQTY>{q}</ACTUALQTY><BILLEDQTY>{q}</BILLEDQTY>'
+            f'<BATCHALLOCATIONS.LIST><GODOWNNAME>{escape(godown)}</GODOWNNAME>'
+            f'<ORDERNO>{escape(order_no)}</ORDERNO><AMOUNT>{amt}</AMOUNT>'
+            f'<ACTUALQTY>{q}</ACTUALQTY><BILLEDQTY>{q}</BILLEDQTY></BATCHALLOCATIONS.LIST>'
+            f'<ACCOUNTINGALLOCATIONS.LIST><LEDGERNAME>{escape(sales_ledger)}</LEDGERNAME>'
+            f'<ISDEEMEDPOSITIVE>No</ISDEEMEDPOSITIVE><AMOUNT>{amt}</AMOUNT>'
+            f'</ACCOUNTINGALLOCATIONS.LIST>'
+            f'</ALLINVENTORYENTRIES.LIST>')
+    if not entries:
+        raise ValueError('an order needs at least one line')
+    sv_company = f'<SVCURRENTCOMPANY>{escape(company)}</SVCURRENTCOMPANY>' if company else ''
+    return f'''<ENVELOPE>
+  <HEADER><TALLYREQUEST>Import Data</TALLYREQUEST></HEADER>
+  <BODY>
+    <IMPORTDATA>
+      <REQUESTDESC>
+        <REPORTNAME>Vouchers</REPORTNAME>
+        <STATICVARIABLES>
+          <SVEXPORTFORMAT>$$SysName:XML</SVEXPORTFORMAT>
+          {sv_company}
+        </STATICVARIABLES>
+      </REQUESTDESC>
+      <REQUESTDATA>
+        <TALLYMESSAGE xmlns:UDF="TallyUDF">
+          <VOUCHER VCHTYPE="Sales Order" ACTION="Create" OBJVIEW="Invoice Voucher View">
+            <DATE>{date_yyyymmdd}</DATE>
+            <EFFECTIVEDATE>{date_yyyymmdd}</EFFECTIVEDATE>
+            <VOUCHERTYPENAME>Sales Order</VOUCHERTYPENAME>
+            <REFERENCE>{escape(order_no)}</REFERENCE>
+            <PARTYLEDGERNAME>{escape(party_ledger)}</PARTYLEDGERNAME>
+            <PERSISTEDVIEW>Invoice Voucher View</PERSISTEDVIEW>
+            <ISINVOICE>Yes</ISINVOICE>
+            <NARRATION>{escape(narration)}</NARRATION>
+            <LEDGERENTRIES.LIST>
+              <LEDGERNAME>{escape(party_ledger)}</LEDGERNAME>
+              <ISDEEMEDPOSITIVE>Yes</ISDEEMEDPOSITIVE>
+              <AMOUNT>-{total}</AMOUNT>
+            </LEDGERENTRIES.LIST>
+            {''.join(entries)}
+          </VOUCHER>
+        </TALLYMESSAGE>
+      </REQUESTDATA>
+    </IMPORTDATA>
+  </BODY>
+</ENVELOPE>'''
+
+
 def import_succeeded(response_text: str) -> bool:
     """Did a Tally Import response report success? Tally returns a
     <RESPONSE> with <CREATED>/<ALTERED> counts and <EXCEPTIONS>/<ERRORS>.

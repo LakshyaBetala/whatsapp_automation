@@ -47,6 +47,11 @@ Endpoints:
   POST /m/api/photo-bill       -> read a bill from a photo
   POST /m/api/photo-bill/save  -> turn that reading into a real bill
   POST /m/api/party            -> add a party that is not in Tally yet
+  GET  /m/api/orders           -> customers' orders waiting on the owner
+  GET  /m/api/items?q=         -> the shop's items, for fixing an order line
+  POST /m/api/order/confirm    -> approve an order (and only then tell the customer)
+  POST /m/api/order/reject     -> it was not an order
+  POST /m/api/items/upload     -> the item list from any software, as CSV
 """
 from __future__ import annotations
 
@@ -520,6 +525,169 @@ def api_new_party(p: _MNewParty):
     return admin_party_create(PartyCreatePayload(
         token=p.token, name=p.name, whatsapp_number=p.whatsapp_number,
         credit_days=p.credit_days))
+
+
+# ── Order Desk ─────────────────────────────────────────────────────────────
+class _MOrderEdit(BaseModel):
+    item_id: str | None = None
+    qty: float | None = None
+    rate: float | None = None
+
+
+class _MOrderConfirm(BaseModel):
+    token: str
+    id: str
+    lines: list[_MOrderEdit] = []
+    send_reply: bool = True
+
+
+class _MItems(BaseModel):
+    token: str
+    csv: str
+
+
+def _owes(db, bid: str, client_ids: set) -> dict:
+    """{client_id: (amount, days_late)} over open bills, paged past 1,000 rows."""
+    out: dict = {}
+    ids = [c for c in client_ids if c]
+    if not ids:
+        return out
+    today = _dt.datetime.now(IST).date()
+    start = 0
+    while True:
+        rows = (db.table("bills").select("client_id, outstanding, due_date")
+                .eq("business_id", bid).in_("client_id", ids)
+                .in_("status", ["pending", "partial", "overdue"])
+                .range(start, start + 999).execute()).data or []
+        for b in rows:
+            amt, late = out.get(b["client_id"], (Decimal(0), 0))
+            out[b["client_id"]] = (amt + Decimal(str(b.get("outstanding") or 0)),
+                                   max(late, _overdue_days(b.get("due_date"), today)))
+        if len(rows) < 1000:
+            return out
+        start += 1000
+
+
+def _order_out(o: dict, owes: dict) -> dict:
+    amt, late = owes.get(o.get("client_id"), (Decimal(0), 0))
+    lines = []
+    for ln in o.get("lines") or []:
+        q, r = ln.get("qty"), ln.get("rate")
+        lines.append({**ln, "amount": _inr(Decimal(str(q)) * Decimal(str(r)))
+                      if q and r is not None else None})
+    return {"id": o["id"], "client_id": o.get("client_id"), "party": o.get("party_display"),
+            "said": o.get("raw_text"), "at": o.get("created_at"), "status": o.get("status"),
+            "error": o.get("error"), "total": _inr(o["total"]) if o.get("total") else None,
+            "owes": _inr(amt) if amt > 0 else None, "days_late": late, "lines": lines}
+
+
+@router.get("/api/orders")
+def api_orders(token: str = Query("")):
+    """Orders from the shop's customers, waiting on the owner. Each card carries
+    what he needs to decide without opening anything else: the customer's own
+    words, the matched items with stock and price, and what that customer owes."""
+    biz = _biz(token)
+    db = require_db()
+    from app.services import orders
+    f = orders.flags(db, biz["id"])
+    if not f["enabled"]:
+        return JSONResponse({"enabled": False, "orders": [], "items": 0})
+    rows = orders.list_for_owner(db, biz["id"])
+    owes = _owes(db, biz["id"], {r.get("client_id") for r in rows})
+    try:
+        n_items = (db.table("stock_items").select("id", count="exact")
+                   .eq("business_id", biz["id"]).eq("active", True).limit(1).execute()).count or 0
+    except Exception:
+        n_items = 0
+    return JSONResponse({"enabled": True, "tally_write": f["tally_write"], "items": n_items,
+                         "orders": [_order_out(o, owes) for o in rows]})
+
+
+@router.get("/api/items")
+def api_items(token: str = Query(""), q: str = Query("")):
+    biz = _biz(token)
+    from app.services import orders
+    return JSONResponse({"items": orders.search_items(require_db(), biz["id"], q)})
+
+
+async def _send_order_reply(db, bid: str, order: dict) -> str:
+    """'Order noted' to the customer, from the shop's own number, because the
+    owner just confirmed it. Never sent on ASVA's own initiative."""
+    from app.models import Lang, MessageType, Plan
+    from app.services import orders, whatsapp
+    cid = order.get("client_id")
+    c = ((db.table("clients").select("whatsapp_number, language").eq("id", cid)
+          .eq("business_id", bid).limit(1).execute()).data or [{}]) if cid else [{}]
+    phone = c[0].get("whatsapp_number") or ""
+    if not phone:
+        return "no number"
+    b = ((db.table("businesses").select("business_name, plan").eq("id", bid)
+          .limit(1).execute()).data or [{}])[0]
+    try:
+        plan = Plan(b.get("plan") or "starter")
+    except ValueError:
+        plan = Plan.starter
+    try:
+        lang = Lang(c[0].get("language") or "hi")
+    except ValueError:
+        lang = Lang.hi
+    res = await whatsapp.send_message(
+        business_id=bid, to_number=phone,
+        message_text=orders.reply_text(order, names.clean_business(b.get("business_name") or "")),
+        plan=plan, message_type=MessageType.bot_reply, client_id=cid, language=lang,
+        template_name="order_noted", channel="shop", priority=True)
+    if res.get("sent") or res.get("queued"):
+        orders.mark_replied(db, bid, order["id"])
+        return "sent"
+    return "not sent: " + str(res.get("reason") or "unknown")
+
+
+@router.post("/api/order/confirm")
+async def api_order_confirm(p: _MOrderConfirm):
+    biz = _biz(p.token)
+    db = require_db()
+    from app.services import orders
+    f = orders.flags(db, biz["id"])
+    try:
+        o = orders.confirm(db, biz["id"], p.id, [e.model_dump() for e in p.lines],
+                           tally_write=f["tally_write"])
+    except LookupError:
+        raise HTTPException(status_code=404, detail="Order not found")
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    reply = None
+    if p.send_reply and not o.get("reply_sent") and o.get("status") in ("confirmed", "noted"):
+        reply = await _send_order_reply(db, biz["id"], o)
+    return {"ok": True, "status": o.get("status"), "reply": reply}
+
+
+@router.post("/api/order/reject")
+def api_order_reject(p: _MId):
+    biz = _biz(p.token)
+    from app.services import orders
+    if not orders.reject(require_db(), biz["id"], p.id):
+        raise HTTPException(status_code=409, detail="This order was already handled.")
+    return {"ok": True}
+
+
+@router.post("/api/items/upload")
+def api_items_upload(p: _MItems):
+    """The item list for a shop not on Tally (or not keeping stock there): any
+    software's item report saved as CSV. Replaces the previous upload."""
+    biz = _biz(p.token)
+    db = require_db()
+    from app.services import order_match, orders
+    if not orders.enabled(db, biz["id"]):
+        raise HTTPException(status_code=409, detail="Order Desk is not switched on for this shop.")
+    if len(p.csv) > 5_000_000:
+        raise HTTPException(status_code=413, detail="That file is too big. Keep it under 5 MB.")
+    items = order_match.parse_item_csv(p.csv)
+    if not items:
+        raise HTTPException(status_code=400, detail=(
+            "No items found. Save the item list as CSV with a column called Item or Name."))
+    n = orders.store_items(db, biz["id"], items, source="upload")
+    return {"ok": True, "stored": n,
+            "priced": sum(1 for i in items if i.get("rate") is not None)}
 
 
 @router.get("/api/inbox")

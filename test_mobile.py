@@ -91,6 +91,9 @@ _MOBILE_WRITE_ALLOWED = {
     "/m/api/pending/confirm", "/m/api/pending/cancel", "/m/api/signal/dismiss",
     "/m/api/hold", "/m/api/photo-bill", "/m/api/photo-bill/save",
     "/m/api/party",
+    # Order Desk: the owner approves or rejects a customer's order, and uploads
+    # the item list for shops whose items are not in Tally.
+    "/m/api/order/confirm", "/m/api/order/reject", "/m/api/items/upload",
 }
 
 
