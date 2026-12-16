@@ -757,6 +757,71 @@ def api_pending_cancel(p: _MId):
     return admin_pending_cancel(PendingCancelPayload(token=p.token, id=p.id))
 
 
+class _MBooked(BaseModel):
+    token: str
+    id: str
+    voucher_number: str = ""
+
+
+@router.post("/api/pending/booked")
+def api_pending_booked(p: _MBooked):
+    """The owner's voice agent typed this claimed payment into Tally's own Receipt screen and the owner saved it
+    there. Mark it posted WITHOUT queueing a post (that would book the money twice). A separate route on purpose:
+    a server without it answers 404, never a confirm that posts."""
+    biz = _biz(p.token)
+    from app.services import receipts_queue as rq
+    db = require_db()
+    row = rq.get_by_id(db, biz["id"], p.id)
+    if not row:
+        raise HTTPException(status_code=404, detail="receipt not found")
+    if row.get("status") not in ("pending", "failed"):
+        return {"ok": row.get("status") == "posted", "status": row.get("status")}
+    rq.mark(db, p.id, "posted", voucher_id=p.voucher_number or None)
+    return {"ok": True}
+
+
+class _MBillSend(BaseModel):
+    token: str
+    invoice_number: str
+    party: str = ""
+
+
+@router.post("/api/bill/send")
+def api_bill_send(p: _MBillSend):
+    """The owner said "bhej do" to the voice agent: send this Tally bill to its customer on WhatsApp now, instead
+    of waiting for the automatic notice. Only queues it: app/jobs/bill_notice_sweep.py sends it within a minute
+    through the normal path (plan limits, pacing, the shop's own number). The voice agent asks the owner first."""
+    biz = _biz(p.token)
+    db = require_db()
+    no = (p.invoice_number or "").strip()
+    if not no:
+        raise HTTPException(status_code=400, detail="invoice_number is required")
+    bills = []
+    for col in ("tally_voucher_number", "invoice_number"):
+        bills = (db.table("bills").select("id, client_id, invoice_number, amount")
+                 .eq("business_id", biz["id"]).eq(col, no).limit(5).execute()).data or []
+        if bills:
+            break
+    if not bills:
+        return {"ok": False, "reason": "not_synced"}
+    bill = bills[0]
+    client = (db.table("clients").select("id, name, whatsapp_number")
+              .eq("id", bill["client_id"]).eq("business_id", biz["id"]).limit(1).execute()).data or []
+    if not client:
+        return {"ok": False, "reason": "no_customer"}
+    if not client[0].get("whatsapp_number"):
+        return {"ok": False, "reason": "no_number", "customer": client[0].get("name") or ""}
+    now = _dt.datetime.now(_dt.timezone.utc).isoformat()
+    pending = (db.table("bill_notices").select("id").eq("business_id", biz["id"])
+               .eq("bill_id", bill["id"]).eq("status", "pending").limit(1).execute()).data or []
+    if pending:
+        db.table("bill_notices").update({"send_after": now}).eq("id", pending[0]["id"]).execute()
+    else:
+        db.table("bill_notices").insert({"business_id": biz["id"], "client_id": bill["client_id"],
+                                         "bill_id": bill["id"], "first_at": now, "send_after": now}).execute()
+    return {"ok": True, "queued": True, "customer": client[0].get("name") or ""}
+
+
 @router.post("/api/signal/dismiss")
 def api_signal_dismiss(p: _MId):
     _biz(p.token)

@@ -89,6 +89,10 @@ _MOBILE_WRITE_ALLOWED = {
     "/m/api/exclude", "/m/api/terms", "/m/api/number", "/m/api/release",
     "/m/api/pick", "/m/api/bill", "/m/api/letter", "/m/api/letter/send",
     "/m/api/pending/confirm", "/m/api/pending/cancel", "/m/api/signal/dismiss",
+    # The voice agent typed a claimed payment into Tally's own Receipt screen: mark it posted, never post again.
+    "/m/api/pending/booked",
+    # The voice agent's "bhej do": send a synced Tally bill to its customer now (the owner said yes first).
+    "/m/api/bill/send",
     "/m/api/hold", "/m/api/photo-bill", "/m/api/photo-bill/save",
     "/m/api/party",
     # Order Desk: the owner approves or rejects a customer's order, and uploads
@@ -313,11 +317,15 @@ def test_phone_app_javascript_parses():
         assert p.returncode == 0, "script #%d does not parse:\n%s" % (i, p.stderr)
 
 
+# Routes whose caller is the Tally Voice agent on the shop PC (voicedesk/asva.py), not a phone screen.
+_CALLED_BY_VOICE_AGENT = {"/m/api/pending/booked", "/m/api/bill/send"}
+
+
 def test_every_write_action_has_a_screen_that_calls_it():
     """A POST route nobody can reach from the UI is dead weight, and a button
     that calls a route that does not exist is a dead button. Keep them paired."""
     from app.routers.mobile_ui import APP_HTML
-    for path in _MOBILE_WRITE_ALLOWED:
+    for path in _MOBILE_WRITE_ALLOWED - _CALLED_BY_VOICE_AGENT:
         # the full path after the prefix: "letter" and "letter/send" are two
         # different screens and the last segment alone would conflate them
         name = path.split("/m/api/", 1)[1]
@@ -499,3 +507,70 @@ def test_a_photo_bill_never_guesses_between_two_parties(monkeypatch):
     monkeypatch.setattr(bot, "require_db", lambda: DB({}))
     msg = asyncio.run(bot._confirm_photo_bill({"id": "biz1", "plan": "starter"}))
     assert msg.startswith('More than one party matches "Ram"') and "NAAM" in msg
+
+
+# ── a claimed payment the voice agent booked in Tally's own screen ──────────
+def test_pending_booked_marks_posted_and_never_queues_a_post(monkeypatch):
+    from app.services import receipts_queue as rq
+    rows = [{"id": "r1", "business_id": "biz1", "status": "pending", "amount": 5000},
+            {"id": "r2", "business_id": "biz1", "status": "confirmed", "amount": 900},
+            {"id": "r3", "business_id": "other", "status": "pending", "amount": 1}]
+    db = FakeDB({"businesses": [BIZ], "pending_receipts": rows})
+    marked, confirmed = [], []
+    monkeypatch.setattr(rq, "mark", lambda db, pid, st, **k: marked.append((pid, st, k.get("voucher_id"))) or True)
+    monkeypatch.setattr(rq, "confirm", lambda *a, **k: confirmed.append(a))
+    c = _client(monkeypatch, db)
+    r = c.post("/m/api/pending/booked", json={"token": "tok-good", "id": "r1", "voucher_number": "7"})
+    assert r.status_code == 200 and r.json()["ok"] and marked == [("r1", "posted", "7")]
+    r = c.post("/m/api/pending/booked", json={"token": "tok-good", "id": "r2"})
+    assert r.status_code == 200 and not r.json()["ok"] and len(marked) == 1      # already on its way: untouched
+    assert c.post("/m/api/pending/booked", json={"token": "tok-good", "id": "r3"}).status_code == 404  # another shop
+    assert c.post("/m/api/pending/booked", json={"token": "bad", "id": "r1"}).status_code == 401
+    assert confirmed == []
+
+
+# ── "bhej do" from the voice agent: queue the bill's notice for now ─────────
+class _RecDB(FakeDB):
+    """FakeDB that records inserts and updates (the plain one only reads)."""
+    def __init__(self, tables):
+        super().__init__(tables)
+        self.inserts, self.updates = [], []
+
+    def table(self, name):
+        q = _Q(self.tables.get(name, []))
+        rec = self
+        q.insert = lambda row: (rec.inserts.append((name, row)), q)[1]
+        upd = q.update
+        q.update = lambda patch: (rec.updates.append((name, patch)), upd(patch))[1]
+        return q
+
+
+def test_bill_send_queues_now_and_never_sends_itself(monkeypatch):
+    db = _RecDB({"businesses": [BIZ],
+                 "bills": [{"id": "b5", "business_id": "biz1", "client_id": "c1", "tally_voucher_number": "5",
+                            "invoice_number": "5", "amount": 1064},
+                           {"id": "x9", "business_id": "other", "client_id": "c9", "tally_voucher_number": "9"}],
+                 "clients": [{"id": "c1", "business_id": "biz1", "name": "Gupta Stores", "whatsapp_number": "+919"},
+                             {"id": "c2", "business_id": "biz1", "name": "No Phone"}],
+                 "bill_notices": []})
+    c = _client(monkeypatch, db)
+    r = c.post("/m/api/bill/send", json={"token": "tok-good", "invoice_number": "5"}).json()
+    assert r == {"ok": True, "queued": True, "customer": "Gupta Stores"}
+    assert [n for n, _ in db.inserts] == ["bill_notices"] and db.inserts[0][1]["bill_id"] == "b5"
+    assert c.post("/m/api/bill/send", json={"token": "tok-good", "invoice_number": "9"}).json() == \
+        {"ok": False, "reason": "not_synced"}                      # another shop's bill is never found
+    assert c.post("/m/api/bill/send", json={"token": "bad", "invoice_number": "5"}).status_code == 401
+
+
+def test_bill_send_moves_a_waiting_notice_forward_and_needs_a_number(monkeypatch):
+    db = _RecDB({"businesses": [BIZ],
+                 "bills": [{"id": "b5", "business_id": "biz1", "client_id": "c1", "tally_voucher_number": "5"},
+                           {"id": "b6", "business_id": "biz1", "client_id": "c2", "tally_voucher_number": "6"}],
+                 "clients": [{"id": "c1", "business_id": "biz1", "name": "Gupta", "whatsapp_number": "+919"},
+                             {"id": "c2", "business_id": "biz1", "name": "No Phone"}],
+                 "bill_notices": [{"id": "n1", "business_id": "biz1", "bill_id": "b5", "status": "pending"}]})
+    c = _client(monkeypatch, db)
+    assert c.post("/m/api/bill/send", json={"token": "tok-good", "invoice_number": "5"}).json()["ok"]
+    assert db.inserts == [] and db.updates and "send_after" in db.updates[-1][1]
+    r = c.post("/m/api/bill/send", json={"token": "tok-good", "invoice_number": "6"}).json()
+    assert r == {"ok": False, "reason": "no_number", "customer": "No Phone"}
