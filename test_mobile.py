@@ -620,3 +620,23 @@ def test_voice_log_appends_per_shop_and_keeps_the_screenshot(monkeypatch, tmp_pa
     assert c.post("/m/api/voice/log", json={"token": "tok-good", "shot_png_b64": bad}).status_code == 400
     assert c.post("/m/api/voice/log", json={"token": "tok-good", "lines": ["x"] * 501}).status_code == 413
     assert c.post("/m/api/voice/log", json={"token": "bad", "lines": ["x"]}).status_code == 401
+
+
+def test_voice_ai_looks_the_token_up_once_per_5_minutes(monkeypatch):
+    from app.routers import mobile
+    from app.services import llm
+    looked = []
+    real = mobile._biz
+    monkeypatch.setattr(mobile, "_biz", lambda t: looked.append(t) or real(t))
+    monkeypatch.setattr(mobile, "_voice_shops", {})
+    monkeypatch.setattr(mobile, "_voice_ai_used", {})
+
+    async def fake_generate(payload, **kw):
+        return {"ok": 1}
+    monkeypatch.setattr(llm, "generate", fake_generate)
+    c = _client(monkeypatch, FakeDB({"businesses": [BIZ]}))
+    for _ in range(3):
+        assert c.post("/m/api/voice/ai", json={"token": "tok-good", "body": {}}).status_code == 200
+    assert looked == ["tok-good"]
+    assert c.post("/m/api/voice/ai", json={"token": "bad", "body": {}}).status_code == 401   # a bad one is never kept
+    assert "bad" not in mobile._voice_shops

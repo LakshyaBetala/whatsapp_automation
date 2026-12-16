@@ -828,6 +828,19 @@ _VOICE_MODELS = {"gemini-2.5-flash", "gemini-2.5-flash-lite"}
 VOICE_AI_PER_DAY = 3000
 # shortcut: in-process counter, reset on restart; move to the database if the backend ever runs more than one process.
 _voice_ai_used: dict = {}
+# shortcut: a token is trusted for 5 minutes (saves a 0.15 s database read on every spoken command), so a revoked
+# token keeps the voice working up to 5 more minutes; look it up every time if that ever matters.
+_voice_shops: dict = {}
+
+
+def _voice_shop(token: str) -> dict:
+    import time
+    hit = _voice_shops.get(token)
+    if hit and hit[1] > time.monotonic():
+        return hit[0]
+    biz = _biz(token)
+    _voice_shops[token] = (biz, time.monotonic() + 300)
+    return biz
 
 
 class _MVoiceAI(BaseModel):
@@ -843,7 +856,7 @@ async def api_voice_ai(p: _MVoiceAI):
     owner at 80%); the voice has its own daily cap."""
     import asyncio
     from app.services import llm
-    biz = await asyncio.to_thread(_biz, p.token)
+    biz = await asyncio.to_thread(_voice_shop, p.token)
     if p.model not in _VOICE_MODELS:
         raise HTTPException(status_code=400, detail="unknown model")
     key = (biz["id"], _dt.date.today())
