@@ -715,6 +715,26 @@ app.get('/api/wa/status', requireKey, (req, res) => {
                last_close_code: lastCloseCode });
 });
 
+// ── Link with a code instead of a QR ─────────────────────────────────────
+// A phone cannot scan a QR shown on its own screen. WhatsApp's "Link with
+// phone number instead" takes an 8-character code: the owner types it into
+// WhatsApp on that same phone. Only while waiting for a QR (socket up, not
+// linked); the code is for this shop's own number, sent by the backend.
+app.post('/api/wa/pair-code', requireKey, async (req, res) => {
+    const phone = String((req.body && req.body.phone) || '').replace(/\D/g, '');
+    if (clientReady) return res.json({ ok: false, error: 'connected' });
+    if (!sock || registered) return res.json({ ok: false, error: 'not_ready' });
+    if (phone.length < 11 || phone.length > 15) return res.json({ ok: false, error: 'bad_number' });
+    try {
+        const code = await sock.requestPairingCode(phone);
+        console.log('Pairing code issued for linking by number.');
+        res.json({ ok: true, code });
+    } catch (e) {
+        console.warn('pair-code failed:', e && e.message);
+        res.json({ ok: false, error: 'failed' });
+    }
+});
+
 // ── Re-link: the ONE reliable escape hatch when linking goes wrong ──────
 // Repeated "couldn't link device" on the phone means the server still holds
 // a half-dead registration for this session. The fix is a REAL logout

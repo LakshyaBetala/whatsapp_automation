@@ -220,14 +220,47 @@ def _lead_pitch() -> str:
             "- Sends your customers their bills and polite payment reminders\n"
             "- Reads their replies and tells you who paid and who to chase\n"
             "- Puts payments back into Tally for you\n\n"
-            f"ASVA is {FREE_TRIAL_TEXT}. Reply *YES* and our team will set it "
-            "up for you in a few minutes.\n"
+            f"ASVA is {FREE_TRIAL_TEXT}. Reply *YES* and you can start in two minutes, "
+            "right here in this chat.\n"
             "See how it works: https://tryasva.com")
 
 
 def _lead_interested() -> str:
     return ("Thank you! Our team will message you shortly to set up ASVA. "
             "The first 15 days are free.")
+
+
+INSTALL_LINE = 'powershell -ep bypass -c "irm https://app.tryasva.com/download/TallyVoice-install.ps1 | iex"'
+SELF_SIGNUPS_PER_DAY = 25
+_signups: dict = {}
+
+
+def _self_signup(db, from_number: str) -> str:
+    """The prospect said YES: their shop is created on this very number, and everything to start is in one
+    message. "" when it cannot be done here (not an Indian mobile, already a shop, the day's cap): the team
+    takes over as before. The setup code goes on the Tally computer; the app link opens on this phone."""
+    from app.services import license as lic, pairing
+    day = date.today().isoformat()
+    if _signups.get(day, 0) >= SELF_SIGNUPS_PER_DAY:      # shortcut: per-process cap; a DB count if we run >1 worker
+        log.warning("Self-signup cap reached today; handing %s to the team", from_number)
+        return ""
+    try:
+        biz = lic.create_business(db, owner_name="", whatsapp_number=from_number, months=0)
+        code = pairing.mint(db, biz["id"], note="self-signup")
+    except Exception as e:                          # not an Indian mobile / number already a shop / DB down
+        log.info("Self-signup not possible for %s (%s): handing over", from_number, e)
+        return ""
+    _signups[day] = _signups.get(day, 0) + 1
+    log.info("Self-signup: business %s for %s", biz.get("id"), from_number)
+    return ("Your ASVA is ready, " + FREE_TRIAL_TEXT + ".\n\n"
+            "*1. On your Tally computer* (TallyPrime open), press Windows + R, paste this and press Enter:\n\n"
+            + INSTALL_LINE + "\n\n"
+            "*2. When it asks, type this setup code:*\n\n"
+            f"```{code['code_display']}```\n(one use, 24 hours)\n\n"
+            "*3. Open your ASVA app on this phone:*\n" + _app_link(biz.get("agent_token") or "")
+            + "\n\nIn the app, Setup links your WhatsApp, so bills and reminders go from your own number. "
+              "At the computer, hold Ctrl+Space and talk to Tally.\n\n"
+              "Stuck anywhere? Reply here and our team will help.")
 
 
 def _prospect_reply(db, from_number: str, text: str, upper: str) -> str:
@@ -249,6 +282,10 @@ def _prospect_reply(db, from_number: str, text: str, upper: str) -> str:
         log.info("ASVA lead (first pitch): %s", text[:80])
         return _lead_pitch()
     if decision == assistant.HANDOVER:
+        if settings.self_signup:
+            done = _self_signup(db, from_number)
+            if done:
+                return done
         log.info("ASVA lead (interested -> hand over): %s", text[:80])
         return _lead_interested()
     log.info("ASVA lead (silent, already handled)")

@@ -271,6 +271,9 @@ APP_HTML = r"""<!doctype html><html lang="en"><head>
  .pager{display:flex;align-items:center;gap:10px;justify-content:center;margin-top:14px}
  .pinfo{color:var(--muted);font-size:.82rem;text-align:center;margin-top:12px}
  .foot{color:var(--muted);font-size:.76rem;text-align:center;line-height:1.6;margin:24px 0 4px}
+ .steps{margin:0;padding-left:20px;line-height:1.55}.steps li+li{margin-top:10px}
+ .cmd{margin-top:8px;padding:10px 12px;border-radius:var(--r3);background:var(--bg2);border:1px solid var(--line);
+   font-family:ui-monospace,Consolas,monospace;font-size:.74rem;word-break:break-all;user-select:all}
  .foot a{color:var(--accent-ink)}
 
  #tst{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(var(--tabh) + 18px);
@@ -584,9 +587,10 @@ async function renderToday(){
     ? '<div class="act fade" style="background:var(--crit-bg);border-color:'
       + 'color-mix(in srgb,var(--crit) 30%,transparent);margin-bottom:14px">'
       + '<h3 style="color:var(--crit)">Your WhatsApp is not connected</h3>'
-      + '<p>Nothing is going out to any customer right now. Open ASVA on the '
-      + 'shop computer and scan the code again. Everything below is waiting, '
-      + 'not lost.</p></div>'
+      + '<p>Nothing is going out to any customer right now. Link it again from '
+      + 'this phone, it takes a minute. Everything below is waiting, not lost.</p>'
+      + '<div style="margin-top:12px"><button class="btn btn-pri" onclick="waLinkView()">'
+      + 'Link it now</button></div></div>'
     : '';
 
   // Today's list, before it goes out. Holding a party who has already paid
@@ -1710,7 +1714,7 @@ function waPill(){
 function waWord(){
   var st = wa().state;
   if (st === 'up') return 'reminders can go out right now';
-  if (st === 'down') return 'nothing can go out until it is reconnected on the shop computer';
+  if (st === 'down') return 'not linked, so nothing can go out. Link it from this phone';
   return 'ASVA has not checked recently';
 }
 async function renderSetup(){
@@ -1766,24 +1770,26 @@ async function renderSetup(){
     + (d.stage === 'pick' ? 'Pick' : 'Add more') + '</button>');
   shell(shopName(), shopSub(),
     '<div class="lede">Setup</div>'
-    + '<div class="leded">Whether ASVA is working, and the few things worth '
-    + 'changing from your phone. Batches, timings, UPI and letters live on the '
-    + 'shop computer.</div>'
+    + '<div class="leded">Whether ASVA is working, and everything to set it up. '
+    + 'To change batches, timings, UPI or letters, message the ASVA team below.</div>'
     + '<div class="sect">Is it working</div><div class="rows fade">' + pickRow
     + srow('Tally', d.tally_synced === 'never' ? 'has not synced yet'
             : 'last synced ' + d.tally_synced,
            '<span class="pill ' + (d.tally_synced === 'today' ? 'pill-on' : 'pill-warn') + '">'
            + (d.tally_synced === 'today' ? 'fresh' : 'check') + '</span>')
     + srow('Your WhatsApp', waWord(),
-           '<span class="pill ' + waPill() + '">' + waTag() + '</span>') + '</div>'
+           wa().state === 'up' ? '<span class="pill ' + waPill() + '">' + waTag() + '</span>'
+           : '<button class="btn btn-pri" style="min-height:40px;padding:9px 13px" onclick="waLinkView()">'
+             + 'Link</button>')
+    + srow('Your Tally computer', 'Tally Voice: talk to Tally, and it keeps ASVA up to date',
+           '<button class="btn" style="min-height:40px;padding:9px 13px" onclick="pcView()">Set up</button>')
+    + '</div>'
     + orderRows
     + '<div class="sect">Help</div><div class="rows fade d1">'
     + srow('Ask ASVA', 'Message the ASVA number on WhatsApp and someone answers',
            '<a class="btn" style="min-height:40px;padding:9px 13px" target="_blank" rel="noopener"'
            + ' href="https://wa.me/919344110272?text=' + encodeURIComponent('Hi, I need help with ASVA')
            + '">Open chat</a>')
-    + srow('The computer app', 'Setup, batches, letters and reports live there',
-           '<a class="btn" style="min-height:40px;padding:9px 13px" href="/download">Get it</a>')
     + '</div>'
     + '<div class="sect">This phone</div><div class="rows fade d1">'
     + srow('Install ASVA', 'Add it to your home screen so it opens like an app',
@@ -1795,6 +1801,102 @@ async function renderSetup(){
     + '</div>'
     + '<div class="foot">ASVA never files anything with anyone.<br>'
     + 'Reminders go from your own WhatsApp number.</div>');
+}
+
+// ── Link the shop's WhatsApp, from this phone ─────────────────────────────
+// WhatsApp on this same phone takes a code ("Link with phone number instead"),
+// so no second device and no computer are needed. The QR is shown too, for when
+// this app is open on a computer.
+var WAPOLL = null;
+function waStop(){ if (WAPOLL) { clearInterval(WAPOLL); WAPOLL = null; } }
+async function waLinkView(){
+  waStop();
+  document.body.classList.add('noTabs');
+  app.innerHTML = header('Link your WhatsApp', 'Bills and reminders go from your own number', "waStop();go('setup')")
+   + '<div class="wrap" id="walink">' + skeleton() + '</div>';
+  try { await post('wa/start'); } catch (e) {}
+  waPaint(null);
+  WAPOLL = setInterval(function(){
+    if (!document.getElementById('walink')) return waStop();
+    waPaint(null);
+  }, 4000);
+}
+async function waPaint(code){
+  var box = document.getElementById('walink'); if (!box) return waStop();
+  var st = {}; try { st = await api('wa'); } catch (e) { st = {phase: 'starting'}; }
+  box = document.getElementById('walink'); if (!box) return waStop();
+  if (st.phase === 'connected') {
+    waStop(); S.today = null;
+    box.innerHTML = '<div class="act fade"><h3>Your WhatsApp is linked</h3><p>Bills and reminders now go '
+      + 'from your own number, even when the shop computer is off. Your phone and chats stay as they are.</p>'
+      + '<div style="margin-top:13px"><button class="btn btn-pri" onclick="go(\'today\')">Done</button></div></div>';
+    return;
+  }
+  if (st.phase === 'banned') {
+    waStop();
+    box.innerHTML = '<div class="err">WhatsApp has blocked this number from linking. Message the ASVA team.</div>';
+    return;
+  }
+  var shown = document.getElementById('wacode');
+  code = code || (shown && shown.dataset.code) || '';
+  box.innerHTML = '<div class="card fade"><ol class="steps">'
+    + '<li>Tap <b>Get my code</b> below.</li>'
+    + '<li>Open <b>WhatsApp</b> on this phone: <b>Settings</b> (or the three dots) &rsaquo; <b>Linked devices</b>'
+    + ' &rsaquo; <b>Link a device</b>.</li>'
+    + '<li>Tap <b>Link with phone number instead</b> and type the code.</li></ol>'
+    + (code ? '<div id="wacode" data-code="' + esc(code) + '" class="num" style="font-size:2.1rem;font-weight:800;'
+              + 'letter-spacing:.12em;text-align:center;margin:16px 0 4px">' + esc(code) + '</div>'
+              + '<div style="text-align:center;color:var(--muted);font-size:.8rem">Waiting for WhatsApp&hellip;</div>'
+            : '<div style="margin-top:14px"><button class="btn btn-pri btn-full" id="wagc" '
+              + (st.phase === 'qr' ? '' : 'disabled ') + 'onclick="waCode(this)">'
+              + (st.phase === 'qr' ? 'Get my code' : 'Starting WhatsApp&hellip;') + '</button></div>')
+    + '</div>'
+    + (st.qr ? '<details class="card" style="margin-top:10px"><summary><b>On a computer?</b> Scan this QR'
+               + ' with WhatsApp instead</summary><div style="text-align:center;margin-top:12px">'
+               + '<img alt="WhatsApp QR" src="' + esc(st.qr) + '" width="240" height="240"></div></details>' : '')
+    + '<div class="foot">ASVA appears in Linked devices like WhatsApp Web.<br>'
+    + 'You can unlink it from there any time.</div>';
+}
+async function waCode(btn){
+  var done = busy(btn, 'Getting code...');
+  try { var r = await post('wa/code'); waPaint(r.code); }
+  catch (e) { toast(e.message); done(); }
+}
+
+// ── The shop computer: one line to paste, and a setup code ────────────────
+// Tally Voice installs in about a minute and also reads Tally for ASVA, so the
+// computer needs nothing else. The code links it to this shop.
+var INSTALL_LINE = 'powershell -ep bypass -c "irm https://app.tryasva.com/download/TallyVoice-install.ps1 | iex"';
+async function pcView(){
+  document.body.classList.add('noTabs');
+  app.innerHTML = header('Your Tally computer', 'About two minutes, once', "go('setup')")
+   + '<div class="wrap"><div class="card fade"><ol class="steps">'
+   + '<li>On the computer with TallyPrime, open Tally and your company.</li>'
+   + '<li>Press <b>Windows + R</b>, paste this line and press Enter:'
+   + '<div class="cmd num" id="pcline">' + esc(INSTALL_LINE) + '</div>'
+   + '<button class="btn" style="min-height:38px;padding:8px 12px;margin-top:8px" onclick="pcCopy(this)">'
+   + 'Copy the line</button> <a class="btn" style="min-height:38px;padding:8px 12px;margin-top:8px" '
+   + 'href="https://wa.me/?text=' + encodeURIComponent(INSTALL_LINE) + '" target="_blank" rel="noopener">'
+   + 'Send it to the computer</a></li>'
+   + '<li>When it asks, type your setup code:<div id="pccode" style="margin-top:8px">'
+   + '<button class="btn btn-pri" style="min-height:40px;padding:9px 13px" onclick="pcCode(this)">'
+   + 'Show my setup code</button></div></li>'
+   + '<li>Done. Hold <b>Ctrl+Space</b> at the computer and talk to Tally: '
+   + '<i>"Sharma ka balance batao"</i>, <i>"aaj ki sale"</i>, <i>"Gupta ko 10 fan ka bill"</i>.</li></ol></div>'
+   + '<div class="foot">Tally Voice reads your Tally for ASVA too, so the computer needs nothing else.<br>'
+   + 'Its logs go to ASVA so the team can fix problems.</div></div>';
+}
+async function pcCopy(btn){
+  try { await navigator.clipboard.writeText(INSTALL_LINE); toast('Copied'); }
+  catch (e) { toast('Press and hold the line to copy it'); }
+}
+async function pcCode(btn){
+  var done = busy(btn, '...');
+  try { var r = await post('setup-code');
+        document.getElementById('pccode').innerHTML = '<div class="num" style="font-size:1.8rem;font-weight:800;'
+          + 'letter-spacing:.1em">' + esc(r.code) + '</div><div style="color:var(--muted);font-size:.8rem">'
+          + 'One use, valid ' + esc(r.valid || '24 hours') + '</div>'; }
+  catch (e) { toast('Could not get a code: ' + e.message); done(); }
 }
 
 async function deskToggle(on, btn){
