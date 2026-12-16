@@ -7,7 +7,7 @@ from fastapi import APIRouter, HTTPException, status, BackgroundTasks
 from pydantic import BaseModel
 from app.db import require_db
 from app.routers.bills import _generate_and_deliver
-from app.services import bill_notices
+from app.services import bill_notices, ratebook
 
 log = logging.getLogger(__name__)
 router = APIRouter(prefix="/tally", tags=["tally"])
@@ -38,6 +38,18 @@ class TallyImportPayload(BaseModel):
     company_name: str
     debtors: list[TallyDebtor]
 
+class TallyVoucherLine(BaseModel):
+    """One item line of a sales invoice (Rate Book, migration 069).
+    amount = billed_qty x rate x (1 - discount/100); qty may exceed billed_qty
+    on a free-goods scheme."""
+    item: str
+    qty: Optional[float] = None
+    billed_qty: Optional[float] = None
+    unit: Optional[str] = None
+    rate: Optional[float] = None          # list price, same for every customer
+    discount: Optional[float] = None      # this customer's % off it
+    amount: Optional[float] = None
+
 class TallyVoucher(BaseModel):
     voucher_number: str
     voucher_type: str  # Sales or Receipt
@@ -45,6 +57,11 @@ class TallyVoucher(BaseModel):
     amount: float
     date: str  # YYYY-MM-DD
     pdf_base64: Optional[str] = None   # Tally's own exported invoice PDF (agent attaches for new bills)
+    # Sales item lines. Absent from every agent built before migration 069, so
+    # it must stay optional - an old exe keeps syncing with no rate book.
+    lines: Optional[list[TallyVoucherLine]] = None
+    # The invoice's other ledger lines: {"CGST": 2349.2, "Coolie Expenses": 69}.
+    charges: Optional[dict[str, float]] = None
 
 class TallySyncPayload(BaseModel):
     business_id: uuid.UUID
@@ -355,6 +372,10 @@ def receipts_confirmed(business_id: uuid.UUID, agent_token: str):
 class ClaimPayload(BaseModel):
     business_id: uuid.UUID
     agent_token: str
+    # The desktop app can write Sales Invoices (phone bills). Every agent built
+    # before that leaves it out and is handed orders only: it would otherwise
+    # write a bill as a Sales Order and report it posted.
+    can_bill: bool = False
 
 
 @router.post("/receipts/claim")
@@ -399,6 +420,7 @@ class StockItemIn(BaseModel):
     unit: Optional[str] = None
     stock: Optional[float] = None
     rate: Optional[float] = None
+    group: Optional[str] = None     # Tally stock group, usually the brand
 
 
 class StockItemsPayload(BaseModel):
@@ -430,7 +452,7 @@ def orders_claim(payload: ClaimPayload):
     from app.services import orders
     bid = str(payload.business_id)
     f = orders.flags(db, bid)
-    rows = orders.claim_confirmed(db, bid) if f["tally_write"] else []
+    rows = orders.claim_confirmed(db, bid, can_bill=payload.can_bill) if f["tally_write"] else []
     return {"enabled": f["enabled"], "orders": [orders.for_agent(r) for r in rows]}
 
 
@@ -701,6 +723,7 @@ async def sync_daybook(payload: TallySyncPayload, background_tasks: BackgroundTa
     sales_processed = 0
     new_bills = 0
     receipts_processed = 0
+    rate_lines = 0    # Rate Book item lines stored this sync (migration 069)
     unmatched_parties = []
     errors = []
     delivered = []   # voucher numbers actually sent - the agent cleans these PDFs up
@@ -791,6 +814,16 @@ async def sync_daybook(payload: TallySyncPayload, background_tasks: BackgroundTa
                             "invoice_date": v.date
                         }).eq("id", existing_bill["id"]).execute()
                     sales_processed += 1
+
+                # Rate Book (migration 069): the item lines of this invoice, so
+                # the shop can be asked later what this party paid for this item.
+                # Upserted on (bill, item), so the FY replay never duplicates.
+                # Older agents send no lines at all and simply skip this.
+                if v.lines:
+                    rate_lines += ratebook.store_lines(
+                        db, biz, bill_row["id"], client_id, v.date, v.lines)
+                if v.charges:
+                    ratebook.store_charges(db, biz, bill_row, v.charges)
 
                 # Deliver to the customer ONLY when the owner exported this bill
                 # from Tally: their TDL drops the exact Tally PDF into the pickup
@@ -927,6 +960,7 @@ async def sync_daybook(payload: TallySyncPayload, background_tasks: BackgroundTa
         "sales_processed": sales_processed,
         "new_bills": new_bills,
         "receipts_processed": receipts_processed,
+        "rate_lines": rate_lines,
         "unmatched_parties": unmatched_parties,
         "delivered": delivered,
         "pdf_skipped": pdf_skipped,

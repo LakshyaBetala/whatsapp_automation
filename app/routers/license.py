@@ -458,6 +458,7 @@ class SetOrderDeskPayload(BaseModel):
     business_id: str
     enabled: bool
     tally_write: bool = False
+    auto_reply: bool = False
 
 
 @router.post("/set-order-desk")
@@ -469,12 +470,14 @@ def set_order_desk(payload: SetOrderDeskPayload):
     db = require_db()
     r = (db.table("businesses")
          .update({"order_desk_enabled": payload.enabled,
-                  "order_desk_tally_write": payload.enabled and payload.tally_write})
+                  "order_desk_tally_write": payload.enabled and payload.tally_write,
+                  "order_desk_auto_reply": payload.enabled and payload.auto_reply})
          .eq("id", payload.business_id).execute())
     if not r.data:
         raise HTTPException(status_code=404, detail="Business not found")
     return {"ok": True, "enabled": payload.enabled,
-            "tally_write": payload.enabled and payload.tally_write}
+            "tally_write": payload.enabled and payload.tally_write,
+            "auto_reply": payload.enabled and payload.auto_reply}
 
 
 class SuspendPayload(BaseModel):

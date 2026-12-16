@@ -415,14 +415,45 @@ async def _handle_shop_inbound(
     # promise is never read as an order. Silent to the customer, like everything
     # on this number; the owner confirms in the app.
     if text and not media_b64:
-        from app.services import order_match, orders
-        if (order_match.looks_like_order(text)
-                and orders.enabled(db, candidates[0]["business_id"])):
+        from app.services import desk, order_match, orders
+        c0 = candidates[0]
+        # Only where the shop switched it on (desk.py): an answer to "which
+        # one?", where an order is, or a question the shop has an answer for.
+        # The one exception to this number never replying to a customer.
+        try:
+            if await desk.handle(db, c0, from_number, text, owes=lambda: _client_outstanding(
+                    db, c0["business_id"], c0["id"]) > 0):
+                return ""
+        except Exception:
+            log.exception("desk reply failed for %s", c0.get("name"))
+        if (orders.enabled(db, c0["business_id"])
+                and order_match.looks_like_order(text, **orders.unit_vocab(db, c0["business_id"]))):
             try:
-                await orders.capture_and_tell(db, candidates[0], text)
+                await orders.capture_and_tell(db, c0, text)
             except Exception:
-                log.exception("order capture failed for %s", candidates[0].get("name"))
+                log.exception("order capture failed for %s", c0.get("name"))
             return ""
+
+    # Order Desk: an order sent as a PHOTO (a handwritten chit, a list of goods).
+    # OCR transcribes it to text, then it runs through the exact same order
+    # pipeline as a typed order. Only where Order Desk is on; a payment screenshot
+    # transcribes to no items, so it falls through to payment capture below.
+    if media_b64 and (media_type or "").startswith("image/"):
+        from app.services import ocr, order_match, orders
+        c0 = candidates[0]
+        if orders.enabled(db, c0["business_id"]) and ocr.is_configured():
+            ordered = None
+            try:
+                ordered = await ocr.extract_order_text(media_b64, media_type)
+            except Exception:
+                log.exception("order photo OCR failed for %s", c0.get("name"))
+            if ordered and order_match.looks_like_order(
+                    ordered, **orders.unit_vocab(db, c0["business_id"])):
+                try:
+                    await orders.capture_and_tell(db, c0, ordered)
+                except Exception:
+                    log.exception("photo order capture failed for %s", c0.get("name"))
+                return ""
 
     # The reply-capture features run ONLY for a matched customer who owes money.
     # If two parties share this number (a demo/dedup mistake), the payment

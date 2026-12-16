@@ -98,7 +98,14 @@ _MOBILE_WRITE_ALLOWED = {
     # Order Desk: the owner approves or rejects a customer's order, and uploads
     # the item list for shops whose items are not in Tally.
     "/m/api/order/confirm", "/m/api/order/reject", "/m/api/items/upload",
-    "/m/api/order/practice",
+    "/m/api/order/practice", "/m/api/order/done",
+    # Order Desk answering customers: the owner's switch, the shop's saved
+    # answers, and his reply to a question ASVA could not answer.
+    "/m/api/desk/replies", "/m/api/kb/save", "/m/api/question/answer",
+    # Billing from the phone: the owner types a counter customer's items (a
+    # drafted order, nothing sent), and previews the bill (POST for its body;
+    # it saves nothing). The bill itself goes through /m/api/order/confirm.
+    "/m/api/quickbill", "/m/api/bill/preview",
 }
 
 

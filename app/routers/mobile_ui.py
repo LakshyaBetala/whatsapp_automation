@@ -225,6 +225,8 @@ APP_HTML = r"""<!doctype html><html lang="en"><head>
  nav.tabs button:focus-visible,.sw:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
  label.fl{display:block;font-size:.78rem;font-weight:600;color:var(--muted);margin:0 0 6px 2px}
  .fgrid{display:grid;gap:12px}
+ .f2{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:12px}
+ .fnet{font-size:.82rem;color:var(--muted);margin:8px 0 0 2px}
 
  .find{display:flex;gap:9px;margin-bottom:11px}
  .find input{flex:1}
@@ -485,6 +487,15 @@ function actCard(){
   }
   return '';
 }
+// A unit RATE keeps its paise: a lug at 3.90 less 25% is 2.93, and rounding it
+// to "Rs 4 less 25% = Rs 3" makes a correct price look wrong. Totals use inr().
+function inrRate(n){
+  var v = Math.round((Number(n) || 0) * 100) / 100;
+  if (v === Math.round(v)) return inr(v);
+  var neg = v < 0, a = Math.abs(v), whole = Math.floor(a);
+  var paise = String(Math.round((a - whole) * 100)).padStart(2, '0');
+  return (neg ? '-' : '') + inr(whole) + '.' + paise;
+}
 function inr(n){
   // Indian grouping, done here because the morning brief hands over raw floats.
   var x = Math.round(Number(n) || 0), s = String(Math.abs(x)), out;
@@ -506,6 +517,7 @@ async function renderToday(){
                   shell(shopName(), shopSub(), errBox('renderToday()')); return; }
     try { S.cp = await api('checkpoint'); } catch (e) { S.cp = {}; }
     try { S.orders = await api('orders'); } catch (e) { S.orders = {}; }
+    try { S.voice = await api('voice'); } catch (e) { S.voice = {}; }
   }
   var d = S.today;
   var act = actCard();
@@ -601,7 +613,7 @@ async function renderToday(){
   shell(shopName(), shopSub(),
     installBar() + waDown + hello + money
     + (act ? '<div style="margin-top:14px">' + act + '</div>' : '')
-    + orderCards() + dec + checkpoint
+    + orderCards() + voiceCard() + dec + checkpoint
     + '<div class="sect">Chase today<span class="cnt">'
     + (d.chase_overdue_count || chase.length) + ' overdue</span></div>'
     + list
@@ -655,6 +667,46 @@ function clock(iso){
                                                        : dmy(String(iso).slice(0, 10));
 }
 function has(v){ return v !== null && v !== undefined && v !== ''; }
+// A price is two facts, as on the shop's own invoices: the list rate (same for
+// every customer) and this customer's discount (agreed per brand). Tally often
+// has no selling price at all, so both usually come from the shop's own past
+// bills, and the owner must see where each came from before he says yes.
+function onDay(d){ return d ? ' ' + esc(dmy(String(d).slice(0, 10))) : ''; }
+function pct(v){ return (+v) + '%'; }
+function priceText(l){
+  if (!has(l.rate)) return '';
+  if (has(l.list_rate) && +l.discount)
+    return ' × ' + rupee(inrRate(l.list_rate)) + ' less ' + pct(l.discount) + ' = ' + rupee(inrRate(l.rate));
+  return ' × ' + rupee(inrRate(l.rate));
+}
+function rateWhy(l){
+  if (!l.item_name) return '';
+  if (!has(l.rate) && l.rate_hint && has(l.rate_hint.rate))
+    return '<span style="color:var(--crit)">today\'s rate needed · last billed '
+      + rupee(inrRate(l.rate_hint.rate)) + onDay(l.rate_hint.on) + '</span>';
+  if (!has(l.rate)) return '<span style="color:var(--crit)">no rate yet · Fix to add one</span>';
+  var warn = function(t){ return '<span style="color:var(--warn)">' + t + '</span>'; };
+  var p = [];
+  if (l.rate_source === 'book')
+    p.push(l.rate_stale ? warn('rate last billed' + onDay(l.rate_on) + ' · check it')
+                        : '<span>rate as billed' + onDay(l.rate_on) + '</span>');
+  else if (l.rate_source === 'list') p.push('<span>your price list</span>');
+  else if (l.rate_source === 'owner') p.push('<span>rate you set</span>');
+  if (l.their_last && has(l.their_last.rate) && l.rate_source !== 'owner')
+    p.push(warn('they paid ' + rupee(inrRate(l.their_last.rate))
+                + (l.their_last.on ? ' on' + onDay(l.their_last.on) : '') + ' · rate has changed'));
+  if (l.discount_source === 'item')
+    p.push('<span>' + (+l.discount ? 'their ' + pct(l.discount) + ' on this item'
+                                   : 'no discount for them on this') + '</span>');
+  else if (l.discount_source === 'brand')
+    p.push('<span>their ' + pct(l.discount) + ' on ' + esc(l.group || 'this brand') + '</span>');
+  else if (l.discount_source === 'owner') p.push('<span>discount you set</span>');
+  else if (has(l.others_discount) && +l.others_discount)
+    p.push(warn('new for them · others get ' + pct(l.others_discount)));
+  if (l.scheme)
+    p.push('<span>last time ' + (+l.scheme.shipped) + ' sent for ' + (+l.scheme.billed) + ' billed</span>');
+  return p.join('');
+}
 function orderLine(l){
   var unit = l.item_unit || l.unit || '';
   var qty = has(l.qty) ? (+l.qty) + (unit ? ' ' + esc(unit) : '') : 'quantity not given';
@@ -665,8 +717,14 @@ function orderLine(l){
   var stock = !has(l.stock) ? ''
     : (+l.stock <= 0 ? '<span style="color:var(--crit);font-weight:600">out of stock' + asOf + '</span>'
                      : '<span>stock ' + esc(+l.stock) + asOf + '</span>');
+  // A guess from this customer's own past orders is labelled, never silent.
+  var why = l.match === 'usual' ? '<span>what they usually take · Fix to change</span>'
+          : l.match === 'repeat' ? '<span>same as their last ' + (l.repeat_of === 'bill' ? 'bill' : 'order') + '</span>'
+          : l.match === 'customer' ? '<span>the customer chose this</span>'
+          : l.match === 'ai' ? '<span style="color:var(--warn)">ASVA read it this way · check it</span>'
+          : l.asked ? '<span>ASVA asked the customer which one</span>' : '';
   return '<div class="oline"><span class="nm"><b>' + name + '</b><span>' + qty
-   + (has(l.rate) ? ' × ' + rupee(inr(l.rate)) : '') + '</span>' + stock + '</span>'
+   + priceText(l) + '</span>' + why + rateWhy(l) + stock + '</span>'
    + (l.amount ? '<span class="amt num">' + rupee(l.amount) + '</span>' : '') + '</div>';
 }
 function orderCard(o){
@@ -690,13 +748,37 @@ function orderCard(o){
    + '<button class="qa qa-pri" onclick="orderOk(' + jq(o.id) + ',this)">' + I.tick
    + ' Confirm</button>'
    + '<button class="qa" onclick="orderFix(' + jq(o.id) + ')">Fix</button>'
+   + (canBill(o) ? '<button class="qa" onclick="orderFix(' + jq(o.id) + ',true)">Make bill</button>' : '')
    + '<button class="qa" onclick="orderNo(' + jq(o.id) + ',this)">Not an order</button>'
    + '</div></div>';
 }
+// Tally Voice at the counter (the PC's voice agent; ASVA is its connector).
+// What was said and what it did, today, newest first. Read-only: the bills are
+// in Tally, made and accepted at the counter.
+function voiceCard(){
+  var v = S.voice || {};
+  if (!v.enabled || !(v.turns || []).length) return '';
+  var c = v.counts || {};
+  var bits = [c.bills ? c.bills + ' bill' + (c.bills > 1 ? 's' : '') + ' saved' : '',
+              c.reminders ? c.reminders + ' reminder' + (c.reminders > 1 ? 's' : '') + ' sent' : '',
+              c.problems ? c.problems + ' problem' + (c.problems > 1 ? 's' : '') : ''].filter(Boolean);
+  var tag = {bill: 'Bill', reminder: 'Reminder', problem: 'Problem', ask: 'Asked', info: ''};
+  var rows = v.turns.slice(0, 6).map(function(t){
+    var when = t.at ? new Date(t.at).toLocaleTimeString('en-IN', {hour: 'numeric', minute: '2-digit'}) : '';
+    var lab = tag[t.what] || '';
+    return '<div class="row" style="cursor:default">'
+     + '<span class="nm"><b>' + esc(t.heard || '(typed)') + '</b><span>'
+     + (lab ? '<span class="pill' + (t.what === 'problem' ? ' pill-crit' : '') + '">' + lab + '</span> ' : '')
+     + esc(t.said || '') + '</span></span>'
+     + '<span class="amt num" style="font-size:12px;color:var(--muted)">' + esc(when) + '</span></div>'; }).join('');
+  return '<div class="sect">At the counter (voice)<span class="cnt">' + (c.turns || v.turns.length)
+   + ' today' + (bits.length ? ' \u00b7 ' + bits.join(' \u00b7 ') : '') + '</span></div>'
+   + '<div class="rows fade d1">' + rows + '</div>';
+}
 function orderCards(){
   var od = S.orders || {};
-  var all = od.orders || [];
-  if (!od.enabled || !all.length) return '';
+  var all = od.orders || [], unb = od.unbilled || [];
+  if (!od.enabled) return '';
   var open = all.filter(function(o){ return o.status === 'drafted' || o.status === 'failed'; });
   var going = all.filter(function(o){ return o.status === 'confirmed' || o.status === 'posting'; });
   return (open.length ? '<div class="sect">New orders<span class="cnt">' + open.length
@@ -706,7 +788,94 @@ function orderCards(){
          return '<div class="row" style="cursor:default"><span class="nm"><b>'
           + esc(o.party || 'A customer') + '</b><span>posts when the shop computer is on'
           + '</span></span>' + (o.total ? '<span class="amt num">' + rupee(o.total)
-          + '</span>' : '') + '</div>'; }).join('') + '</div>' : '');
+          + '</span>' : '') + '</div>'; }).join('') + '</div>' : '')
+   + questionCards(od.questions || []) + unbilledRows(unb)
+   + '<div class="rows fade" style="margin-top:14px"><div class="row" onclick="followView()">'
+   + '<span class="nm"><b>Who is due to reorder</b><span>Customers who usually order by now'
+   + ' and have not</span></span></div></div>';
+}
+// A customer asked something ASVA has no saved answer for. The owner answers
+// once; ticking the box lets ASVA give the same answer next time.
+function questionCards(qs){
+  if (!qs.length) return '';
+  return '<div class="sect">Customers asked<span class="cnt">' + qs.length + '</span></div>'
+   + qs.map(function(q, i){
+     return '<div class="card ocard fade"><div class="ohead"><b>' + esc(q.party || 'A customer')
+      + '</b><span>' + esc(clock(q.at)) + '</span></div>'
+      + '<div class="said">asked: “' + esc(q.question) + '”</div>'
+      + '<textarea id="qa' + i + '" maxlength="700" aria-label="Your answer"'
+      + ' placeholder="Type your answer" style="min-height:72px;margin-top:10px"></textarea>'
+      + '<label style="display:flex;gap:8px;align-items:center;margin-top:10px;font-size:.84rem">'
+      + '<input type="checkbox" id="qr' + i + '" checked style="width:auto;min-height:0">'
+      + 'Use this answer when someone asks the same thing</label>'
+      + '<div class="ract" style="margin-left:0;margin-top:12px">'
+      + '<button class="qa qa-pri" onclick="qSend(' + jq(q.id) + ',' + i + ',this)">Send</button>'
+      + '<button class="qa" onclick="qSkip(' + jq(q.id) + ',this)">No reply needed</button>'
+      + '</div></div>'; }).join('');
+}
+async function qSend(id, i, btn){
+  var t = fval('qa' + i), box = document.getElementById('qr' + i);
+  if (!t) return toast('Type your answer first.');
+  var keep = !!(box && box.checked);
+  var done = busy(btn, 'Sending...');
+  try { var r = await post('question/answer', {id: id, answer: t, remember: keep});
+        if (r.result !== 'sent') { toast('Could not send: '
+              + String(r.result).replace('not sent: ', '')); done(); return; }
+        toast('Sent to the customer.' + (keep ? ' ASVA will answer this itself next time.' : ''));
+        S.orders = null; S.today = null; renderToday(); }
+  catch (e) { toast('Could not send: ' + e.message); done(); }
+}
+async function qSkip(id, btn){
+  var done = busy(btn, '...');
+  try { await post('question/answer', {id: id, answer: ''});
+        toast('Removed. Nothing was sent.'); S.orders = null; S.today = null; renderToday(); }
+  catch (e) { toast('Could not save: ' + e.message); done(); }
+}
+// Sales follow-ups. ASVA sends nothing here: the owner opens his own WhatsApp.
+async function followView(){
+  document.body.classList.add('noTabs');
+  app.innerHTML = header('Due to reorder', 'From your own bills', "go('today')")
+   + '<div class="wrap">' + skeleton() + '</div>';
+  var d;
+  try { d = await api('followups'); }
+  catch (e) { toast('Could not load: ' + e.message); return; }
+  var due = d.due || [];
+  var rows = due.map(function(p){
+    var w = waNum(p.phone);
+    return '<div class="row" style="cursor:default"><span class="nm"><b>' + esc(p.name || '')
+     + '</b><span>orders about every ' + p.every_days + ' days · last bill ' + p.quiet_days
+     + ' days ago</span><span>usual bill ' + rupee(p.usual) + '</span></span>'
+     + (w ? '<a class="qa" target="_blank" rel="noopener" aria-label="Message on WhatsApp"'
+            + ' href="https://wa.me/' + esc(w) + '">' + I.wa + '</a>' : '') + '</div>'; }).join('');
+  app.innerHTML = header('Due to reorder', 'From your own bills', "go('today')")
+   + '<div class="wrap">' + (rows ? '<div class="rows fade">' + rows + '</div>'
+       : '<div class="lede">Nobody is overdue</div><div class="leded">Every regular customer'
+         + ' has been billed within their usual gap.</div>')
+   + '<div class="foot">A customer shows here when the gap since their last bill is well past'
+   + ' how often they usually buy. ASVA does not message them. Tap the WhatsApp button to'
+   + ' ask them yourself.</div></div>';
+}
+// Sales to collections: a confirmed order whose bill never came from Tally is
+// money nobody will chase. Once the bill arrives it leaves this list by itself.
+function unbilledRows(unb){
+  if (!unb.length) return '';
+  return '<div class="sect">Not billed yet<span class="cnt">' + unb.length + '</span></div>'
+   + '<div class="rows fade">' + unb.map(function(u){
+     return '<div class="row" style="cursor:default;flex-wrap:wrap"><span class="nm"><b>'
+      + esc(u.party || 'A customer') + '</b><span>confirmed ' + esc(dmy(u.confirmed))
+      + ', no bill in Tally since</span></span>'
+      + (u.total ? '<span class="amt num">' + rupee(u.total) + '</span>' : '')
+      + '<div class="ract" style="margin-left:0;margin-top:8px;width:100%">'
+      + '<button class="qa" onclick="orderDone(' + jq(u.id) + ',true,this)">Billed</button>'
+      + '<button class="qa" onclick="orderDone(' + jq(u.id) + ',false,this)">Cancelled</button>'
+      + '</div></div>'; }).join('') + '</div>';
+}
+async function orderDone(id, billed, btn){
+  var done = busy(btn, '...');
+  try { await post('order/done', {id: id, billed: billed});
+        toast(billed ? 'Marked billed.' : 'Marked cancelled.');
+        S.orders = null; S.today = null; renderToday(); }
+  catch (e) { toast('Could not save: ' + e.message); done(); }
 }
 function orderToast(r){
   if (r.practice) return 'Saved. ASVA will match these items on its own next time.';
@@ -734,19 +903,45 @@ async function orderNo(id, btn){
 // The Fix page: pick the right item, change a quantity or a rate. Every item
 // picked here is remembered as this shop's word for it.
 var FIX = null, FIXT = null;
-function orderFix(id){
+// A bill from the phone needs a real customer and the shop computer writing
+// to Tally; a practice order never becomes a bill.
+function canBill(o){
+  return !!((S.orders || {}).tally_write && o.client_id && o.party !== 'Practice order');
+}
+function orderFix(id, asBill){
   var o = ((S.orders || {}).orders || []).filter(function(x){ return x.id === id; })[0];
   if (!o) return;
-  FIX = {id: id, order: o, lines: (o.lines || []).map(function(l){
+  FIX = {id: id, order: o, bill: !!asBill, charges: null, lines: (o.lines || []).map(function(l){
+    // The rate box holds the LIST rate; the discount box this customer's %.
+    var lr = has(l.list_rate) ? Number(l.list_rate) : (has(l.rate) ? Number(l.rate) : null);
+    var d = has(l.discount) ? Number(l.discount) : null;
     return {words: l.words, item_id: l.item_id || null, item_name: l.item_name || '',
-            qty: l.qty, rate: l.rate, candidates: l.candidates || []}; })};
+            qty: l.qty, rate: lr, rate0: lr, disc: d, disc0: d, hint: l.rate_hint || null,
+            gst: has(l.gst_rate) ? Number(l.gst_rate) : null, candidates: l.candidates || []}; })};
   document.body.classList.add('noTabs');
-  app.innerHTML = header('Fix this order', esc(o.party || ''), "S.today=null;go('today')")
+  app.innerHTML = header(FIX.bill ? 'Make bill' : 'Fix this order', esc(o.party || ''), "S.today=null;go('today')")
    + '<div class="wrap"><div class="said" style="margin:0 0 12px">They said: “'
    + esc(o.said) + '”</div>' + FIX.lines.map(fixLine).join('')
-   + '<button class="btn btn-pri btn-full" onclick="fixSave(this)">Confirm this order</button>'
-   + '<div class="foot">Every item you pick here is remembered. The next time a customer '
-   + 'writes it the same way, ASVA matches it on its own.</div></div>';
+   + (FIX.bill
+      ? '<div class="card fade" id="billbox" style="margin-bottom:12px"><div class="fl">Working out the bill...</div></div>'
+        + '<button class="btn btn-pri btn-full" id="billgo" disabled onclick="billSend(this)">Send bill to Tally</button>'
+        + '<div class="foot">It goes into Tally from the shop computer, and the customer gets the bill '
+        + 'from there like any other. Nothing is sent from here.</div>'
+      : '<button class="btn btn-pri btn-full" onclick="fixSave(this)">Confirm this order</button>'
+        + '<div class="foot">Every item you pick here is remembered. The next time a customer '
+        + 'writes it the same way, ASVA matches it on its own.</div>')
+   + '</div>';
+  if (FIX.bill) billPreview();
+}
+// GST rates a line can carry: 3 for gold and silver, 0.25 rough diamonds.
+var GST = [0, 0.25, 3, 5, 12, 18, 28, 40];
+function gstPick(i){
+  var g = FIX.lines[i].gst;
+  return '<label class="fl" for="fg' + i + '" style="margin-top:12px">GST</label>'
+   + '<select id="fg' + i + '" onchange="FIX.lines[' + i + '].gstOwner=true;billSoon()">'
+   + '<option value="">Pick the rate</option>'
+   + GST.map(function(r){ return '<option value="' + r + '"' + (g === r ? ' selected' : '') + '>' + r + '%</option>'; }).join('')
+   + '</select>';
 }
 function fixLine(l, i){
   var picks = (l.candidates || []).map(function(c){ return pickBtn(i, c); }).join('');
@@ -763,19 +958,46 @@ function fixLine(l, i){
    + '<div class="fgrid" style="margin-top:12px">'
    + '<div><label class="fl" for="fq' + i + '">Quantity</label><input id="fq' + i
    + '" type="number" inputmode="decimal" min="0" step="any" value="' + esc(has(l.qty) ? l.qty : '') + '"></div>'
-   + '<div><label class="fl" for="fp' + i + '">Rate, &#8377;</label><input id="fp' + i
-   + '" type="number" inputmode="decimal" min="0" step="any" value="' + esc(has(l.rate) ? l.rate : '') + '"></div>'
-   + '</div></div>';
+   + '<div class="f2"><div><label class="fl" for="fp' + i + '">Rate, &#8377;</label><input id="fp' + i
+   + '" type="number" inputmode="decimal" min="0" step="any" value="' + esc(has(l.rate) ? l.rate : '')
+   + (l.hint && has(l.hint.rate) ? '" placeholder="today\'s rate (last ' + esc(inrRate(l.hint.rate)) + ')' : '')
+   + '" oninput="fixNet(' + i + ')"></div>'
+   + '<div><label class="fl" for="fd' + i + '">Discount, %</label><input id="fd' + i
+   + '" type="number" inputmode="decimal" min="0" max="100" step="any" value="' + esc(has(l.disc) ? l.disc : '')
+   + '" oninput="fixNet(' + i + ')"></div></div>'
+   + '</div><div class="fnet" id="fn' + i + '">' + netText(l.rate, l.disc) + '</div>'
+   + (FIX && FIX.bill ? gstPick(i) : '') + '</div>';
+}
+function netText(rate, disc){
+  if (!has(rate) || rate === '') return '';
+  var n = Number(rate) * (100 - Number(disc || 0)) / 100;
+  return (+disc ? 'Price after discount: ' : 'Price: ') + rupee(inrRate(n));
+}
+function fixNet(i){
+  var el = document.getElementById('fn' + i);
+  if (el) el.innerHTML = netText(fval('fp' + i), fval('fd' + i));
+  billSoon();
 }
 function pickBtn(i, c){
   return '<button class="qa" onclick="fixPick(' + i + ',' + jq(c.id) + ',' + jq(c.name) + ','
-   + (has(c.rate) ? Number(c.rate) : 'null') + ')">' + esc(c.name) + '</button>';
+   + (has(c.list_rate) ? Number(c.list_rate) : (has(c.rate) ? Number(c.rate) : 'null')) + ','
+   + (has(c.discount) ? Number(c.discount) : 'null') + ')">' + esc(c.name) + '</button>';
 }
-function fixPick(i, id, name, rate){
+function fixPick(i, id, name, rate, disc){
+  var swapped = FIX.lines[i].item_id !== id;
   FIX.lines[i].item_id = id; FIX.lines[i].item_name = name;
   var el = document.getElementById('fx' + i); if (el) el.innerHTML = '<b>' + esc(name) + '</b>';
-  var rp = document.getElementById('fp' + i);
-  if (rp && !rp.value && rate !== null) rp.value = rate;
+  var rp = document.getElementById('fp' + i), dp = document.getElementById('fd' + i);
+  // A different item never keeps the old item's rate or discount: show the new
+  // item's own (blank if none) and treat them as untouched, so the server
+  // prices it from this customer's history if the boxes are left alone.
+  if (swapped) {
+    if (rp) rp.value = rate !== null && rate !== undefined ? rate : '';
+    if (dp) dp.value = disc !== null && disc !== undefined ? disc : '';
+    FIX.lines[i].rate0 = rp && rp.value !== '' ? Number(rp.value) : null;
+    FIX.lines[i].disc0 = dp && dp.value !== '' ? Number(dp.value) : null;
+    fixNet(i);
+  }
   var res = document.getElementById('fr' + i); if (res) res.innerHTML = '';
 }
 function fixFind(i, q){
@@ -783,25 +1005,115 @@ function fixFind(i, q){
   FIXT = setTimeout(async function(){
     var box = document.getElementById('fr' + i); if (!box) return;
     if (String(q).trim().length < 2) { box.innerHTML = ''; return; }
-    try { var r = await api('items?q=' + encodeURIComponent(q));
+    try { var r = await api('items?q=' + encodeURIComponent(q)
+                            + (FIX.order.client_id ? '&party=' + encodeURIComponent(FIX.order.client_id) : ''));
           box.innerHTML = (r.items || []).slice(0, 8).map(function(c){ return pickBtn(i, c); }).join('')
             || '<span style="font-size:.8rem;color:var(--muted)">No item has that in its name.</span>'; }
     catch (e) { box.innerHTML = ''; }
   }, 250);
 }
-async function fixSave(btn){
+// The Fix page as edits for the server: {edits}, or {err} for the owner.
+function fixEdits(){
   var edits = [];
   for (var i = 0; i < FIX.lines.length; i++) {
-    var q = fval('fq' + i), p = fval('fp' + i);
-    if (q !== '' && !(parseFloat(q) > 0)) return toast('Line ' + (i + 1) + ': the quantity must be more than 0.');
-    if (p !== '' && !(parseFloat(p) >= 0)) return toast('Line ' + (i + 1) + ': the rate cannot be negative.');
+    var q = fval('fq' + i), p = fval('fp' + i), dv = fval('fd' + i), g = fval('fg' + i);
+    if (q !== '' && !(parseFloat(q) > 0)) return {err: 'Line ' + (i + 1) + ': the quantity must be more than 0.'};
+    if (p !== '' && !(parseFloat(p) >= 0)) return {err: 'Line ' + (i + 1) + ': the rate cannot be negative.'};
+    if (dv !== '' && !(parseFloat(dv) >= 0 && parseFloat(dv) <= 100))
+      return {err: 'Line ' + (i + 1) + ': the discount must be between 0 and 100.'};
+    // Only what the owner actually changed is sent as his: an untouched box
+    // keeps where its number came from (their last bill, their brand discount).
+    var same = function(v, v0){ return v !== null && v0 !== null && Math.abs(v - v0) < 0.005; };
+    var r0 = FIX.lines[i].rate0, rate = p === '' ? null : parseFloat(p);
+    var d0 = FIX.lines[i].disc0, disc = dv === '' ? null : parseFloat(dv);
     edits.push({item_id: FIX.lines[i].item_id, qty: q === '' ? null : parseFloat(q),
-                rate: p === '' ? null : parseFloat(p)});
+                rate: same(rate, r0) ? null : rate,
+                discount: (same(disc, d0) || (disc === null)) ? null : disc,
+                gst_rate: (FIX.lines[i].gstOwner && g !== '') ? parseFloat(g) : null});
   }
+  return {edits: edits};
+}
+async function fixSave(btn){
+  var fe = fixEdits(); if (fe.err) return toast(fe.err);
+  var edits = fe.edits;
   var done = busy(btn, 'Confirming...');
   try { var r = await post('order/confirm', {id: FIX.id, lines: edits});
         toast(orderToast(r)); FIX = null; S.orders = null; S.today = null; go('today'); }
   catch (e) { toast('Could not confirm: ' + e.message); done(); }
+}
+
+// The bill box under a Make bill page: what Tally will get, worked out on the
+// server from the shop's own invoices, refreshed as the owner edits.
+var BILLT = null;
+function billSoon(){ if (!FIX || !FIX.bill) return; clearTimeout(BILLT); BILLT = setTimeout(billPreview, 400); }
+function billCharges(){
+  if (!FIX.charges) return null;
+  var out = {};
+  FIX.charges.forEach(function(c, j){
+    var el = document.getElementById('fc' + j);
+    out[c.ledger] = el ? (el.value === '' ? 0 : parseFloat(el.value)) : c.amount; });
+  return out;
+}
+async function billPreview(){
+  var box = document.getElementById('billbox'), go = document.getElementById('billgo');
+  if (!box || !FIX) return;
+  var fe = fixEdits();
+  if (fe.err) { box.innerHTML = '<div class="oerr">' + esc(fe.err) + '</div>'; if (go) go.disabled = true; return; }
+  var b, sent = billCharges();
+  try { b = await post('bill/preview', {id: FIX.id, lines: fe.edits, charges: sent}); }
+  catch (e) { box.innerHTML = '<div class="oerr">Could not work out the bill: ' + esc(e.message) + '</div>';
+              if (go) go.disabled = true; return; }
+  FIX.lastBill = b;
+  // The charges the server suggested the first time become the owner's boxes;
+  // after that his boxes are what is sent, including any he cleared to 0.
+  if (!FIX.charges) FIX.charges = (b.charges || []).map(function(c){ return {ledger: c.ledger, amount: c.amount}; });
+  else FIX.charges.forEach(function(c){ if (sent && sent[c.ledger] !== undefined) c.amount = sent[c.ledger]; });
+  (b.lines || []).forEach(function(l, i){
+    var sel = document.getElementById('fg' + i);
+    if (sel && !FIX.lines[i].gstOwner) { FIX.lines[i].gst = has(l.gst_rate) ? Number(l.gst_rate) : null;
+                                          sel.value = has(l.gst_rate) ? String(l.gst_rate) : ''; }
+  });
+  var row = function(k, v){ return '<div class="otot" style="margin-top:6px"><span>' + k
+    + '</span><b class="num">' + v + '</b></div>'; };
+  box.innerHTML = '<div class="fl">The bill</div>'
+   + row('Items', rupee(inrRate(b.taxable)))
+   + (b.taxes || []).map(function(t){ return row(esc(t.ledger), rupee(inrRate(t.amount))); }).join('')
+   + FIX.charges.map(function(c, j){
+       return '<label class="fl" for="fc' + j + '" style="margin-top:10px">' + esc(c.ledger) + ', &#8377;</label>'
+         + '<input id="fc' + j + '" type="number" inputmode="decimal" min="0" step="any" value="'
+         + esc(c.amount) + '" oninput="billSoon()">'; }).join('')
+   + (b.round ? row(esc(b.round.ledger), rupee(inrRate(b.round.amount))) : '')
+   + '<div class="otot" style="margin-top:10px"><span>Total</span><b class="num">' + rupee(inrRate(b.total)) + '</b></div>'
+   + '<div class="fnet">' + (b.mode === 'igst' ? 'IGST: they are out of state on your past bills.'
+                                               : 'CGST and SGST, as on your past bills to them.') + '</div>'
+   + (b.problem ? '<div class="oerr">' + esc(b.problem) + '</div>' : '');
+  if (go) go.disabled = !b.ok;
+}
+async function billSend(btn){
+  var fe = fixEdits(); if (fe.err) return toast(fe.err);
+  var b = FIX.lastBill; if (!b || !b.ok) return toast((b && b.problem) || 'The bill is not ready yet.');
+  var ch = {}; (b.charges || []).forEach(function(c){ ch[c.ledger] = c.amount; });
+  var done = busy(btn, 'Sending...');
+  try { await post('order/confirm', {id: FIX.id, lines: fe.edits, as_bill: true, charges: ch});
+        toast('Bill of ' + rupee(inrRate(b.total)) + ' is going into Tally.');
+        FIX = null; S.orders = null; S.today = null; go('today'); }
+  catch (e) { toast('Could not send the bill: ' + e.message); done(); }
+}
+function quickBillView(){
+  document.body.classList.add('noTabs');
+  app.innerHTML = header('New bill', esc(CUR.name || ''), 'partyView(' + jq(CUR.id) + ')')
+   + '<div class="wrap"><label class="fl" for="qbt">What are they buying? One item a line.</label>'
+   + '<textarea id="qbt" rows="6" placeholder="20 box finolex 2.5&#10;16 ptks 400 mm tie closure"></textarea>'
+   + '<button class="btn btn-pri btn-full" style="margin-top:12px" onclick="quickBill(this)">Price it</button>'
+   + '<div class="foot">Priced the way you bill them: your rate and their discount, from your own '
+   + 'bills. You check everything before it goes to Tally.</div></div>';
+}
+async function quickBill(btn){
+  var t = fval('qbt'); if (!t.trim()) return toast('Type the items first.');
+  var done = busy(btn, 'Pricing...');
+  try { var r = await post('quickbill', {party: CUR.id, text: t});
+        S.orders = await api('orders'); orderFix(r.id, true); }
+  catch (e) { toast(e.message); done(); }
 }
 
 // ── 2. PARTIES ───────────────────────────────────────────────────────────
@@ -924,7 +1236,8 @@ async function partyView(id){
       app.innerHTML = header('ASVA','', 'go(\''+TAB+'\')')
         + '<div class="wrap">' + errBox('partyView(' + jq(id) + ')') + '</div>' + tabs();
     return; }
-  CUR = d;
+  CUR = d; CUR.id = CUR.id || id;
+  if (!S.orders) { try { S.orders = await api('orders'); } catch (e) { S.orders = {}; } }
   paintParty();
 }
 function paintParty(){
@@ -949,6 +1262,8 @@ function paintParty(){
   var actions = '<div class="acts fade d1" style="margin-top:12px">' + reach
    + (w && !d.promise ? '<button class="btn" onclick="doRemind(this)">' + I.bell
        + ' Remind now</button>' : '')
+   + ((S.orders || {}).tally_write ? '<button class="btn" onclick="quickBillView()">' + I.plus
+       + ' New bill</button>' : '')
    + '</div>';
 
   var promise = '';
@@ -1409,16 +1724,27 @@ async function renderSetup(){
     ? '<div class="sect">Orders</div><div class="rows fade d1">'
       + ((od.confirmed || 0) < (od.setup_orders || 20)
          ? srow('Teach ASVA your items', (od.confirmed || 0) + ' of ' + (od.setup_orders || 20)
-                + ' orders confirmed. Paste an order a customer sent you before, then fix'
-                + ' what ASVA got wrong. Nothing is sent to anyone.',
+                + ' orders confirmed. Paste old orders, or a whole chat with a customer,'
+                + ' then fix what ASVA got wrong. Nothing is sent to anyone.',
                 '<button class="btn" style="min-height:40px;padding:9px 13px"'
-                + ' onclick="practiceView()">Paste one</button>')
+                + ' onclick="practiceView()">Add orders</button>')
          : '')
       + srow('Your items', inr(od.items || 0) + ' items ASVA can match orders to. '
              + (od.tally_write ? 'Confirmed orders go into Tally.'
                                : 'Confirmed orders are kept as order slips.'),
              '<button class="btn" style="min-height:40px;padding:9px 13px"'
              + ' onclick="itemsPick()">Upload list</button>')
+      + srow('Answer customers', od.auto_reply
+             ? 'On. ASVA asks a customer which item they mean, tells them where their order'
+               + ' is, and answers from your saved answers. Anything else comes to you.'
+             : 'Off. ASVA never replies to your customers on its own.',
+             '<button class="btn" style="min-height:40px;padding:9px 13px" onclick="deskToggle('
+             + (od.auto_reply ? 'false' : 'true') + ',this)">'
+             + (od.auto_reply ? 'Turn off' : 'Turn on') + '</button>')
+      + srow('Your saved answers', 'Address, timings, delivery and more. ASVA only ever sends'
+             + ' what you wrote here.',
+             '<button class="btn" style="min-height:40px;padding:9px 13px"'
+             + ' onclick="kbView()">Edit</button>')
       + srow('Order replies this month', inr(od.replies_month || 0) + ' of '
              + inr(od.replies_included || 1000) + ' included. After that, each one uses'
              + ' a message from your plan.', '')
@@ -1471,26 +1797,98 @@ async function renderSetup(){
     + 'Reminders go from your own WhatsApp number.</div>');
 }
 
+async function deskToggle(on, btn){
+  var done = busy(btn, '...');
+  try { await post('desk/replies', {on: on});
+        toast(on ? 'On. ASVA will answer customers from your saved answers.'
+                 : 'Off. ASVA will not reply to customers.');
+        S.orders = null; renderSetup(); }
+  catch (e) { toast('Could not save: ' + e.message); done(); }
+}
+// The shop's saved answers: one box per subject, plus what the owner taught
+// ASVA by answering a customer.
+var KB = null;
+async function kbView(){
+  document.body.classList.add('noTabs');
+  app.innerHTML = header('Saved answers', 'What ASVA may tell customers', "go('setup')")
+   + '<div class="wrap">' + skeleton() + '</div>';
+  try { KB = await api('desk'); }
+  catch (e) { toast('Could not load: ' + e.message); return; }
+  var boxes = (KB.topics || []).map(function(t){
+    return '<label class="fl" for="kb-' + esc(t.key) + '">' + esc(t.label) + '</label>'
+     + '<textarea id="kb-' + esc(t.key) + '" maxlength="700" style="min-height:64px">'
+     + esc(t.answer || '') + '</textarea>'; }).join('');
+  var taught = (KB.taught || []).map(function(t){
+    return '<div class="row" style="cursor:default"><span class="nm"><b>' + esc(t.question || '')
+     + '</b><span>' + esc(t.answer || '') + '</span></span>'
+     + '<button class="qa" onclick="kbForget(' + jq(t.id) + ',this)">Forget</button></div>';
+  }).join('');
+  app.innerHTML = header('Saved answers', 'What ASVA may tell customers', "go('setup')")
+   + '<div class="wrap">' + boxes
+   + '<label class="fl" for="kb-shorthand">Short forms your customers use, one per line</label>'
+   + '<textarea id="kb-shorthand" maxlength="700" style="min-height:64px"'
+   + ' placeholder="bl = black&#10;rd = red">' + esc(KB.shorthand || '') + '</textarea>'
+   + '<button class="btn btn-pri btn-full" style="margin-top:14px" onclick="kbSave(this)">Save</button>'
+   + (taught ? '<div class="sect">Answers you taught ASVA</div><div class="rows fade">'
+       + taught + '</div>' : '')
+   + '<div class="foot">Leave a box empty and ASVA passes that question to you. Answers are'
+   + ' sent exactly as written' + (KB.auto_reply ? '.' : ', once Answer customers is turned on.')
+   + '</div></div>';
+}
+async function kbSave(btn){
+  var done = busy(btn, 'Saving...');
+  try {
+    for (var i = 0; i < (KB.topics || []).length; i++) {
+      var t = KB.topics[i], v = fval('kb-' + t.key);
+      if (v !== String(t.answer || '').trim()) await post('kb/save', {topic: t.key, answer: v});
+    }
+    var sh = fval('kb-shorthand');
+    if (sh !== String(KB.shorthand || '').trim()) await post('kb/save', {topic: 'shorthand', answer: sh});
+    toast('Saved.'); go('setup');
+  } catch (e) { toast('Could not save: ' + e.message); done(); }
+}
+async function kbForget(id, btn){
+  var done = busy(btn, '...');
+  try { await post('kb/save', {id: id}); toast('Forgotten. ASVA will ask you next time.'); kbView(); }
+  catch (e) { toast('Could not save: ' + e.message); done(); }
+}
+
 // Practice: an order the owner pastes in, so a shop can set itself up
 // without a partner. It lands on Today as a card like any other.
 function practiceView(){
   document.body.classList.add('noTabs');
-  app.innerHTML = header('Practice order', 'Nothing is sent to anyone', "go('setup')")
-   + '<div class="wrap"><label class="fl" for="ptext">Paste an order a customer sent you'
-   + ' on WhatsApp</label><textarea id="ptext" maxlength="4000"'
+  app.innerHTML = header('Teach ASVA', 'Nothing is sent to anyone', "go('setup')")
+   + '<div class="wrap"><label class="fl" for="ptext">Paste an order a customer sent you,'
+   + ' or a whole WhatsApp chat with a customer</label><textarea id="ptext" maxlength="300000"'
    + ' placeholder="20 box finolex 2.5 sqmm&#10;10 coil havells 1.5"></textarea>'
-   + '<button class="btn btn-pri btn-full" style="margin-top:12px"'
+   + '<button class="btn btn-full" style="margin-top:10px" onclick="chatPick()">'
+   + 'Or choose an exported chat</button>'
+   + '<input type="file" id="chatfile" accept=".txt,text/plain" style="display:none"'
+   + ' onchange="chatRead(this)">'
+   + '<button class="btn btn-pri btn-full" style="margin-top:10px"'
    + ' onclick="practiceSave(this)">Read it</button>'
-   + '<div class="foot">ASVA reads it the same way it reads messages from your customers.'
-   + ' Fix anything it got wrong and confirm. After about 20, it knows how your'
+   + '<div class="foot">From a chat, ASVA takes the last 30 messages that look like orders.'
+   + ' To export one: open the chat, tap the three dots, More, Export chat, Without media.'
+   + ' Fix anything ASVA got wrong and confirm. After about 20, it knows how your'
    + ' customers write your items.</div></div>';
+}
+function chatPick(){ var f = document.getElementById('chatfile'); if (f) f.click(); }
+function chatRead(inp){
+  var f = inp.files && inp.files[0]; if (!f) return;
+  var r = new FileReader();
+  // A long chat keeps its newest part: those are the orders ASVA reads anyway.
+  r.onload = function(){ var t = document.getElementById('ptext');
+                         if (t) t.value = String(r.result || '').slice(-290000);
+                         toast('Chat loaded. Tap Read it.'); };
+  r.readAsText(f);
 }
 async function practiceSave(btn){
   var t = fval('ptext');
   if (!String(t).trim()) return toast('Paste the order first.');
   var done = busy(btn, 'Reading...');
-  try { await post('order/practice', {text: t});
-        toast('Here it is. Fix anything ASVA got wrong, then Confirm.');
+  try { var r = await post('order/practice', {text: t});
+        toast((r.count > 1 ? r.count + ' orders found.' : 'Here it is.')
+              + ' Fix anything ASVA got wrong, then Confirm.');
         S.orders = null; S.today = null; go('today'); }
   catch (e) { toast('Could not read it: ' + e.message); done(); }
 }

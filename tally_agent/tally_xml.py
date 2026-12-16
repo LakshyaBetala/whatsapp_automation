@@ -80,6 +80,37 @@ def _to_float(raw: Optional[str]) -> float:
         return 0.0
 
 
+# Inventory entries write the quantity and the rate with the unit attached:
+# ACTUALQTY '16 ptks', RATE '351.00/ptks'. Verified live against RISHAB TRADING
+# COMPANY - the same shop writes PCS, NOS, ptks and roll for similar goods, so
+# the unit is kept as the shop typed it and never normalised here.
+_QTY_UNIT = re.compile(r'^\s*(-?[\d,]*\.?\d+)\s*(.*)$')
+
+
+def parse_qty(raw: Optional[str]) -> tuple:
+    """'16 ptks' -> (16.0, 'ptks'). (None, None) when there is no number."""
+    m = _QTY_UNIT.match(raw or '')
+    if not m:
+        return None, None
+    try:
+        qty = float(m.group(1).replace(',', ''))
+    except ValueError:
+        return None, None
+    unit = m.group(2).strip() or None
+    return qty, (unit[:20] if unit else None)
+
+
+def parse_rate(raw: Optional[str]) -> Optional[float]:
+    """'351.00/ptks' -> 351.0. None when Tally left the rate empty."""
+    head = (raw or '').split('/')[0].replace(',', '').strip()
+    if not head:
+        return None
+    try:
+        return float(head)
+    except ValueError:
+        return None
+
+
 # ── Phone extraction ──────────────────────────────────────────────────
 
 def extract_indian_mobile(text: Optional[str]) -> Optional[str]:
@@ -566,43 +597,62 @@ def parse_stock_items(xml_text: str) -> List[Dict[str, Any]]:
             'unit': (it.findtext('BASEUNITS', '') or '').strip() or None,
             'stock': _first_number(it.findtext('CLOSINGBALANCE')),
             'rate': rate,
+            # The stock group, usually the brand ("Tie Closure", "Himlite").
+            # Discounts are agreed per customer per group: measured on the test
+            # shop, 61 of 68 customer+group pairs carried one fixed discount.
+            'group': ((it.findtext('PARENT', '') or '').strip()[:120] or None),
         })
     return out
 
 
-def build_sales_order_import(company: str, party_ledger: str, date_yyyymmdd: str,
-                             lines: List[Dict[str, Any]], sales_ledger: str = 'Sales',
-                             order_no: str = '', godown: str = 'Main Location',
-                             narration: str = 'Order taken on WhatsApp (entered by ASVA)') -> str:
-    """An 'Import Data' envelope that CREATES a Sales Order voucher.
+_MONTHS = ('Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec')
 
-    lines: [{item_name, qty, unit, rate}] - unit must be the item's base unit in
-    Tally. The party is debited the total; each line credits `sales_ledger`.
-    'Main Location' is the godown every Tally company starts with."""
+
+def _tally_day(yyyymmdd: str) -> str:
+    """'20261128' -> '28-Nov-2026', the form Tally writes order due dates in.
+    English month names always: strftime('%b') follows the PC's locale, and a
+    shop PC set to Hindi or Tamil would write a month Tally cannot read."""
+    d = datetime.strptime(yyyymmdd, '%Y%m%d')
+    return f"{d.day:02d}-{_MONTHS[d.month - 1]}-{d.year}"
+
+
+def _money(x):
     from decimal import Decimal, ROUND_HALF_UP
+    return Decimal(str(x)).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
 
-    def money(x) -> Decimal:
-        return Decimal(str(x)).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
 
+def _inventory_entries(lines, sales_ledger: str, godown: str,
+                       order_no: Optional[str] = None, due: Optional[str] = None) -> tuple:
+    """The item lines of a Sales Order or Sales Invoice: (xml list, total).
+    amount = qty x list rate x (1 - discount/100), rounded once, as Tally does.
+    order_no/due given = an order line (ORDERNO + ORDERDUEDATE, which a Sales
+    Order cannot do without); left out = an invoice line."""
+    from decimal import Decimal
     entries, total = [], Decimal(0)
     for ln in lines:
         qty = Decimal(str(ln['qty']))
         if qty <= 0 or not ln.get('item_name'):
             raise ValueError('every line needs an item and a quantity above 0')
-        rate = money(ln['rate'])
-        amt = money(qty * rate)
+        rate = _money(ln['rate'])
+        disc = Decimal(str(ln.get('discount') or 0))
+        if not Decimal(0) <= disc <= Decimal(100):
+            raise ValueError('a discount must be between 0 and 100')
+        amt = _money(qty * rate * (Decimal(100) - disc) / Decimal(100))
         total += amt
         unit = escape(str(ln.get('unit') or '').strip())
         q = f"{qty.normalize():f} {unit}".strip()
         r = f"{rate}/{unit}" if unit else f"{rate}"
+        d = f'<DISCOUNT>{disc.normalize():f}</DISCOUNT>' if disc else ''
+        order = (f'<ORDERNO>{escape(order_no)}</ORDERNO>'
+                 f'<ORDERDUEDATE P="{due}">{due}</ORDERDUEDATE>') if due else ''
         entries.append(
             f'<ALLINVENTORYENTRIES.LIST>'
             f'<STOCKITEMNAME>{escape(ln["item_name"])}</STOCKITEMNAME>'
             f'<ISDEEMEDPOSITIVE>No</ISDEEMEDPOSITIVE>'
-            f'<RATE>{r}</RATE><AMOUNT>{amt}</AMOUNT>'
+            f'<RATE>{r}</RATE>{d}<AMOUNT>{amt}</AMOUNT>'
             f'<ACTUALQTY>{q}</ACTUALQTY><BILLEDQTY>{q}</BILLEDQTY>'
             f'<BATCHALLOCATIONS.LIST><GODOWNNAME>{escape(godown)}</GODOWNNAME>'
-            f'<ORDERNO>{escape(order_no)}</ORDERNO><AMOUNT>{amt}</AMOUNT>'
+            f'{order}<AMOUNT>{amt}</AMOUNT>'
             f'<ACTUALQTY>{q}</ACTUALQTY><BILLEDQTY>{q}</BILLEDQTY></BATCHALLOCATIONS.LIST>'
             f'<ACCOUNTINGALLOCATIONS.LIST><LEDGERNAME>{escape(sales_ledger)}</LEDGERNAME>'
             f'<ISDEEMEDPOSITIVE>No</ISDEEMEDPOSITIVE><AMOUNT>{amt}</AMOUNT>'
@@ -610,6 +660,31 @@ def build_sales_order_import(company: str, party_ledger: str, date_yyyymmdd: str
             f'</ALLINVENTORYENTRIES.LIST>')
     if not entries:
         raise ValueError('an order needs at least one line')
+    return entries, total
+
+
+def build_sales_order_import(company: str, party_ledger: str, date_yyyymmdd: str,
+                             lines: List[Dict[str, Any]], sales_ledger: str = 'Sales',
+                             order_no: str = '', godown: str = 'Main Location',
+                             narration: str = 'Order taken on WhatsApp (entered by ASVA)',
+                             due_yyyymmdd: str = '') -> str:
+    """An 'Import Data' envelope that CREATES a Sales Order voucher.
+
+    lines: [{item_name, qty, unit, rate, discount?}] - unit must be the item's
+    base unit in Tally; rate is the list rate and discount the customer's % off
+    it, as on the shop's own invoices: amount = qty x rate x (1 - discount/100).
+    The party is debited the total; each line credits `sales_ledger`.
+    'Main Location' is the godown every Tally company starts with.
+
+    Every line carries an ORDERDUEDATE (default: the order date). Without it
+    TallyPrime refuses the whole order with one bare EXCEPTION and no message:
+    found by posting to the test shop on 2026-11-28, where an order without it
+    was refused and the same order with it was accepted, stored with the list
+    rate, the 50% discount and the discounted amount, and then deleted."""
+    from decimal import Decimal, ROUND_HALF_UP
+    due = escape(_tally_day(due_yyyymmdd or date_yyyymmdd))
+
+    entries, total = _inventory_entries(lines, sales_ledger, godown, order_no, due)
     sv_company = f'<SVCURRENTCOMPANY>{escape(company)}</SVCURRENTCOMPANY>' if company else ''
     return f'''<ENVELOPE>
   <HEADER><TALLYREQUEST>Import Data</TALLYREQUEST></HEADER>
@@ -638,6 +713,93 @@ def build_sales_order_import(company: str, party_ledger: str, date_yyyymmdd: str
               <ISDEEMEDPOSITIVE>Yes</ISDEEMEDPOSITIVE>
               <AMOUNT>-{total}</AMOUNT>
             </LEDGERENTRIES.LIST>
+            {''.join(entries)}
+          </VOUCHER>
+        </TALLYMESSAGE>
+      </REQUESTDATA>
+    </IMPORTDATA>
+  </BODY>
+</ENVELOPE>'''
+
+
+def _ledger_entry(name: str, amount) -> str:
+    """One ledger line on a sales voucher. A positive amount is added to the
+    bill (a credit: GST, coolie, rounding up); a negative one is taken off
+    (rounding down), which Tally writes as a debit."""
+    amt = _money(amount)
+    debit = amt < 0
+    return (f'<LEDGERENTRIES.LIST><LEDGERNAME>{escape(str(name))}</LEDGERNAME>'
+            f'<ISDEEMEDPOSITIVE>{"Yes" if debit else "No"}</ISDEEMEDPOSITIVE>'
+            f'<AMOUNT>{amt}</AMOUNT></LEDGERENTRIES.LIST>')
+
+
+def build_sales_invoice_import(company: str, party_ledger: str, date_yyyymmdd: str,
+                               lines: List[Dict[str, Any]], bill: Dict[str, Any],
+                               sales_ledger: str = 'Sales', godown: str = 'Main Location',
+                               reference: str = '', voucher_type: str = 'Sales',
+                               optional: bool = True,
+                               narration: str = 'Bill made on the phone (entered by ASVA)') -> str:
+    """An 'Import Data' envelope that CREATES a Sales Invoice: a bill made on the
+    phone, carrying exactly the bill the owner approved there (`bill`, frozen
+    on the order: taxes, charges, rounding, total).
+
+    The item lines are built the same way as a Sales Order's; the bill's ledger
+    lines are added as they are. If the two do not add up to the approved total
+    to the paisa, nothing is written (ValueError): Tally refuses a voucher that
+    does not balance with one bare exception, and a bill that differs from the
+    one on the owner's screen must never reach his books.
+
+    optional=True writes it as an Optional voucher: visible in Tally, but kept
+    out of the accounts and GST until the owner makes it regular there. That is
+    the default while phone bills are new; set bills_as_optional to false in
+    the desktop app's config once the shop trusts them."""
+    from decimal import Decimal
+    entries, items_total = _inventory_entries(lines, sales_ledger, godown)
+    if items_total != _money(bill.get('taxable', 0)):
+        raise ValueError(f"the items add up to {items_total}, the approved bill says "
+                         f"{_money(bill.get('taxable', 0))}")
+    extra = [(t['ledger'], t['amount']) for t in bill.get('taxes') or []]
+    extra += [(c['ledger'], c['amount']) for c in bill.get('charges') or []]
+    if bill.get('round'):
+        extra.append((bill['round']['ledger'], bill['round']['amount']))
+    extra = [(n, a) for n, a in extra if n and _money(a) != 0]
+    total = items_total + sum((_money(a) for _, a in extra), Decimal(0))
+    if total != _money(bill.get('total', 0)) or total <= 0:
+        raise ValueError(f"the bill adds up to {total}, the approved total is "
+                         f"{_money(bill.get('total', 0))}")
+    sv_company = f'<SVCURRENTCOMPANY>{escape(company)}</SVCURRENTCOMPANY>' if company else ''
+    vt = escape(voucher_type)
+    return f'''<ENVELOPE>
+  <HEADER><TALLYREQUEST>Import Data</TALLYREQUEST></HEADER>
+  <BODY>
+    <IMPORTDATA>
+      <REQUESTDESC>
+        <REPORTNAME>Vouchers</REPORTNAME>
+        <STATICVARIABLES>
+          <SVEXPORTFORMAT>$$SysName:XML</SVEXPORTFORMAT>
+          {sv_company}
+        </STATICVARIABLES>
+      </REQUESTDESC>
+      <REQUESTDATA>
+        <TALLYMESSAGE xmlns:UDF="TallyUDF">
+          <VOUCHER VCHTYPE="{vt}" ACTION="Create" OBJVIEW="Invoice Voucher View">
+            <DATE>{date_yyyymmdd}</DATE>
+            <EFFECTIVEDATE>{date_yyyymmdd}</EFFECTIVEDATE>
+            <VOUCHERTYPENAME>{vt}</VOUCHERTYPENAME>
+            <REFERENCE>{escape(reference)}</REFERENCE>
+            <PARTYLEDGERNAME>{escape(party_ledger)}</PARTYLEDGERNAME>
+            <BASICBUYERNAME>{escape(party_ledger)}</BASICBUYERNAME>
+            <PERSISTEDVIEW>Invoice Voucher View</PERSISTEDVIEW>
+            <VCHENTRYMODE>Item Invoice</VCHENTRYMODE>
+            <ISINVOICE>Yes</ISINVOICE>
+            <ISOPTIONAL>{"Yes" if optional else "No"}</ISOPTIONAL>
+            <NARRATION>{escape(narration)}</NARRATION>
+            <LEDGERENTRIES.LIST>
+              <LEDGERNAME>{escape(party_ledger)}</LEDGERNAME>
+              <ISDEEMEDPOSITIVE>Yes</ISDEEMEDPOSITIVE>
+              <AMOUNT>-{total}</AMOUNT>
+            </LEDGERENTRIES.LIST>
+            {''.join(_ledger_entry(n, a) for n, a in extra)}
             {''.join(entries)}
           </VOUCHER>
         </TALLYMESSAGE>
@@ -899,6 +1061,58 @@ def parse_bills(xml_text: str, debtor_ledgers: Optional[Set[str]] = None) -> Lis
     return out
 
 
+def voucher_lines(v) -> List[Dict[str, Any]]:
+    """The item lines of one sales voucher.
+
+    Only DIRECT children are read: ALLINVENTORYENTRIES.LIST carries nested
+    BATCHALLOCATIONS.LIST entries that repeat the same quantity, so iterating
+    the whole subtree would double every line. A voucher with no inventory
+    (a pure ledger-only sale) returns [].
+    """
+    entries = (v.findall('ALLINVENTORYENTRIES.LIST')
+               or v.findall('INVENTORYENTRIES.LIST'))
+    lines: List[Dict[str, Any]] = []
+    for e in entries:
+        name = (e.findtext('STOCKITEMNAME', '') or '').strip()
+        if not name:
+            continue
+        # ACTUALQTY is what left the shop, BILLEDQTY what was charged: they
+        # differ on a free-goods scheme (28 shipped, 25 billed). RATE is the
+        # list price, the same for every customer; DISCOUNT is the customer's
+        # percentage off it. Verified on 201 of 201 test-shop lines:
+        #   AMOUNT = BILLEDQTY x RATE x (1 - DISCOUNT/100)
+        qty, unit = parse_qty(e.findtext('ACTUALQTY', '') or e.findtext('BILLEDQTY', ''))
+        billed, _ = parse_qty(e.findtext('BILLEDQTY', '') or e.findtext('ACTUALQTY', ''))
+        disc = abs(_to_float(e.findtext('DISCOUNT', '0')))
+        lines.append({
+            'item': name[:200],
+            'qty': qty,
+            'billed_qty': billed,
+            'unit': unit,
+            'rate': parse_rate(e.findtext('RATE', '')),
+            'discount': disc if 0 < disc <= 100 else None,
+            'amount': abs(_to_float(e.findtext('AMOUNT', '0'))) or None,
+        })
+    return lines
+
+
+def voucher_charges(v, party: str) -> Dict[str, float]:
+    """The invoice's own ledger lines other than the party: taxes, Coolie
+    Expenses, rounding, freight. {ledger name: amount}. On the test shop Coolie
+    Expenses is on 32 of 42 invoices, so a bill made from the phone needs it."""
+    out: Dict[str, float] = {}
+    for le in v.findall('LEDGERENTRIES.LIST') or v.findall('ALLLEDGERENTRIES.LIST'):
+        name = (le.findtext('LEDGERNAME', '') or '').strip()
+        amt = _to_float(le.findtext('AMOUNT', '0'))
+        if name and name != party and amt:
+            # On a sales voucher the party is the debit (negative) and these are
+            # credits (positive), so the sign already reads "added to the bill";
+            # a rounding entry taken off comes out negative. Checked on the test
+            # shop: line amounts + charges == the invoice total.
+            out[name[:80]] = round(out.get(name[:80], 0.0) + amt, 2)
+    return out
+
+
 def parse_vouchers(xml_text: str) -> Dict[str, List[Dict[str, Any]]]:
     """Split the FY voucher dump into sales and receipts.
 
@@ -953,6 +1167,11 @@ def parse_vouchers(xml_text: str) -> Dict[str, List[Dict[str, Any]]]:
         }
         lower = vtype.lower()
         if 'sales' in lower:
+            # Item lines feed the Rate Book (what this party paid for this item
+            # last time). Tally carries no Standard Selling Price in the shops
+            # seen so far, so history is the only price source there is.
+            record['lines'] = voucher_lines(v)
+            record['charges'] = voucher_charges(v, party)
             sales.append(record)
         elif 'receipt' in lower:
             receipts.append(record)
