@@ -18,7 +18,7 @@ from app import scheduler
 from app.config import settings
 from app import site
 from app.routers import (admin, buy, internal, bills, businesses, clients, downloads, eod,
-                         health, license, mobile, ops, pay, tally, voice, wa_connect, webhooks)
+                         health, license, mobile, ops, pay, salesman, tally, voice, wa_connect, webhooks)
 
 logging.basicConfig(
     level=logging.INFO,
@@ -79,6 +79,7 @@ app.include_router(license.router)            # /license/heartbeat - server-auth
 app.include_router(ops.router)                # /ops - operator command center (health + subscriptions)
 app.include_router(mobile.router)             # /m - read-only mobile companion (PWA)
 app.include_router(voice.router)              # /m/api/voice - Tally Voice's turns, for the phone's Today card
+app.include_router(salesman.router)           # /m/s + /m/api/s/* - a salesman's order link; /m/api/salesmen - the owner's list
 app.include_router(pay.router)                # /pay/<token> - the customer's payment page
 app.include_router(buy.router)                # /api/prices + /buy - buying a plan from tryasva.com/pricing
 app.include_router(wa_connect.router)         # /connect/whatsapp/<token> - Meta Embedded Signup v4

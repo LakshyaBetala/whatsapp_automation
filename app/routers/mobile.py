@@ -625,7 +625,8 @@ def _order_out(o: dict, owes: dict) -> dict:
     return {"id": o["id"], "client_id": o.get("client_id"), "party": o.get("party_display"),
             "said": o.get("raw_text"), "at": o.get("created_at"), "status": o.get("status"),
             "error": o.get("error"), "total": _inr(o["total"]) if o.get("total") else None,
-            "owes": _inr(amt) if amt > 0 else None, "days_late": late, "lines": lines}
+            "owes": _inr(amt) if amt > 0 else None, "days_late": late, "lines": lines,
+            "taken_by": o.get("taken_by")}
 
 
 @router.get("/api/orders")

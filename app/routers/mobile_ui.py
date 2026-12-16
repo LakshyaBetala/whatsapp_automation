@@ -735,7 +735,7 @@ function orderCard(o){
   var miss = (o.lines || []).filter(function(l){ return !l.item_name; }).length;
   return '<div class="card ocard fade">'
    + '<div class="ohead"><b>' + esc(o.party || 'A customer') + '</b><span>'
-   + esc(clock(o.at)) + '</span></div>'
+   + (o.taken_by ? 'by ' + esc(o.taken_by) + ' · ' : '') + esc(clock(o.at)) + '</span></div>'
    + (o.owes ? '<div class="owes">owes ' + rupee(o.owes)
        + (o.days_late ? ' · ' + o.days_late + ' days late' : '') + '</div>' : '')
    + '<div class="said">said: “' + esc(o.said) + '”</div>'
@@ -1785,6 +1785,10 @@ async function renderSetup(){
            '<button class="btn" style="min-height:40px;padding:9px 13px" onclick="pcView()">Set up</button>')
     + '</div>'
     + orderRows
+    + (od.enabled ? '<div class="rows fade d1" style="margin-top:10px">'
+       + srow('Salesmen', 'Each gets his own link to put in orders from the market. You confirm them here.',
+              '<button class="btn" style="min-height:40px;padding:9px 13px" onclick="smView()">Open</button>')
+       + '</div>' : '')
     + '<div class="sect">Help</div><div class="rows fade d1">'
     + srow('Ask ASVA', 'Message the ASVA number on WhatsApp and someone answers',
            '<a class="btn" style="min-height:40px;padding:9px 13px" target="_blank" rel="noopener"'
@@ -1897,6 +1901,43 @@ async function pcCode(btn){
           + 'letter-spacing:.1em">' + esc(r.code) + '</div><div style="color:var(--muted);font-size:.8rem">'
           + 'One use, valid ' + esc(r.valid || '24 hours') + '</div>'; }
   catch (e) { toast('Could not get a code: ' + e.message); done(); }
+}
+
+// ── Salesmen: each has his own order link (never the shop's token) ───────
+async function smView(){
+  document.body.classList.add('noTabs');
+  app.innerHTML = header('Salesmen', 'Orders from the market land on Today', "go('setup')")
+   + '<div class="wrap" id="sm">' + skeleton() + '</div>';
+  var r; try { r = await api('salesmen'); }
+  catch (e) { document.getElementById('sm').innerHTML = errBox('smView()'); return; }
+  var rows = (r.salesmen || []).map(function(m){
+    var send = 'https://wa.me/?text=' + encodeURIComponent('Your ASVA order link for ' + shopName()
+               + ': ' + m.link + '\nOpen it, pick the party, type the order.');
+    return '<div class="row" style="cursor:default"><span class="nm"><b>' + esc(m.name) + '</b><span>'
+     + m.orders_week + ' order' + (m.orders_week === 1 ? '' : 's') + ' this week</span></span>'
+     + '<span class="ract" style="margin:0"><a class="qa qa-pri" target="_blank" rel="noopener" href="'
+     + esc(send) + '">' + I.wa + ' Send link</a>'
+     + '<button class="qa" onclick="smRemove(' + jq(m.id) + ',' + jq(m.name) + ',this)">Remove</button></span></div>';
+  }).join('');
+  document.getElementById('sm').innerHTML = (rows ? '<div class="rows fade">' + rows + '</div>'
+      : emptyBox(I.people, 'No salesmen yet', 'Add one, then send him his link on WhatsApp.'))
+   + '<div class="card fade" style="margin-top:14px"><label class="fl" for="smn">Add a salesman</label>'
+   + '<input id="smn" maxlength="40" placeholder="His name, like Ravi">'
+   + '<div style="margin-top:12px"><button class="btn btn-pri btn-full" onclick="smAdd(this)">Add</button></div></div>'
+   + '<div class="foot">His link can find a party, see what they owe and put in an order. Nothing else.<br>'
+   + 'Every order waits for your Confirm. Remove him and the link stops working.</div>';
+}
+async function smAdd(btn){
+  var n = fval('smn'); if (!n) { toast('Type his name'); return; }
+  var done = busy(btn, 'Adding...');
+  try { await post('salesmen', {name: n}); toast(n + ' added. Send him his link.'); smView(); }
+  catch (e) { toast(e.message); done(); }
+}
+async function smRemove(id, name, btn){
+  if (!confirm('Remove ' + name + '? His link stops working.')) return;
+  var done = busy(btn, '...');
+  try { await post('salesmen/remove', {id: id}); toast(name + ' removed'); smView(); }
+  catch (e) { toast(e.message); done(); }
 }
 
 async function deskToggle(on, btn){
