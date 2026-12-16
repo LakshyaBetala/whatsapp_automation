@@ -822,6 +822,85 @@ def api_bill_send(p: _MBillSend):
     return {"ok": True, "queued": True, "customer": client[0].get("name") or ""}
 
 
+# ---- Tally Voice (the shop PC's voice agent) reaches its AI and sends its logs through ASVA, so no AI key ever sits on
+# a shop PC and what went wrong at the counter can be read here (logs/voice/<business id>/).
+_VOICE_MODELS = {"gemini-2.5-flash", "gemini-2.5-flash-lite"}
+VOICE_AI_PER_DAY = 3000
+# shortcut: in-process counter, reset on restart; move to the database if the backend ever runs more than one process.
+_voice_ai_used: dict = {}
+
+
+class _MVoiceAI(BaseModel):
+    token: str
+    model: str = "gemini-2.5-flash"
+    body: dict
+
+
+@router.post("/api/voice/ai")
+async def api_voice_ai(p: _MVoiceAI):
+    """One Gemini generateContent call for the voice agent (speech to text, a sentence it could not read, the screen),
+    made with ASVA's own Google Cloud access. Not charged to the shop's WhatsApp AI allowance (that one messages the
+    owner at 80%); the voice has its own daily cap."""
+    import asyncio
+    from app.services import llm
+    biz = await asyncio.to_thread(_biz, p.token)
+    if p.model not in _VOICE_MODELS:
+        raise HTTPException(status_code=400, detail="unknown model")
+    key = (biz["id"], _dt.date.today())
+    if _voice_ai_used.get(key, 0) >= VOICE_AI_PER_DAY:
+        raise HTTPException(status_code=429, detail="voice AI limit for today reached")
+    _voice_ai_used[key] = _voice_ai_used.get(key, 0) + 1
+    data = await llm.generate(p.body, vertex_model=p.model, studio_model=p.model, timeout=20)
+    if data is None:
+        raise HTTPException(status_code=503, detail="AI not reachable")
+    return data
+
+
+class _MVoiceLog(BaseModel):
+    token: str
+    lines: list[str] = []
+    shot_png_b64: str = ""
+
+
+def _voice_log_dir(biz_id) -> str:
+    import os
+    import re
+    root = os.environ.get("ASVA_VOICE_LOGS") or os.path.join(
+        os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "logs", "voice")
+    return os.path.join(root, re.sub(r"[^0-9A-Za-z-]", "", str(biz_id)) or "unknown")
+
+
+@router.post("/api/voice/log")
+def api_voice_log(p: _MVoiceLog):
+    """The voice agent's own log lines (and the screen where it stopped), appended for this shop only."""
+    import base64
+    import os
+    biz = _biz(p.token)
+    if len(p.lines) > 500 or len(p.shot_png_b64) > 3_000_000:
+        raise HTTPException(status_code=413, detail="too much at once")
+    d = _voice_log_dir(biz["id"])
+    os.makedirs(os.path.join(d, "shots"), exist_ok=True)
+    f = os.path.join(d, "log.jsonl")
+    if os.path.exists(f) and os.path.getsize(f) > 20_000_000:
+        os.replace(f, f + ".1")                       # keeps the newest ~40 MB
+    with open(f, "a", encoding="utf-8") as out:
+        for ln in p.lines:
+            out.write(ln[:8000].replace("\r", " ").replace("\n", " ") + "\n")
+    if p.shot_png_b64:
+        try:
+            raw = base64.b64decode(p.shot_png_b64, validate=True)
+        except ValueError:
+            raise HTTPException(status_code=400, detail="bad screenshot")
+        if not raw.startswith(b"\x89PNG"):
+            raise HTTPException(status_code=400, detail="bad screenshot")
+        shots = os.path.join(d, "shots")
+        with open(os.path.join(shots, _dt.datetime.utcnow().strftime("%Y%m%d-%H%M%S-%f") + ".png"), "wb") as out:
+            out.write(raw)
+        for old in sorted(os.listdir(shots))[:-30]:
+            os.remove(os.path.join(shots, old))
+    return {"stored": len(p.lines)}
+
+
 @router.post("/api/signal/dismiss")
 def api_signal_dismiss(p: _MId):
     _biz(p.token)

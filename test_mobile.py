@@ -90,7 +90,7 @@ _MOBILE_WRITE_ALLOWED = {
     "/m/api/pick", "/m/api/bill", "/m/api/letter", "/m/api/letter/send",
     "/m/api/pending/confirm", "/m/api/pending/cancel", "/m/api/signal/dismiss",
     # The voice agent typed a claimed payment into Tally's own Receipt screen: mark it posted, never post again.
-    "/m/api/pending/booked",
+    "/m/api/pending/booked", "/m/api/voice/ai", "/m/api/voice/log",
     # The voice agent's "bhej do": send a synced Tally bill to its customer now (the owner said yes first).
     "/m/api/bill/send",
     "/m/api/hold", "/m/api/photo-bill", "/m/api/photo-bill/save",
@@ -318,7 +318,7 @@ def test_phone_app_javascript_parses():
 
 
 # Routes whose caller is the Tally Voice agent on the shop PC (voicedesk/asva.py), not a phone screen.
-_CALLED_BY_VOICE_AGENT = {"/m/api/pending/booked", "/m/api/bill/send"}
+_CALLED_BY_VOICE_AGENT = {"/m/api/pending/booked", "/m/api/bill/send", "/m/api/voice/ai", "/m/api/voice/log"}
 
 
 def test_every_write_action_has_a_screen_that_calls_it():
@@ -574,3 +574,49 @@ def test_bill_send_moves_a_waiting_notice_forward_and_needs_a_number(monkeypatch
     assert db.inserts == [] and db.updates and "send_after" in db.updates[-1][1]
     r = c.post("/m/api/bill/send", json={"token": "tok-good", "invoice_number": "6"}).json()
     assert r == {"ok": False, "reason": "no_number", "customer": "No Phone"}
+
+
+# ── Tally Voice: its AI and its logs come through ASVA ──────────────────────
+def test_voice_ai_passes_through_with_its_own_cap_and_never_the_shop_allowance(monkeypatch):
+    from app.routers import mobile
+    from app.services import ai_budget, llm
+    seen = []
+
+    async def fake_generate(payload, **kw):
+        seen.append((payload, kw, ai_budget.current()))
+        return {"candidates": [{"content": {"parts": [{"text": '{"text": "ok"}'}]}}]}
+    monkeypatch.setattr(llm, "generate", fake_generate)
+    monkeypatch.setattr(mobile, "_voice_ai_used", {})
+    c = _client(monkeypatch, FakeDB({"businesses": [BIZ]}))
+    body = {"contents": [{"role": "user", "parts": [{"text": "hi"}]}]}
+    r = c.post("/m/api/voice/ai", json={"token": "tok-good", "model": "gemini-2.5-flash", "body": body})
+    assert r.status_code == 200 and r.json()["candidates"]
+    assert seen == [(body, {"vertex_model": "gemini-2.5-flash", "studio_model": "gemini-2.5-flash", "timeout": 20}, None)]
+    assert c.post("/m/api/voice/ai", json={"token": "tok-good", "model": "gpt-9", "body": body}).status_code == 400
+    assert c.post("/m/api/voice/ai", json={"token": "bad", "body": body}).status_code == 401
+    monkeypatch.setattr(mobile, "VOICE_AI_PER_DAY", 1)
+    assert c.post("/m/api/voice/ai", json={"token": "tok-good", "body": body}).status_code == 429
+    assert len(seen) == 1
+
+    async def down(payload, **kw):
+        return None
+    monkeypatch.setattr(llm, "generate", down)
+    monkeypatch.setattr(mobile, "_voice_ai_used", {})
+    assert c.post("/m/api/voice/ai", json={"token": "tok-good", "body": body}).status_code == 503
+
+
+def test_voice_log_appends_per_shop_and_keeps_the_screenshot(monkeypatch, tmp_path):
+    import base64
+    import os
+    monkeypatch.setenv("ASVA_VOICE_LOGS", str(tmp_path))
+    c = _client(monkeypatch, FakeDB({"businesses": [BIZ]}))
+    png = base64.b64encode(b"\x89PNG\r\n\x1a\nxx").decode()
+    r = c.post("/m/api/voice/log", json={"token": "tok-good", "lines": ['{"a": 1}', "two\nlines"], "shot_png_b64": png})
+    assert r.status_code == 200 and r.json()["stored"] == 2
+    d = tmp_path / BIZ["id"]
+    assert (d / "log.jsonl").read_text(encoding="utf-8") == '{"a": 1}\ntwo lines\n'
+    assert len(os.listdir(d / "shots")) == 1
+    bad = base64.b64encode(b"GIF89a").decode()
+    assert c.post("/m/api/voice/log", json={"token": "tok-good", "shot_png_b64": bad}).status_code == 400
+    assert c.post("/m/api/voice/log", json={"token": "tok-good", "lines": ["x"] * 501}).status_code == 413
+    assert c.post("/m/api/voice/log", json={"token": "bad", "lines": ["x"]}).status_code == 401

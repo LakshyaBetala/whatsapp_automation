@@ -29,6 +29,8 @@ router = APIRouter(tags=["download"])
 ALLOWED = {
     "ASVA_shop.zip": "ASVA_shop.zip",
     "ASVA-Setup.exe": "ASVA-Setup.exe",
+    "TallyVoice.zip": "TallyVoice.zip",              # the voice agent: no key, no token inside
+    "TallyVoice-install.ps1": "TallyVoice-install.ps1",
 }
 
 # Downloads that need NO token. The installer carries no secret: no database
@@ -36,7 +38,7 @@ ALLOWED = {
 # types a pairing code, so gating it would only break the website's Download
 # button for no security gain. The legacy zip stays gated - it still ships the
 # service-role key.
-PUBLIC = {"ASVA-Setup.exe"}
+PUBLIC = {"ASVA-Setup.exe", "TallyVoice.zip", "TallyVoice-install.ps1"}
 
 
 def _path(real: str) -> str:
@@ -150,7 +152,8 @@ def download_file(name: str, token: str = Query("")):
         raise HTTPException(status_code=404,
                             detail="Not available yet - the host has not published this file.")
     media = ("application/vnd.microsoft.portable-executable"
-             if real.lower().endswith(".exe") else "application/zip")
+             if real.lower().endswith(".exe") else "text/plain; charset=utf-8"
+             if real.lower().endswith(".ps1") else "application/zip")
     return FileResponse(p, filename=real, media_type=media)
 
 
