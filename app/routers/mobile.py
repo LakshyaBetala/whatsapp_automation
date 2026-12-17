@@ -1317,7 +1317,7 @@ def api_today(token: str = Query("")):
     db = require_db()
     row = (db.table("businesses")
            .select("id, business_name, setup_problem, last_tally_sync_at, "
-                   "wa_ready, wa_checked_at, wa_transport")
+                   "wa_ready, wa_checked_at, wa_transport, wa_linked_at")
            .eq("id", biz["id"]).limit(1).execute()).data or [{}]
     full = {**biz, **(row[0] or {})}
     from app.services import today as today_svc
@@ -1363,6 +1363,8 @@ def _wa_health(biz: dict) -> dict:
         state = "up"
     elif fresh and ready is False:
         state = "down"
+    elif not checked and not biz.get("wa_linked_at"):
+        state = "new"          # never linked anywhere: nothing can go out until the owner links it (Setup)
     return {"state": state, "transport": biz.get("wa_transport") or "laptop"}
 
 

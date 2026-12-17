@@ -183,30 +183,37 @@ def s_page():
 SALES_HTML = r"""<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="referrer" content="no-referrer"><title>ASVA order</title>
+<link href="https://fonts.googleapis.com/css2?family=Inter+Tight:wght@400;600;700;800&display=swap" rel="stylesheet">
 <style>
- :root{--bg:#f5f6f2;--card:#fff;--ink:#132019;--muted:#6d7f74;--line:#e7ebe4;--accent:#0a7d33;--crit:#c23b22;--wash:#eaf6ee}
- @media (prefers-color-scheme:dark){:root{--bg:#0e1411;--card:#18201b;--ink:#e9f1eb;--muted:#879a8f;--line:#26302a;
-   --accent:#46d67e;--crit:#ff8a70;--wash:#16271c}}
+ :root{--bg:#f3f3ee;--card:#fff;--ink:#0f1a14;--muted:#6b7a71;--line:#e8eae3;--hero:#073d2e;--lime:#c9f26d;
+   --crit:#c8321c;--wash:#e6f2ec;--sh:0 1px 2px rgba(15,26,20,.04),0 6px 20px rgba(15,26,20,.06)}
+ @media (prefers-color-scheme:dark){:root{--bg:#0b100d;--card:#151c18;--ink:#eaf2ec;--muted:#8a9b91;--line:#232c27;
+   --hero:#c9f26d;--crit:#ff8a70;--wash:#13271f;--sh:none}}
  *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
- body{margin:0;font-family:system-ui,-apple-system,'Segoe UI',Roboto,sans-serif;background:var(--bg);color:var(--ink)}
- header{padding:calc(env(safe-area-inset-top) + 14px) 16px 12px;border-bottom:1px solid var(--line)}
- header b{display:block;font-size:1.05rem}header span{color:var(--muted);font-size:.8rem}
- .wrap{padding:16px;max-width:560px;margin:0 auto}
- label{display:block;font-weight:700;margin:4px 0 8px}
- input,textarea{width:100%;font:inherit;font-size:16px;padding:13px 14px;border-radius:12px;border:1px solid var(--line);
-   background:var(--card);color:var(--ink)}
- textarea{min-height:150px;resize:vertical}
- .list{margin-top:8px;border:1px solid var(--line);border-radius:12px;overflow:hidden;background:var(--card)}
- .pr{display:flex;justify-content:space-between;gap:10px;width:100%;text-align:left;padding:13px 14px;border:0;
+ body{margin:0;font-family:'Inter Tight',system-ui,-apple-system,'Segoe UI',Roboto,sans-serif;background:var(--bg);
+   color:var(--ink);-webkit-font-smoothing:antialiased;letter-spacing:-.01em}
+ header{padding:calc(env(safe-area-inset-top) + 18px) 20px 6px;max-width:560px;margin:0 auto}
+ header b{display:block;font-size:1.6rem;font-weight:800;letter-spacing:-.03em}header span{color:var(--muted);font-size:.86rem}
+ .wrap{padding:16px 16px 40px;max-width:560px;margin:0 auto}
+ label{display:block;font-weight:700;margin:6px 4px 10px;font-size:1.02rem}
+ input,textarea{width:100%;font:inherit;font-size:16px;padding:15px 16px;border-radius:16px;border:1.5px solid transparent;
+   background:var(--card);color:var(--ink);box-shadow:var(--sh);outline:none;transition:border-color .15s}
+ input:focus,textarea:focus{border-color:var(--hero)}
+ textarea{min-height:160px;resize:vertical;line-height:1.5}
+ .list{margin-top:10px;border-radius:18px;overflow:hidden;background:var(--card);box-shadow:var(--sh)}
+ .pr{display:flex;justify-content:space-between;gap:10px;width:100%;text-align:left;padding:15px 16px;border:0;
    border-bottom:1px solid var(--line);background:none;color:inherit;font:inherit;cursor:pointer}
+ .pr:active{background:var(--wash)}
  .pr:last-child{border-bottom:0}.pr small{color:var(--muted)}.owe{color:var(--crit);font-weight:700;white-space:nowrap}
- .chosen{padding:13px 14px;border-radius:12px;background:var(--wash);display:flex;justify-content:space-between;
-   align-items:center;gap:10px;margin-bottom:16px}
- .btn{appearance:none;border:1px solid var(--line);background:var(--card);color:var(--ink);font:inherit;font-weight:700;
-   padding:12px 16px;border-radius:12px;cursor:pointer}
- .pri{background:var(--accent);border-color:var(--accent);color:#fff;width:100%;padding:15px;font-size:1.02rem;margin-top:14px}
- .msg{margin-top:16px;padding:14px;border-radius:12px;background:var(--card);border:1px solid var(--line);line-height:1.5}
- .err{color:var(--crit)} .hint{color:var(--muted);font-size:.8rem;margin-top:8px;line-height:1.5}
+ .chosen{padding:16px;border-radius:18px;background:var(--wash);display:flex;justify-content:space-between;
+   align-items:center;gap:10px;margin-bottom:18px}
+ .btn{appearance:none;border:0;background:var(--card);color:var(--ink);font:inherit;font-weight:700;
+   padding:11px 18px;border-radius:999px;cursor:pointer;box-shadow:var(--sh)}
+ .btn:active{transform:scale(.97)}
+ .pri{background:var(--hero);color:#fff;width:100%;padding:17px;font-size:1.05rem;margin-top:16px}
+ @media (prefers-color-scheme:dark){.pri{color:#0b100d}}
+ .msg{margin-top:18px;padding:16px;border-radius:18px;background:var(--card);box-shadow:var(--sh);line-height:1.5}
+ .err{color:var(--crit)} .hint{color:var(--muted);font-size:.82rem;margin:10px 4px 0;line-height:1.5}
 </style></head><body><header><b id="shop">ASVA</b><span id="who">&nbsp;</span></header>
 <div class="wrap" id="app"></div>
 <script>

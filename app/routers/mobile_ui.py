@@ -17,40 +17,43 @@ standing in his shop:
 APP_HTML = r"""<!doctype html><html lang="en"><head>
 <meta charset="utf-8"><title>ASVA</title>
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="theme-color" content="#f5f6f2" media="(prefers-color-scheme: light)">
-<meta name="theme-color" content="#0e1411" media="(prefers-color-scheme: dark)">
+<meta name="theme-color" content="#f3f4ef" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#0a1310" media="(prefers-color-scheme: dark)">
 <meta name="referrer" content="no-referrer">
 <link rel="manifest" href="/m/manifest.webmanifest">
 <link rel="apple-touch-icon" href="/logo.png">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter+Tight:wght@400;500;600;700;800&display=swap" rel="stylesheet">
 <style>
  :root{
-   --bg:#f5f6f2;--bg2:#eef1ea;--card:#ffffff;--ink:#132019;--ink2:#37473e;--muted:#6d7f74;
-   --line:#e7ebe4;--line2:#eef1ea;--accent:#0a7d33;--accent2:#12a150;--accent-ink:#0a7d33;
-   --accent-wash:#eaf6ee;
+   --bg:#f3f4ef;--bg2:#eceee7;--card:#ffffff;--ink:#0f1f1a;--ink2:#34463f;--muted:#6b7c74;
+   --line:#e4e8e1;--line2:#eef0ea;--accent:#0b5e45;--accent2:#0f7a59;--accent-ink:#0b5e45;
+   --accent-wash:#e6f2ec;--hero:#073d2e;--hero2:#0b5e45;--lime:#c9f26d;--hero-ink:#eaf7ef;--hero-mut:#a8cbbb;
    --wa:#25d366;--wa-ink:#06331a;
-   --crit:#c23b22;--crit-bg:#fdece8;--warn:#8a5a00;--warn-bg:#fbf3e0;--ok:#0a7d33;
-   --shadow:0 1px 2px rgba(18,40,25,.04),0 10px 26px -12px rgba(18,40,25,.14);
-   --shadow-sm:0 1px 2px rgba(18,40,25,.05);
-   --r:18px;--r2:14px;--r3:10px;
-   --tabh:62px;
+   --crit:#d2452b;--crit-bg:#fdebe6;--warn:#a26200;--warn-bg:#fbf1dc;--ok:#0b7a4f;
+   --shadow:0 1px 1px rgba(10,40,30,.04),0 8px 24px -10px rgba(10,40,30,.16);
+   --shadow-sm:0 1px 1px rgba(10,40,30,.04),0 2px 10px -4px rgba(10,40,30,.10);
+   --r:22px;--r2:16px;--r3:12px;
+   --tabh:64px;
+   --ease:cubic-bezier(.2,.8,.2,1);
  }
  @media (prefers-color-scheme:dark){:root{
-   --bg:#0e1411;--bg2:#131a16;--card:#18201b;--ink:#e9f1eb;--ink2:#b6c6bc;--muted:#879a8f;
-   --line:#26302a;--line2:#212a25;--accent:#46d67e;--accent2:#3fce76;--accent-ink:#9ff0bd;
-   --accent-wash:#16271c;
+   --bg:#0a1310;--bg2:#121c18;--card:#141f1b;--ink:#e8f2ec;--ink2:#b8c9c0;--muted:#86998f;
+   --line:#22302a;--line2:#1b2722;--accent:#5fd69a;--accent2:#4cc78a;--accent-ink:#8fe6b7;
+   --accent-wash:#13271f;--hero:#0e3328;--hero2:#124537;--lime:#c9f26d;--hero-ink:#eaf7ef;--hero-mut:#97bcac;
    --wa:#25d366;--wa-ink:#04240f;
-   --crit:#ff8a70;--crit-bg:#33201c;--warn:#e7b96b;--warn-bg:#2e2717;--ok:#46d67e;
-   --shadow:0 1px 2px rgba(0,0,0,.3),0 12px 28px -14px rgba(0,0,0,.6);
-   --shadow-sm:0 1px 2px rgba(0,0,0,.35);
+   --crit:#ff8a70;--crit-bg:#33201c;--warn:#e7b96b;--warn-bg:#2e2717;--ok:#5fd69a;
+   --shadow:0 1px 1px rgba(0,0,0,.3),0 10px 28px -12px rgba(0,0,0,.7);
+   --shadow-sm:0 1px 1px rgba(0,0,0,.3),0 3px 12px -6px rgba(0,0,0,.6);
  }}
  *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
  html,body{overflow-x:clip}
- body{margin:0;font-family:'SF Pro Display','Helvetica Neue',system-ui,-apple-system,'Segoe UI',Roboto,sans-serif;
+ body{margin:0;font-family:'Inter Tight',system-ui,-apple-system,'Segoe UI',Roboto,sans-serif;font-size:16px;
    background:var(--bg);color:var(--ink);-webkit-font-smoothing:antialiased;
-   text-rendering:optimizeLegibility;padding-bottom:calc(var(--tabh) + env(safe-area-inset-bottom))}
+   text-rendering:optimizeLegibility;padding-bottom:calc(var(--tabh) + 26px + env(safe-area-inset-bottom))}
  body.noTabs{padding-bottom:28px}
  @media (prefers-reduced-motion:no-preference){
-   .fade{animation:fade .34s cubic-bezier(.16,1,.3,1) both}
+   .fade{animation:fade .42s var(--ease) both}
    .d1{animation-delay:.05s}.d2{animation-delay:.1s}
    @keyframes fade{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
  }
@@ -59,79 +62,99 @@ APP_HTML = r"""<!doctype html><html lang="en"><head>
  /* ── chrome ─────────────────────────────────────────────────────────── */
  header{position:sticky;top:0;z-index:30;display:flex;align-items:center;gap:11px;
    padding:calc(env(safe-area-inset-top) + 11px) 16px 11px;background:color-mix(in srgb,var(--bg) 88%,transparent);
-   backdrop-filter:saturate(150%) blur(14px);border-bottom:1px solid var(--line)}
+   backdrop-filter:saturate(160%) blur(18px);border-bottom:1px solid transparent}
  header .mark{flex:none;width:32px;height:32px;display:grid;place-items:center;
    line-height:0}
  header .mark img,header .mark svg{display:block;width:32px;height:32px}
  .login .lm img,.login .lm svg{display:block;width:100%;height:100%}
  header .who{flex:1;min-width:0}
- header .n{font-weight:700;font-size:.97rem;letter-spacing:-.01em;white-space:nowrap;
+ header .n{font-weight:700;font-size:1.02rem;letter-spacing:-.015em;white-space:nowrap;
    overflow:hidden;text-overflow:ellipsis}
  header .s{font-size:.73rem;color:var(--muted);margin-top:1px}
- header .back{flex:none;width:40px;height:40px;border:1px solid var(--line);background:var(--card);
-   color:var(--ink);border-radius:999px;font-size:1.1rem;line-height:1;cursor:pointer}
+ header .back{flex:none;width:44px;height:44px;border:0;background:var(--card);box-shadow:var(--shadow-sm);
+   color:var(--ink);border-radius:999px;font-size:1.15rem;line-height:1;cursor:pointer}
  .wrap{padding:16px 16px 26px;max-width:620px;margin:0 auto}
 
  /* ── bottom bar ─────────────────────────────────────────────────────── */
- nav.tabs{position:fixed;left:0;right:0;bottom:0;z-index:40;display:grid;
-   grid-template-columns:repeat(4,1fr);background:color-mix(in srgb,var(--bg) 92%,transparent);
-   backdrop-filter:saturate(150%) blur(16px);border-top:1px solid var(--line);
-   padding-bottom:env(safe-area-inset-bottom)}
- nav.tabs button{appearance:none;border:0;background:none;padding:9px 2px 8px;cursor:pointer;
-   display:flex;flex-direction:column;align-items:center;gap:3px;color:var(--muted);
-   font:inherit;font-size:.68rem;font-weight:600;letter-spacing:.01em;min-height:var(--tabh)}
+ nav.tabs{position:fixed;left:12px;right:12px;bottom:calc(10px + env(safe-area-inset-bottom));z-index:40;
+   display:grid;grid-template-columns:repeat(4,1fr);max-width:520px;margin:0 auto;padding:6px;gap:4px;
+   background:color-mix(in srgb,var(--card) 86%,transparent);backdrop-filter:saturate(170%) blur(20px);
+   border:1px solid color-mix(in srgb,var(--line) 70%,transparent);border-radius:999px;box-shadow:var(--shadow)}
+ nav.tabs button{appearance:none;border:0;background:none;padding:7px 2px;cursor:pointer;border-radius:999px;
+   display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;color:var(--muted);
+   font:inherit;font-size:.68rem;font-weight:650;min-height:calc(var(--tabh) - 12px);
+   transition:background .25s var(--ease),color .25s var(--ease)}
  nav.tabs button svg{width:22px;height:22px}
- nav.tabs button.on{color:var(--accent-ink)}
+ nav.tabs button.on{color:var(--hero-ink);background:var(--hero)}
+ @media (prefers-color-scheme:dark){nav.tabs button.on{color:var(--hero);background:var(--lime)}}
  nav.tabs .dot{position:absolute;margin:-2px 0 0 15px;width:7px;height:7px;border-radius:999px;
    background:var(--crit)}
 
  /* ── blocks ─────────────────────────────────────────────────────────── */
- .lede{font-size:1.32rem;line-height:1.26;letter-spacing:-.022em;font-weight:700;margin:2px 0 4px}
- .leded{color:var(--muted);font-size:.9rem;line-height:1.5}
- .sect{display:flex;align-items:baseline;gap:8px;margin:24px 2px 9px;
-   font-size:.72rem;font-weight:700;letter-spacing:.09em;text-transform:uppercase;color:var(--muted)}
- .sect .cnt{margin-left:auto;letter-spacing:0;text-transform:none;font-weight:600;font-size:.76rem}
- .card{background:var(--card);border:1px solid var(--line);border-radius:var(--r);
-   padding:16px;box-shadow:var(--shadow-sm)}
+ .lede{font-size:1.9rem;line-height:1.06;letter-spacing:-.035em;font-weight:800;margin:6px 0 6px}
+ .leded{color:var(--muted);font-size:.93rem;line-height:1.5}
+ .sect{display:flex;align-items:baseline;gap:8px;margin:28px 4px 10px;
+   font-size:1.06rem;font-weight:750;letter-spacing:-.015em;color:var(--ink)}
+ .sect .cnt{margin-left:auto;font-weight:600;font-size:.8rem;color:var(--muted);letter-spacing:0}
+ .card{background:var(--card);border:0;border-radius:var(--r);
+   padding:18px;box-shadow:var(--shadow-sm)}
  .card+.card{margin-top:10px}
 
- .big{background:var(--card);border:1px solid var(--line);border-radius:var(--r);
-   padding:18px;box-shadow:var(--shadow)}
- .big .l{font-size:.72rem;font-weight:700;letter-spacing:.09em;text-transform:uppercase;color:var(--muted)}
+ .big{background:var(--card);border:0;border-radius:var(--r);
+   padding:18px;box-shadow:var(--shadow-sm)}
+ .big .l{font-size:.8rem;font-weight:650;color:var(--muted)}
  .big .v{font-size:2.05rem;font-weight:700;letter-spacing:-.03em;margin-top:6px;line-height:1}
  .big .s{color:var(--muted);font-size:.84rem;margin-top:7px}
  .duo{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:10px}
+ .hero{margin-top:14px;border-radius:28px;padding:22px 20px 18px;color:var(--hero-ink);
+   background:radial-gradient(120% 90% at 100% 0%,var(--hero2) 0%,var(--hero) 62%);box-shadow:var(--shadow);
+   position:relative;overflow:hidden}
+ .hero .hl{font-size:.86rem;color:var(--hero-mut);font-weight:600}
+ .hero .hv{font-size:clamp(2.4rem,11vw,3.2rem);font-weight:800;letter-spacing:-.045em;line-height:1;margin:8px 0 4px}
+ .hero .hv small{font-size:.55em;font-weight:700;margin-right:2px;color:var(--hero-mut)}
+ .hero .hs{font-size:.88rem;color:var(--hero-mut)}
+ .hero .hs b{color:var(--hero-ink);font-weight:650}
+ .age{display:flex;height:10px;border-radius:999px;overflow:hidden;margin:18px 0 8px;gap:2px;
+   background:rgba(255,255,255,.08)}
+ .age i{display:block;height:100%;min-width:3px}
+ .agek{display:flex;flex-wrap:wrap;gap:4px 12px;font-size:.74rem;color:var(--hero-mut)}
+ .agek span::before{content:'';display:inline-block;width:8px;height:8px;border-radius:2px;margin-right:5px;
+   background:var(--c);vertical-align:0}
+ .hin{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-top:16px;padding-top:14px;
+   border-top:1px solid rgba(255,255,255,.12)}
+ .hin .v{font-size:1.25rem;font-weight:750;letter-spacing:-.02em;color:var(--lime)}
+ .hin .l{font-size:.8rem;color:var(--hero-mut)}
  .duo .big{padding:14px}
  .duo .big .v{font-size:1.32rem;margin-top:4px}
 
  /* act card: the one thing to do, in the accent wash. Used at most once. */
- .act{background:var(--accent-wash);border:1px solid color-mix(in srgb,var(--accent) 24%,transparent);
-   border-radius:var(--r);padding:17px}
+ .act{background:var(--accent-wash);border:0;border-radius:var(--r);padding:18px}
  .act h3{margin:0 0 6px;font-size:1.02rem;letter-spacing:-.015em}
  .act p{margin:0;color:var(--ink2);font-size:.88rem;line-height:1.52}
 
  /* ── rows ───────────────────────────────────────────────────────────── */
- .rows{background:var(--card);border:1px solid var(--line);border-radius:var(--r);overflow:hidden;
+ .rows{background:var(--card);border:0;border-radius:var(--r);overflow:hidden;
    box-shadow:var(--shadow-sm)}
- .row{display:flex;align-items:center;gap:12px;padding:13px 14px;cursor:pointer;
+ .row{display:flex;align-items:center;gap:12px;padding:15px 16px;cursor:pointer;
    border-top:1px solid var(--line2);position:relative;background:none;border-left:0;
    border-right:0;border-bottom:0;width:100%;text-align:left;font:inherit;color:inherit}
  .row:first-child{border-top:0}
  .row:active{background:var(--bg2)}
- .row .stripe{position:absolute;left:0;top:0;bottom:0;width:3px;background:transparent}
+ .row .stripe,.trow .stripe{position:absolute;left:0;top:14px;bottom:14px;width:4px;border-radius:0 4px 4px 0;background:transparent}
  .row.sv2 .stripe{background:var(--crit)}
  .row.sv1 .stripe{background:var(--warn)}
  .row .nm{flex:1;min-width:0}
  .row .nm b{display:block;font-weight:650;font-size:.95rem;letter-spacing:-.01em;
    overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
  .row .nm span{display:block;font-size:.76rem;color:var(--muted);margin-top:2px}
+ .row .nm span .pill{display:inline-block;margin:0 4px 0 0;padding:2px 8px;font-size:.68rem;vertical-align:1px}
  .row .amt{flex:none;font-weight:700;font-size:.95rem;letter-spacing:-.01em}
  .row .chev{flex:none;color:var(--muted);font-size:1.15rem;line-height:1;opacity:.6}
  .row .mini{flex:none;width:34px;height:34px;border-radius:999px;display:grid;place-items:center;
    background:var(--bg2);color:var(--ink2);border:1px solid var(--line)}
  .row .mini svg{width:17px;height:17px}
  .rk{flex:none;width:22px;text-align:center;font-weight:700;font-size:.8rem;color:var(--muted)}
- .trow{display:block;padding:12px 14px 11px;border-top:1px solid var(--line2);position:relative;
+ .trow{display:block;padding:15px 16px 14px;border-top:1px solid var(--line2);position:relative;
    cursor:pointer}
  .trow:first-child{border-top:0}
  .trow:active{background:var(--bg2)}
@@ -151,13 +174,14 @@ APP_HTML = r"""<!doctype html><html lang="en"><head>
    vertical-align:middle}
  .ract{display:flex;gap:7px;margin:10px 0 0 34px;flex-wrap:wrap}
  .qa{appearance:none;display:inline-flex;align-items:center;justify-content:center;gap:6px;
-   font:inherit;font-size:.82rem;font-weight:650;padding:8px 12px;border-radius:9px;
-   border:1px solid var(--line);background:var(--bg2);color:var(--ink2);cursor:pointer;
-   text-decoration:none;min-height:38px;white-space:nowrap}
+   font:inherit;font-size:.84rem;font-weight:650;padding:9px 14px;border-radius:999px;
+   border:0;background:var(--bg2);color:var(--ink2);cursor:pointer;
+   text-decoration:none;min-height:40px;white-space:nowrap;transition:transform .15s var(--ease)}
  .qa svg{width:15px;height:15px}
  .qa:active{transform:scale(.97)}
  .qa[disabled]{opacity:.55;pointer-events:none}
- .qa-pri{background:var(--accent);border-color:var(--accent);color:#fff}
+ .qa-pri{background:var(--hero);color:var(--hero-ink)}
+ @media (prefers-color-scheme:dark){.qa-pri{background:var(--accent);color:#04241a}}
  /* 320px phones are still common in this trade. Shrink the action strip
     rather than let it wrap, so Check never drops onto its own line. */
  @media(max-width:379px){
@@ -206,20 +230,22 @@ APP_HTML = r"""<!doctype html><html lang="en"><head>
 
  /* ── controls ───────────────────────────────────────────────────────── */
  .btn{appearance:none;display:inline-flex;align-items:center;justify-content:center;gap:8px;
-   font:inherit;font-weight:650;font-size:.93rem;padding:13px 16px;border-radius:var(--r2);
+   font:inherit;font-weight:700;font-size:.95rem;padding:13px 18px;border-radius:999px;
    border:1px solid var(--line);background:var(--card);color:var(--ink);cursor:pointer;
-   text-decoration:none;min-height:48px}
+   text-decoration:none;min-height:48px;transition:transform .15s var(--ease)}
  .btn:active{transform:scale(.985)}
  .btn[disabled]{opacity:.55;pointer-events:none}
  .btn svg{width:18px;height:18px}
- .btn-pri{background:var(--accent);border-color:var(--accent);color:#fff}
+ .btn-pri{background:var(--hero);border-color:var(--hero);color:var(--hero-ink)}
+ @media (prefers-color-scheme:dark){.btn-pri{background:var(--accent);border-color:var(--accent);color:#04241a}}
  .btn-wa{background:var(--wa);border-color:var(--wa);color:var(--wa-ink)}
  .btn-dang{color:var(--crit);border-color:color-mix(in srgb,var(--crit) 35%,transparent)}
  .btn-full{width:100%}
  .acts{display:flex;gap:9px;flex-wrap:wrap}
  .acts .btn{flex:1 1 0;min-width:132px}
- input,select,textarea{font:inherit;width:100%;padding:12px 13px;border:1px solid var(--line);
-   border-radius:var(--r2);background:var(--card);color:var(--ink);min-height:48px}
+ input,select,textarea{font:inherit;font-size:16px;width:100%;padding:13px 15px;border:1.5px solid var(--line);
+   border-radius:var(--r2);background:var(--card);color:var(--ink);min-height:50px;transition:border-color .2s}
+ input:focus,select:focus,textarea:focus{border-color:var(--accent);outline:none}
  textarea{min-height:150px;resize:vertical;line-height:1.5}
  input:focus-visible,select:focus-visible,textarea:focus-visible,.btn:focus-visible,.row:focus-visible,
  nav.tabs button:focus-visible,.sw:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
@@ -238,7 +264,7 @@ APP_HTML = r"""<!doctype html><html lang="en"><head>
  .chip{flex:none;appearance:none;font:inherit;font-size:.82rem;font-weight:600;padding:8px 13px;
    border-radius:999px;border:1px solid var(--line);background:var(--card);color:var(--ink2);
    cursor:pointer;white-space:nowrap;min-height:38px}
- .chip.on{background:var(--ink);border-color:var(--ink);color:var(--bg)}
+ .chip.on{background:var(--hero);border-color:var(--hero);color:var(--hero-ink)}
 
  .pill{display:inline-block;font-size:.72rem;font-weight:700;padding:4px 9px;border-radius:999px;
    letter-spacing:.02em}
@@ -276,10 +302,10 @@ APP_HTML = r"""<!doctype html><html lang="en"><head>
    font-family:ui-monospace,Consolas,monospace;font-size:.74rem;word-break:break-all;user-select:all}
  .foot a{color:var(--accent-ink)}
 
- #tst{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(var(--tabh) + 18px);
+ #tst{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(var(--tabh) + 30px + env(safe-area-inset-bottom));
    z-index:90;background:var(--ink);color:var(--bg);padding:11px 17px;border-radius:999px;
    font-size:.88rem;font-weight:600;box-shadow:var(--shadow);max-width:88vw;text-align:center}
- .install{display:flex;align-items:center;gap:11px;background:var(--card);border:1px solid var(--line);
+ .install{display:flex;align-items:center;gap:11px;background:var(--card);border:0;
    border-radius:var(--r);padding:13px 14px;margin-bottom:14px;box-shadow:var(--shadow-sm)}
  .install .it{flex:1;font-size:.86rem;line-height:1.45;color:var(--ink2)}
  .install .x{appearance:none;border:0;background:none;color:var(--muted);font-size:1.25rem;
@@ -288,7 +314,7 @@ APP_HTML = r"""<!doctype html><html lang="en"><head>
  .login{min-height:76vh;display:flex;flex-direction:column;justify-content:center;
    padding:28px 20px;max-width:420px;margin:0 auto}
  .login .lm{width:50px;height:50px;margin-bottom:20px}
- .login h1{font-size:1.5rem;letter-spacing:-.025em;margin:0 0 7px}
+ .login h1{font-size:2rem;line-height:1.05;letter-spacing:-.035em;font-weight:800;margin:0 0 10px}
  .login p{color:var(--muted);margin:0 0 20px;line-height:1.55;font-size:.92rem}
 </style></head><body>
 <div id="app"></div>
@@ -524,6 +550,27 @@ function gradeDot(p){
   return '<span class="gd" title="' + esc(p.grade_label || '') + '" style="background:'
    + esc(p.grade_color || 'var(--muted)') + '"></span>';
 }
+// The first thing the owner sees: the money still out, how old it is, and what
+// came in today. One card, the brand's deep green, the only place lime is used.
+var AGE = [['current','Not due','#7fd1a8'], ['d1_30','1-30 days','#c9f26d'], ['d31_60','31-60','#f2c14e'],
+           ['d61_90','61-90','#ff9a62'], ['d90p','90+','#ff6f59']];
+function heroCard(d, mi){
+  var out = d.outstanding || {}, total = +out.total || 0;
+  var bk = ((d.dso || {}).buckets || []).reduce(function(m, b){ m[b.key] = +b.amount || 0; return m; }, {});
+  var bar = total > 0 ? '<div class="age" role="img" aria-label="How late the money is">' + AGE.map(function(a){
+      var w = (bk[a[0]] || 0) / total * 100;
+      return w > 0 ? '<i style="width:' + w.toFixed(2) + '%;background:' + a[2] + '"></i>' : ''; }).join('') + '</div>'
+    + '<div class="agek">' + AGE.filter(function(a){ return bk[a[0]] > 0; }).map(function(a){
+      return '<span style="--c:' + a[2] + '">' + a[1] + ' ' + Math.round(bk[a[0]] / total * 100) + '%</span>'; }).join('')
+    + '</div>' : '';
+  var stuck = (d.dso || {}).days_stuck;
+  return '<div class="hero fade"><div class="hl">Still out with customers</div>'
+   + '<div class="hv num"><small>\u20b9</small>' + inr(total) + '</div>'
+   + '<div class="hs"><b>' + (out.party_count || 0) + ' parties</b>'
+   + (stuck ? ' \u00b7 money waits ' + stuck + ' days on average' : '') + '</div>' + bar
+   + '<div class="hin"><span class="l">Came in today' + (mi.today.count ? ' \u00b7 ' + mi.today.count + ' payment'
+   + (mi.today.count > 1 ? 's' : '') : '') + '</span><span class="v num">\u20b9' + inr(mi.today.amount) + '</span></div></div>';
+}
 async function renderToday(){
   if (!S.today) {
     shell(shopName(), shopSub(), skeleton());
@@ -543,14 +590,7 @@ async function renderToday(){
    + '<div class="leded">' + esc(d.date_label || '') + '</div>';
 
   var mi = d.money_in || {today:{amount:0,count:0}, yesterday:{amount:0,count:0}};
-  var money = '<div class="duo" style="margin-top:14px">'
-   + '<div class="big fade"><div class="l">Came in</div><div class="v num">'
-   + rupee(inr(mi.today.amount)) + '</div><div class="s">'
-   + (mi.today.count ? mi.today.count + ' receipt' + (mi.today.count>1?'s':'')
-                     : 'nothing yet') + '</div></div>'
-   + '<div class="big fade"><div class="l">Still out</div><div class="v num">'
-   + rupee(inr((d.outstanding||{}).total)) + '</div><div class="s">'
-   + ((d.outstanding||{}).party_count || 0) + ' parties</div></div></div>';
+  var money = heroCard(d, mi);
 
   // Needs a decision: the handful of things only the owner can settle. These
   // were the bot messages he used to get and ignore.
@@ -595,6 +635,11 @@ async function renderToday(){
     : emptyBox(I.tick, 'Nobody to chase today',
                'Every overdue party has been handled.');
 
+  var waNew = wa().state === 'new'
+    ? '<div class="act fade" style="margin-bottom:14px"><h3>Link your WhatsApp to start</h3>'
+      + '<p>Bills and reminders go from your own number. It takes a minute, right here on this phone.</p>'
+      + '<div style="margin-top:12px"><button class="btn btn-pri" onclick="waLinkView()">Link WhatsApp</button></div></div>'
+    : '';
   var waDown = wa().state === 'down'
     ? '<div class="act fade" style="background:var(--crit-bg);border-color:'
       + 'color-mix(in srgb,var(--crit) 30%,transparent);margin-bottom:14px">'
@@ -627,7 +672,7 @@ async function renderToday(){
     : '';
 
   shell(shopName(), shopSub(),
-    installBar() + waDown + hello + money
+    installBar() + waNew + waDown + hello + money
     + (act ? '<div style="margin-top:14px">' + act + '</div>' : '')
     + orderCards() + voiceCard() + dec + checkpoint
     + '<div class="sect">Chase today<span class="cnt">'
@@ -1553,8 +1598,15 @@ async function renderMoney(){
         // pakka sir" is the thing the owner recognises.
         var hw = holdWords(p.kind, p.promise_date, p.hold_until);
         var line = hw.list + (p.said ? ' · “' + p.said + '”' : '');
-        return '<div class="row" style="cursor:pointer" onclick="partyView(' + jq(p.client_id) + ')">'
-         + '<span class="nm"><b>' + esc(p.name) + '</b><span>' + esc(line) + '</span></span>'
+        // A promise whose day has gone by is the one to act on: it says so, in red, with a stripe.
+        var gone = p.kind === 'promise' && p.promise_date
+          ? Math.floor((Date.now() - new Date(p.promise_date + 'T00:00:00+05:30')) / 864e5) - 1 : -1;   // calendar days since the promised day
+        return '<div class="row' + (gone >= 0 ? ' sv2' : '') + '" style="cursor:pointer" onclick="partyView('
+         + jq(p.client_id) + ')"><span class="stripe"></span>'
+         + '<span class="nm"><b>' + esc(p.name) + '</b>'
+         + (gone >= 0 ? '<span style="color:var(--crit);font-weight:650">Promise broken, '
+             + (gone + 1) + ' day' + (gone ? 's' : '') + ' ago</span>' : '')
+         + '<span>' + esc(line) + '</span></span>'
          // a questioned bill is settled on the party page, with the bills in view
          + (p.kind === 'dispute'
              ? '<span class="chev">&#8250;</span>'
@@ -1717,7 +1769,7 @@ async function releaseFrom(cid, btn){
 function wa(){ return (S.today && S.today.wa) || {state:'unknown'}; }
 function waTag(){
   var st = wa().state;
-  return st === 'up' ? 'connected' : (st === 'down' ? 'not connected' : 'unknown');
+  return st === 'up' ? 'connected' : (st === 'down' ? 'not connected' : st === 'new' ? 'not linked' : 'unknown');
 }
 function waPill(){
   var st = wa().state;
@@ -1727,6 +1779,7 @@ function waWord(){
   var st = wa().state;
   if (st === 'up') return 'reminders can go out right now';
   if (st === 'down') return 'not linked, so nothing can go out. Link it from this phone';
+  if (st === 'new') return 'link it once, and bills and reminders go from your own number';
   return 'ASVA has not checked recently';
 }
 async function renderSetup(){
