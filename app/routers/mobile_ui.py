@@ -296,14 +296,13 @@ APP_HTML = r"""<!doctype html><html lang="en"><head>
 // ── token ────────────────────────────────────────────────────────────────
 // A token in the address bar ends up in history and in any Referer header, so
 // it is stored once and scrubbed out of the URL immediately.
-var TOKEN = '';
+var TOKEN = '', LOGIN = '';
 try {
   var qs = new URLSearchParams(location.search);
   var qt = (qs.get('token') || '').trim();
-  if (qt) {
-    localStorage.setItem('asva_m_token', qt);
-    history.replaceState(null, '', location.pathname);
-  }
+  LOGIN = (qs.get('login') || '').trim();          // one-time code from the WhatsApp link: traded in boot()
+  if (qt) localStorage.setItem('asva_m_token', qt);
+  if (qt || LOGIN) history.replaceState(null, '', location.pathname);
   TOKEN = localStorage.getItem('asva_m_token') || '';
 } catch (e) { TOKEN = ''; }
 
@@ -452,7 +451,20 @@ function shopSub(){
        + ' · chasing ' + on + ' part' + (on === 1 ? 'y' : 'ies');
 }
 
+async function redeemLogin(code){
+  var r = await fetch('/m/api/login', {method:'POST', headers:{'Content-Type':'application/json'},
+                                       body: JSON.stringify({code: code})});
+  var j = {}; try { j = await r.json(); } catch (e) {}
+  if (!r.ok || !j.token) throw new Error(j.detail || 'That code did not work.');
+  try { localStorage.setItem('asva_m_token', j.token); } catch (e) {}
+  TOKEN = j.token; S.sum = null; S.today = null;
+}
 async function boot(){
+  if (LOGIN) {
+    var code = LOGIN; LOGIN = '';
+    try { await redeemLogin(code); }
+    catch (e) { if (!TOKEN) { loginView(); toast(e.message + ' Send APP to the ASVA number for a new link.'); return; } }
+  }
   if (!TOKEN) return loginView();
   shell('ASVA', '', skeleton());
   try { S.sum = await api('summary'); }
@@ -2142,8 +2154,8 @@ function loginView(){
   document.body.classList.add('noTabs');
   app.innerHTML = '<div class="login fade"><div class="lm">' + MARK + '</div>'
    + '<h1>ASVA on your phone</h1>'
-   + '<p>Open the ASVA app on your shop computer, go to Settings and scan the phone '
-   + 'QR code. Or type the code it shows you.</p>'
+   + '<p>Open the link ASVA sent you on WhatsApp, or type the 8-letter code from it. '
+   + 'No link? Send <b>APP</b> to the ASVA number and a fresh one comes.</p>'
    + '<div class="fgrid"><input id="tk" placeholder="Your ASVA code" autocomplete="off"'
    + ' autocapitalize="characters" spellcheck="false">'
    + '<button class="btn btn-pri btn-full" onclick="doLogin()">Open my shop</button></div>'
@@ -2152,10 +2164,14 @@ function loginView(){
   var i = document.getElementById('tk');
   i.onkeydown = function(e){ if (e.key === 'Enter') doLogin(); };
 }
-function doLogin(){
+async function doLogin(){
   var v = (document.getElementById('tk').value || '').trim();
-  if (!v) return toast('Enter the code from the computer app.');
-  try { localStorage.setItem('asva_m_token', v); } catch(e){}
+  if (!v) return toast('Enter the code ASVA sent you.');
+  if (/^[A-Za-z0-9]{4}[- ]?[A-Za-z0-9]{4}$/.test(v)) {       // a one-time code, as sent on WhatsApp
+    try { await redeemLogin(v); } catch (e) { return toast(e.message); }
+    return boot();
+  }
+  try { localStorage.setItem('asva_m_token', v); } catch(e){}   // the computer app's long code (older shops)
   TOKEN = v; boot();
 }
 async function refresh(){ S.today = null; S.money = null; S.inbox = null; S.cp = null; S.orders = null;

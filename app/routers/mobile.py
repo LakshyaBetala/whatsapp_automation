@@ -1170,6 +1170,22 @@ def api_wa_code(p: _MTok):
     raise HTTPException(status_code=409 if why else 503, detail=why or "Could not get a code. Try again.")
 
 
+class _MLogin(BaseModel):
+    code: str = Field(min_length=6, max_length=20)
+
+
+@router.post("/api/login")
+def api_login(p: _MLogin):
+    """Trade a one-time login code (from the WhatsApp link, or typed) for this phone's session. The code is spent
+    here, so the link in the chat opens nothing a second time."""
+    from app.services import pairing
+    try:
+        out = pairing.redeem(require_db(), p.code)
+    except pairing.PairingError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    return {"token": out["agent_token"], "business_name": out.get("business_name") or ""}
+
+
 @router.post("/api/setup-code")
 def api_setup_code(p: _MTok):
     """A one-use code that links a new Tally computer to this shop (Tally Voice's installer asks for it).

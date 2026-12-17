@@ -110,6 +110,8 @@ _MOBILE_WRITE_ALLOWED = {
     "/m/api/wa/start", "/m/api/wa/code",
     # A setup code for the shop's Tally computer (Tally Voice's installer).
     "/m/api/setup-code",
+    # Trading the one-time code from the WhatsApp link (or typed) for this phone's session.
+    "/m/api/login",
 }
 
 
@@ -329,7 +331,8 @@ def test_phone_app_javascript_parses():
 
 
 # Routes whose caller is the Tally Voice agent on the shop PC (voicedesk/asva.py), not a phone screen.
-_CALLED_BY_VOICE_AGENT = {"/m/api/pending/booked", "/m/api/bill/send", "/m/api/voice/ai", "/m/api/voice/log"}
+_CALLED_BY_VOICE_AGENT = {"/m/api/pending/booked", "/m/api/bill/send", "/m/api/voice/ai", "/m/api/voice/log",
+                          "/m/api/login"}   # login: called with fetch() before there is a token, not post()
 
 
 def test_every_write_action_has_a_screen_that_calls_it():
@@ -352,15 +355,34 @@ def test_the_shell_never_hardcodes_a_token():
     assert "history.replaceState" in APP_HTML
 
 
-def test_the_bot_link_carries_the_owner_token():
+def test_the_bot_link_signs_in_once_and_never_carries_the_token(monkeypatch):
     """A bare /m link lands the owner on a sign-in asking for a code he has
-    never seen, which is where the whole move to the app would have died."""
-    from app.services import bot
-    assert "?token=abc123" in bot._app_link("abc123")
-    assert "?token=" in bot._app_moved_reply("english", "abc123")
-    assert "?token=" in bot._with_app_link("open {app} now", "abc123")
-    # no token known: still a usable link, just not a one-tap one
-    assert bot._app_link("").endswith("/m")
+    never seen, so the link must sign him in; but a chat is forwarded and backed
+    up, so it carries a one-time login code, never the shop's token."""
+    from app.services import bot, pairing
+    monkeypatch.setattr(bot, "require_db", lambda: FakeDB({"businesses": [BIZ]}))
+    monkeypatch.setattr(pairing, "mint", lambda db, bid, **k: {"code": "K7QM3XPA"})
+    for s in (bot._app_link("tok-good"), bot._app_moved_reply("english", "tok-good"),
+              bot._with_app_link("open {app} now", "tok-good")):
+        assert "?login=K7QM3XPA" in s and "tok-good" not in s
+    # no token known, or an unknown one: still a usable link, just not a one-tap one
+    assert bot._app_link("").endswith("/m") and bot._app_link("nope").endswith("/m")
+
+
+def test_login_code_is_spent_once(monkeypatch):
+    from app.services import pairing
+    c = _client(monkeypatch, FakeDB({"businesses": [BIZ]}))
+    used = []
+
+    def redeem(db, code):
+        if used:
+            raise pairing.PairingError("This code was already used. Ask for a fresh one.")
+        used.append(code)
+        return {"agent_token": "tok-good", "business_name": "RISHAB TRADING"}
+    monkeypatch.setattr(pairing, "redeem", redeem)
+    assert c.post("/m/api/login", json={"code": "K7QM-3XPA"}).json()["token"] == "tok-good"
+    r = c.post("/m/api/login", json={"code": "K7QM-3XPA"})
+    assert r.status_code == 400 and "already used" in r.json()["detail"]
 
 
 def test_the_home_screen_icon_is_the_real_mark():

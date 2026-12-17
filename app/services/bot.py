@@ -89,6 +89,7 @@ _CMD_ALIASES = {
 # that the bot no longer pretends to be the control panel: it does alerts, the
 # morning and evening summary, and answering a question.
 MOVED_TO_APP = frozenset({
+    "APP", "LINK", "LOGIN",           # a fresh one-time sign-in link, e.g. for a new phone
     "LIST", "CHECK", "STOP", "START", "TERMS", "REMIND", "PROMISES", "CHASE",
     "EXCLUDE", "INCLUDE", "RECOVERED", "CASH", "FORECAST", "CARD",
     "REPORTCARD", "SCORE", "SCORECARD", "LETTER", "NOTICE", "SENT",
@@ -96,19 +97,36 @@ MOVED_TO_APP = frozenset({
 })
 
 
-def _app_link(token: str = "") -> str:
+LOGIN_HOURS = 72
+
+
+def _app_link(token: str = "", db=None) -> str:
     """The owner's own one-tap link into the phone app.
 
-    The token matters more than it looks. A bare /m link opens a sign-in
-    asking for a code the owner has never seen, so he closes it and goes back
-    to typing LIST. This chat is owner-only, so the link carries his token and
-    the app is simply open when it loads.
+    A bare /m link opens a sign-in asking for a code he has never seen, so he
+    closes it and goes back to typing LIST: the link must sign him in. It never
+    carries the shop's token itself (17 Dec 2026): a chat is read by family and
+    staff, forwarded and backed up, and the token never expires. It carries a
+    one-time login code instead (a pairing code: single use, 72 hours), which
+    the app trades for the token once and then scrubs from the address bar. An
+    old or forwarded link opens nothing. No code can be minted: a bare link.
     """
-    from urllib.parse import quote
     from app.config import settings as _st
     base = (getattr(_st, "public_base_url", "") or "https://app.tryasva.com")
     url = base.rstrip("/") + "/m"
-    return url + "?token=" + quote(token) if token else url
+    code = _login_code(token, db) if token else ""
+    return url + "?login=" + code if code else url
+
+
+def _login_code(token: str, db=None) -> str:
+    from app.services import pairing
+    try:
+        db = db or require_db()
+        b = (db.table("businesses").select("id").eq("agent_token", token).limit(1).execute()).data or []
+        return pairing.mint(db, b[0]["id"], ttl_hours=LOGIN_HOURS, note="phone-login")["code"] if b else ""
+    except Exception:
+        log.warning("could not mint a phone login code; sending a bare app link", exc_info=True)
+        return ""
 
 
 def _with_app_link(text: str, token: str = "") -> str:
@@ -257,7 +275,7 @@ def _self_signup(db, from_number: str) -> str:
             + INSTALL_LINE + "\n\n"
             "*2. When it asks, type this setup code:*\n\n"
             f"```{code['code_display']}```\n(one use, 24 hours)\n\n"
-            "*3. Open your ASVA app on this phone:*\n" + _app_link(biz.get("agent_token") or "")
+            "*3. Open your ASVA app on this phone:*\n" + _app_link(biz.get("agent_token") or "", db)
             + "\n\nIn the app, Setup links your WhatsApp, so bills and reminders go from your own number. "
               "At the computer, hold Ctrl+Space and talk to Tally.\n\n"
               "Stuck anywhere? Reply here and our team will help.")

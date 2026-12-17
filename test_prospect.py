@@ -172,7 +172,7 @@ def test_yes_creates_the_shop_and_hands_over_everything(monkeypatch):
     assert shop["whatsapp_number"] == "919876500001" and shop["subscription_status"] == "trial"
     code = next(iter(db.store["pairing_codes"].values()))
     assert code["business_id"] == shop["id"]
-    assert "TallyVoice-install.ps1" in r and "/m?token=" + shop["agent_token"] in r and "15 days" in r
+    assert "TallyVoice-install.ps1" in r and "/m?login=" in r and shop["agent_token"] not in r and "15 days" in r
     assert "—" not in r and "–" not in r
 
 
