@@ -2555,6 +2555,11 @@ def admin_preview(
     return {"message": text or ""}
 
 
+class SendNowPayload(BaseModel):     # dropped by 30db87c: /m/api/remind and Send now answered 500 since 24 Oct
+    token: str
+    party: str
+
+
 @router.post("/admin/send-now")
 async def admin_send_now(payload: SendNowPayload):
     """Send a reminder to ONE party immediately (owner presses 'Send now').
