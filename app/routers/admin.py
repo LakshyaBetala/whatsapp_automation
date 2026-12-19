@@ -440,6 +440,7 @@ _NAV_PAGES = [
     ("reminders", "Reminders", "/admin/reminders"),
     ("payments", "Payments", "/admin/payments"),
     ("analytics", "Analytics", "/admin/analytics"),
+    ("team", "Team", "/admin/team"),
     ("accounts", "Accounts", "/admin/accounts"),
 ]
 
