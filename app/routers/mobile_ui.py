@@ -342,6 +342,7 @@ function prettyPhone(w){
 
 var I = {
   today:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12h4l2.5 6 5-13L17 12h4"/></svg>',
+  bag:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="8" width="17" height="11.5" rx="2.5"/><path d="M9 8V6.500A2 2 0 0 1 11 4.500h2a2 2 0 0 1 2 2V8M3.500 13h17"/></svg>',
   people:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="9" cy="8" r="3.2"/><path d="M3 20c0-3.3 2.7-5.5 6-5.5s6 2.2 6 5.5"/><path d="M16 5.5a3.2 3.2 0 0 1 0 5"/><path d="M18 14.8c2 .7 3 2.6 3 5.2"/></svg>',
   money:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M7 6h8M7 10h8M13 6c2.8 0 2.8 4 0 4H8l6 8"/></svg>',
   gear:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M12 3v2.2M12 18.8V21M4.2 7.5l1.9 1.1M17.9 15.4l1.9 1.1M4.2 16.5l1.9-1.1M17.9 8.6l1.9-1.1"/></svg>',
@@ -398,11 +399,12 @@ function header(title, sub, back){
 function tabs(){
   var items = [['today','Today',I.today], ['parties','Parties',I.people],
                ['money','Money',I.money], ['setup','Setup',I.gear]];
+  if ((S.team || {}).allowed) items.splice(2, 0, ['team','Team',I.bag]);   // its own page
   var needs = S.sum && S.sum.stage === 'pick';
   return '<nav class="tabs">' + items.map(function(it){
     var dot = (it[0] === 'setup' && needs) ? '<span class="dot"></span>' : '';
-    return '<button class="' + (TAB === it[0] ? 'on' : '') + '" onclick="go(' + jq(it[0]) + ')">'
-      + it[2] + dot + '<span>' + it[1] + '</span></button>';
+    return '<button class="' + (TAB === it[0] ? 'on' : '') + '" onclick="' + (it[0] === 'team' ? 'openTeam()' : 'go(' + jq(it[0]) + ')') + '">'
+      + it[2] + dot + (it[0] === 'team' && S.team.waiting ? '<i>' + S.team.waiting + '</i>' : '') + '<span>' + it[1] + '</span></button>';
   }).join('') + '</nav>';
 }
 function shell(title, sub, inner){
@@ -985,7 +987,7 @@ function paintParty(){
   var rc = d.record || {};
   var record = (rc.label || rc.pays)
     ? '<div class="sect">How they pay</div><div class="card fade d1">'
-      + (rc.label ? '<b><span class="gd" style="background:' + esc(rc.color || 'var(--muted)')
+      + (rc.label ? '<b style="display:block;padding-bottom:10px"><span class="gd" style="background:' + esc(rc.color || 'var(--muted)')
           + '"></span>' + esc(rc.label) + '</b>' : '')
       + (rc.pays ? '<div class="msg"' + (rc.label ? '' : ' style="border-top:0"')
           + '>Usually pays: <b>' + esc(rc.pays) + '</b><span>' + esc(rc.pays_basis)
@@ -998,8 +1000,7 @@ function paintParty(){
   var sched = (d.schedule && d.schedule.label)
     ? '<div class="card fade d1" style="margin-top:12px;display:flex;'
       + 'align-items:center;gap:12px"><div style="flex:1;min-width:0">'
-      + '<div style="font-size:.72rem;font-weight:700;letter-spacing:.09em;'
-      + 'text-transform:uppercase;color:var(--muted)">Next reminder</div>'
+      + '<div style="font-size:.88rem;color:var(--muted)">Next reminder</div>'
       + '<div style="font-weight:650;margin-top:3px">' + esc(d.schedule.label)
       + '</div></div>'
       + (d.reminders_on ? '' : '<span class="pill pill-off">paused</span>')
@@ -1492,6 +1493,10 @@ async function renderSetup(){
     + srow('The computer app', 'Setup, batches, letters and reports live there',
            '<a class="btn" style="min-height:40px;padding:9px 13px" href="/download">Get it</a>')
     + '</div>'
+    + '<div class="sect">Theme</div><div class="themes">' + ['green','blue','midnight','slate'].map(function(k){
+        var on = document.documentElement.dataset.theme === k;
+        return '<button class="' + (on ? 'on' : '') + '" aria-pressed="' + on + '" onclick="asvaTheme(' + jq(k) + ');renderSetup()"><i data-theme="' + k + '"></i>'
+          + k.charAt(0).toUpperCase() + k.slice(1) + '</button>'; }).join('') + '</div>'
     + '<div class="sect">This phone</div><div class="rows fade d1">'
     + srow('Install ASVA', 'Add it to your home screen so it opens like an app',
            '<button class="btn" style="min-height:40px;padding:9px 13px" onclick="doInstall()">'
@@ -1661,3 +1666,7 @@ if ('serviceWorker' in navigator) {
   });
 }
 </script></body></html>"""
+
+from app.routers.skin import FONT, OWNER_SKIN, THEME_JS  # noqa: E402
+
+APP_HTML = APP_HTML.replace("</style></head>", OWNER_SKIN + "</style>" + FONT + THEME_JS + "</head>", 1)

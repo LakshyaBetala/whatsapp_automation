@@ -1,128 +1,196 @@
-"""The salesman's app (/s/<link>): one page, installable from the browser. routers/team.py serves it.
+"""The salesman's app (/s/<link>): installable from the browser. routers/team.py serves it.
 
-The duty switch leads: on = location shared and work allowed, off = look only. The server
-enforces both; the screen only explains them. Colours are the owner app's (mobile_ui.py).
+Looks like the ASVA desktop app on purpose: its dark shell, gold tick, Anek type and the same
+four themes (desktop/renderer/index.html). The duty switch leads: on = location shared and
+work allowed, off = look only. The server enforces both; the screen only explains them.
 """
+
+from app.routers.skin import FONT, THEMES
+
+TICK = '<svg class="tick" viewBox="0 0 100 100" aria-hidden="true"><path d="M27 42l19 30 27-44"/></svg>'
 
 SALESMAN_HTML = r"""<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<meta name="theme-color" content="#f5f6f2" media="(prefers-color-scheme:light)">
-<meta name="theme-color" content="#0e1411" media="(prefers-color-scheme:dark)">
+<meta name="theme-color" id="tc" content="#17211b">
 <meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-title" content="ASVA Sales">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <link rel="manifest" href="__BASE__/app.webmanifest"><link rel="apple-touch-icon" href="/logo.png"><link rel="icon" href="/logo.png">
+__FONT__
 <title>ASVA Sales</title>
 <style>
- :root{--bg:#f5f6f2;--card:#fff;--ink:#132019;--ink2:#37473e;--muted:#63746a;--line:#e3e8e0;--fill:#eef1ea;
-  --accent:#0a7d33;--wash:#eaf6ee;--crit:#b5341c;--crit-bg:#fdece8;--warn:#8a5a00;--warn-bg:#fbf3e0;
-  --on:#0b5d2a;--on2:#8fe3ae;--go-ink:#fff}
- @media (prefers-color-scheme:dark){:root{--bg:#0e1411;--card:#18201b;--ink:#e9f1eb;--ink2:#b6c6bc;--muted:#8fa297;
-  --line:#26302a;--fill:#212a25;--accent:#46d67e;--wash:#16271c;--crit:#ff8a70;--crit-bg:#33201c;--warn:#e7b96b;
-  --warn-bg:#2e2717;--on:#0d4a25;--go-ink:#04240f}}
+__THEMES__
+ :root{--ease:cubic-bezier(.22,1,.36,1)}
  *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
  html,body{overflow-x:clip}
- body{margin:0;font:400 16px/1.45 'SF Pro Display',system-ui,-apple-system,'Segoe UI',Roboto,sans-serif;background:var(--bg);
-  color:var(--ink);-webkit-font-smoothing:antialiased;padding-bottom:calc(84px + env(safe-area-inset-bottom))}
- button,input{font:inherit;color:inherit}button{cursor:pointer;touch-action:manipulation}
- :focus-visible{outline:2px solid var(--accent);outline-offset:2px}
- main{max-width:560px;margin:0 auto;padding:calc(env(safe-area-inset-top) + 18px) 16px 24px}
+ html{background:var(--head)}
+ body{margin:0;min-height:100vh;min-height:100dvh;font:420 1rem/1.45 'Anek Latin','Anek Devanagari',system-ui,'Segoe UI',sans-serif;background:var(--page);color:var(--ink);
+  -webkit-font-smoothing:antialiased;padding-bottom:calc(104px + env(safe-area-inset-bottom))}
+ body.form{padding-bottom:calc(24px + env(safe-area-inset-bottom))}
+ button,input{font:inherit;color:inherit}button{cursor:pointer;touch-action:manipulation;border:0;background:none;padding:0}
+ :focus-visible{outline:2px solid var(--gold);outline-offset:2px}
+ svg{width:24px;height:24px;fill:none;stroke:currentColor;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round;flex:none}
+ .tick{stroke:var(--gold-ink);stroke-width:13;width:30px;height:30px}
  .num{font-variant-numeric:tabular-nums}
- .shop{color:var(--muted);font-size:.86rem}
- h1{margin:0 0 16px;font-size:1.6rem;letter-spacing:-.03em;line-height:1.15}
- /* duty */
- .duty{position:relative;overflow:hidden;display:block;width:100%;text-align:left;border:1px solid var(--line);background:var(--card);
-  border-radius:24px;padding:20px;transition:background-color .35s,color .35s,border-color .35s}
- .duty.on{background:var(--on);border-color:var(--on);color:#fff}
- .duty .top{position:relative;display:flex;align-items:center;gap:16px}
- .duty b{display:block;font-size:1.25rem;letter-spacing:-.02em}
- .duty .sub{display:block;font-size:.88rem;color:var(--muted);margin-top:3px;transition:color .35s}.duty.on .sub{color:#cfeeda}
- .sw{flex:none;margin-left:auto;width:74px;height:42px;border-radius:99px;background:var(--fill);border:1px solid var(--line);padding:3px;transition:background-color .25s,border-color .25s}
- .sw i{display:block;width:34px;height:34px;border-radius:99px;background:#fff;box-shadow:0 2px 6px rgba(0,0,0,.22);transition:transform .28s cubic-bezier(.3,1.25,.5,1)}
- .duty.on .sw{background:var(--on2);border-color:var(--on2)}.duty.on .sw i{transform:translateX(32px)}
- .duty.busy{opacity:.75}
- .ring{position:absolute;right:37px;top:50%;width:0;height:0;opacity:0}.duty.on .ring{opacity:1}
- .ring::before,.ring::after{content:'';position:absolute;left:-90px;top:-90px;width:180px;height:180px;border-radius:50%;border:1.5px solid var(--on2);opacity:0}
- @media (prefers-reduced-motion:no-preference){.duty.on .ring::before,.duty.on .ring::after{animation:ring 3.6s ease-out infinite}.duty.on .ring::after{animation-delay:1.8s}
-  @keyframes ring{0%{transform:scale(.3);opacity:.55}100%{transform:scale(1.5);opacity:0}}}
- .stats{display:grid;grid-template-columns:1.5fr 1fr 1fr;margin:14px 2px 4px}
- .stats b{display:block;font-size:1.2rem;letter-spacing:-.02em}.stats span{font-size:.78rem;color:var(--muted)}
- /* lists */
- .search{position:sticky;top:0;z-index:5;background:var(--bg);padding:10px 0;margin-top:8px}
- .in1{width:100%;min-height:50px;padding:12px 16px;border:1px solid var(--line);border-radius:14px;background:var(--card);font-size:16px}
- .rows{background:var(--card);border:1px solid var(--line);border-radius:18px;overflow:hidden}
- .row{display:flex;width:100%;align-items:center;gap:12px;min-height:66px;padding:12px 16px;border:0;border-bottom:1px solid var(--line);background:none;text-align:left}
+ .w{max-width:560px;margin:0 auto;padding-left:18px;padding-right:18px}
+ h1,h2{font-weight:680;letter-spacing:-.02em;margin:0}
+
+ /* ── the shell: ASVA's dark bar on top, its menu as a dock below ── */
+ #top{background:var(--head);color:var(--hink);padding-top:calc(env(safe-area-inset-top) + 14px);padding-bottom:42px}
+ .brand{display:flex;align-items:center;gap:10px;min-height:44px}
+ .brand img{width:36px;height:36px;border-radius:10px;box-shadow:0 0 0 1px var(--hline)}
+ .brand .wm{font-weight:800;font-size:1.36rem;letter-spacing:.035em;line-height:1}
+ .brand .wm small{display:block;font-weight:450;font-size:.8rem;letter-spacing:0;color:var(--hdim);margin-top:4px;max-width:210px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+ .me{margin-left:auto;width:44px;height:44px;border-radius:14px;background:var(--head2);border:1px solid var(--hline);font-weight:700;font-size:1.06rem;display:grid;place-items:center}
+ .titles{display:flex;align-items:center;gap:12px;min-height:44px}.titles h1{font-size:1.44rem;line-height:1.15;overflow-wrap:anywhere}
+ .ib{flex:none;width:44px;height:44px;border-radius:14px;background:var(--head2);border:1px solid var(--hline);display:grid;place-items:center}
+ .sheet{position:relative;margin-top:-24px;background:var(--page);border-radius:26px 26px 0 0;padding-top:22px;min-height:40vh}
+ #dock{position:fixed;inset:auto 0 0 0;z-index:9;background:var(--head);border-top:1px solid var(--hline);padding:8px 10px calc(8px + env(safe-area-inset-bottom));box-shadow:0 -14px 34px -18px rgba(8,16,12,.5)}
+ #dock[hidden]{display:none}
+ #dock>div{max-width:540px;margin:0 auto;display:grid;grid-template-columns:repeat(5,1fr);gap:4px}
+ #dock button{position:relative;min-height:58px;border-radius:16px;color:var(--hdim);font-size:.76rem;font-weight:560;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;transition:background-color .2s,color .2s}
+ #dock button.on{background:var(--on);color:#fff}
+ #dock .plus{color:var(--hink)}#dock .plus span{display:grid;place-items:center;width:54px;height:54px;margin-top:-32px;border-radius:19px;background:var(--gold);color:var(--gold-ink);box-shadow:0 0 0 5px var(--head),0 10px 20px -6px rgba(242,183,5,.5);transition:transform .16s var(--ease)}
+ #dock .plus svg{width:28px;height:28px;stroke-width:2.4}#dock .plus.on{background:none;color:var(--gold)}#dock .plus:active span{transform:scale(.93)}
+ #dock i{position:absolute;top:5px;left:calc(50% + 6px);min-width:18px;height:18px;padding:0 5px;border-radius:9px;background:var(--gold);color:var(--gold-ink);font:700 .7rem/18px 'Anek Latin',sans-serif}
+
+ /* ── the duty switch: the knob is the ASVA tick ── */
+ .day{display:flex;align-items:flex-end;gap:18px;margin:20px 0 18px}
+ .day .big{flex:1}.day .big b{display:block;font-size:2.9rem;font-weight:700;letter-spacing:-.045em;line-height:1}
+ .day span{font-size:.88rem;color:var(--hdim)}.day .sm b{display:block;font-size:1.44rem;font-weight:660;line-height:1.1;letter-spacing:-.02em}
+ .duty{position:relative;display:block;width:100%;height:76px;border-radius:25px;background:var(--head2);border:1px solid var(--hline);text-align:left;overflow:hidden;transition:background-color .35s,border-color .35s}
+ .duty .knob{position:absolute;left:5px;top:5px;width:64px;height:64px;border-radius:20px;background:#46544c;display:grid;place-items:center;transition:left .46s var(--ease),background-color .3s,box-shadow .3s;z-index:1}
+ .duty .knob .tick{stroke:#1a2620}
+ .duty .tx{position:absolute;inset:0 18px 0 86px;display:flex;flex-direction:column;justify-content:center;transition:inset .46s var(--ease)}
+ .duty b{font-size:1.16rem;font-weight:660;line-height:1.2}.duty small{font-size:.86rem;color:var(--hdim);line-height:1.3;margin-top:2px}
+ .duty.on{background:var(--on);border-color:transparent}.duty.on .knob{left:calc(100% - 69px);background:var(--gold);box-shadow:0 6px 18px -4px rgba(0,0,0,.45)}.duty.on .knob .tick{stroke:var(--gold-ink)}
+ .duty.on .tx{inset:0 86px 0 20px}.duty.on small{color:#d4e6da}
+ .duty.busy .knob{opacity:.7}.duty:active .knob{width:70px}.duty.on:active .knob{left:calc(100% - 75px)}
+
+ /* ── blocks ── */
+ .hd{display:flex;align-items:baseline;justify-content:space-between;gap:12px;margin:26px 0 12px}.hd h2{font-size:1.16rem}.hd button{color:var(--accent);font-weight:620;min-height:44px;margin:-12px 0;padding:0 2px}
+ .hd:first-child{margin-top:2px}
+ .quick{display:grid;grid-template-columns:repeat(4,1fr);gap:8px}
+ .quick button{display:flex;flex-direction:column;align-items:center;gap:8px;font-size:.86rem;font-weight:560;line-height:1.15;padding:2px 0}
+ .quick span{width:100%;max-width:78px;height:62px;border-radius:20px;background:var(--card);border:1px solid var(--line);display:grid;place-items:center;color:var(--accent);transition:transform .14s var(--ease),background-color .14s}
+ .quick svg{width:27px;height:27px}.quick button:active span{transform:scale(.94);background:var(--wash)}.quick.off button:not(:last-child){opacity:.45}
+ .panel{background:var(--card);border:1px solid var(--line);border-radius:22px;overflow:hidden}
+ .row{display:flex;width:100%;align-items:center;gap:13px;min-height:72px;padding:12px 16px;text-align:left;border-bottom:1px solid var(--line);transition:background-color .12s}
  .row:last-child{border-bottom:0}button.row:active{background:var(--fill)}
- .row .l{flex:1;min-width:0;overflow-wrap:anywhere}.row .l b{display:block;font-weight:600}.row .l span{font-size:.84rem;color:var(--muted)}
- .row .l .late{color:var(--crit)}.row .r{font-weight:700;white-space:nowrap}
- .pill{display:inline-block;font-size:.76rem;font-weight:600;font-style:normal;padding:4px 10px;border-radius:99px;background:var(--fill);color:var(--ink2);white-space:nowrap}
- .pill.waiting{background:var(--warn-bg);color:var(--warn)}.pill.approved,.pill.typing,.pill.done{background:var(--wash);color:var(--accent)}.pill.rejected{background:var(--crit-bg);color:var(--crit)}
- .empty{padding:44px 24px;text-align:center;color:var(--muted)}
- h2{font-size:1rem;margin:24px 2px 10px}
- /* party and bill */
- .bar{display:flex;align-items:center;gap:12px;margin-bottom:18px}
- .back{flex:none;width:44px;height:44px;border-radius:99px;border:1px solid var(--line);background:var(--card);display:grid;place-items:center}
- .bar b{font-size:1.08rem;overflow-wrap:anywhere;line-height:1.25}
- .owe{font-size:2.5rem;font-weight:700;letter-spacing:-.045em;line-height:1}.owe+div{color:var(--muted);font-size:.9rem;margin-top:6px}
- .acts{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:20px}.acts+.acts{margin-top:10px}
- .btn{display:flex;align-items:center;justify-content:center;gap:8px;min-height:52px;padding:12px 16px;border:1px solid var(--line);border-radius:14px;background:var(--card);font-weight:600;text-decoration:none;color:var(--ink)}
- .btn:active{transform:scale(.985)}.btn:disabled{opacity:.55}
- .pri{background:var(--accent);border-color:var(--accent);color:var(--go-ink)}.full{width:100%;margin-top:10px}
- .lock{margin-top:20px;padding:16px;border-radius:16px;background:var(--fill);color:var(--ink2);font-size:.92rem}.lock .btn{margin-top:12px;width:100%}
- label,.lab{display:block;font-size:.84rem;color:var(--muted);margin:16px 0 6px}
- .seg{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
- .seg button{min-height:48px;border:1px solid var(--line);border-radius:12px;background:var(--card);font-weight:600}
- .seg button.on{border-color:var(--accent);background:var(--wash);color:var(--accent)}
- .ln{padding:14px 16px;border-bottom:1px solid var(--line)}.ln:last-child{border:0}
- .ln .h{display:flex;gap:10px;align-items:flex-start}.ln .h b{flex:1;font-weight:600;overflow-wrap:anywhere}
- .ln .x{border:0;background:none;color:var(--muted);min-width:44px;min-height:44px;margin:-10px -12px -6px 0;font-size:.84rem;padding:0 12px}
- .ln .q{display:grid;grid-template-columns:1fr 1fr auto;gap:10px;align-items:end;margin-top:6px}
- .ln .q label{margin:0 0 4px}.ln .q .in1{min-height:46px;padding:8px 12px}.ln .q strong{padding-bottom:12px;min-width:74px;text-align:right}
- .foot{position:sticky;bottom:calc(env(safe-area-inset-bottom) + 10px);margin-top:18px;padding:14px 16px;background:var(--card);border:1px solid var(--line);border-radius:20px;box-shadow:0 12px 30px -14px rgba(10,30,18,.35)}
- .foot .t{display:flex;justify-content:space-between;align-items:baseline}.foot .t b{font-size:1.35rem;letter-spacing:-.02em}
- .hint{color:var(--muted);font-size:.84rem}
- nav{position:fixed;inset:auto 0 0 0;z-index:9;display:grid;grid-template-columns:repeat(5,1fr);background:var(--card);border-top:1px solid var(--line);padding-bottom:env(safe-area-inset-bottom)}
- nav[hidden]{display:none}
- .ic{position:relative;display:grid;place-items:center;height:24px}.ic i{position:absolute;top:-5px;left:calc(50% + 5px);min-width:17px;height:17px;padding:0 4px;border-radius:99px;background:var(--crit);color:var(--card);font:700 .66rem/17px system-ui}
- .plus .ic{width:46px;height:34px;margin-top:-4px;border-radius:13px;background:var(--accent);color:var(--go-ink)}
- .dot{flex:none;width:10px;height:10px;border-radius:99px;background:var(--crit)}.dot.plan{background:var(--accent)}.dot.promise{background:#d19a1e}
- nav button{border:0;background:none;min-height:62px;color:var(--muted);font-size:.76rem;font-weight:600;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px}
- nav button.on{color:var(--accent)}svg{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
- .toast{position:fixed;left:16px;right:16px;bottom:calc(env(safe-area-inset-bottom) + 78px);z-index:20;margin:auto;width:fit-content;max-width:calc(100% - 32px);background:var(--ink);color:var(--bg);padding:12px 18px;border-radius:14px;font-size:.92rem;opacity:0;transform:translateY(8px);transition:.2s;pointer-events:none}
- .toast.show{opacity:1;transform:none}
+ .row .l{flex:1;min-width:0;overflow-wrap:anywhere}.row .l b{display:block;font-weight:620;font-size:1.03rem;line-height:1.25}.row .l small{display:block;font-size:.88rem;color:var(--dim);margin-top:3px;line-height:1.3}
+ .row .r{font-weight:680;font-size:1.06rem;white-space:nowrap;text-align:right;letter-spacing:-.01em}
+ .av{flex:none;width:46px;height:46px;border-radius:15px;display:grid;place-items:center;font-weight:700;font-size:.98rem;background:var(--fill);color:var(--ink)}
+ .av.late{background:var(--late-bg);color:var(--late)}.av.due{background:var(--due-bg);color:var(--due)}.av.paid{background:var(--paid-bg);color:var(--paid)}
+ .tag{display:inline-block;font-size:.8rem;font-weight:620;line-height:1.2;padding:4px 9px;border-radius:9px;white-space:nowrap}
+ .tag.late{background:var(--late-bg);color:var(--late)}.tag.due{background:var(--due-bg);color:var(--due)}.tag.paid{background:var(--paid-bg);color:var(--paid)}.tag.n{background:var(--fill);color:var(--dim)}
+ .none{padding:34px 26px;text-align:center;color:var(--dim)}.none b{display:block;color:var(--ink);font-size:1.08rem;font-weight:640;margin-bottom:4px}.none svg{width:34px;height:34px;color:var(--accent);margin-bottom:10px}
+
+ /* the route: today's stops on one line, ticked off in gold */
+ .route{position:relative}
+ .stop{position:relative;display:flex;gap:14px;width:100%;text-align:left;padding:0 0 12px}
+ .stop .pin{position:relative;flex:none;width:34px;display:flex;justify-content:center;padding-top:18px}
+ .stop .pin::after{content:'';position:absolute;top:0;bottom:-12px;left:16px;width:2px;background:var(--line)}
+ .stop:first-child .pin::after{top:30px}.stop:last-child .pin::after{bottom:auto;height:30px}.stop:only-child .pin::after{display:none}
+ .stop .pin em{position:relative;z-index:1;width:26px;height:26px;border-radius:9px;background:var(--page);border:2px solid var(--dim);display:grid;place-items:center;font:700 .82rem/1 'Anek Latin',sans-serif;color:var(--dim)}
+ .stop.plan .pin em{border-color:var(--accent);color:var(--accent)}.stop.promise .pin em{border-color:var(--due);color:var(--due)}.stop.late .pin em{border-color:var(--late);color:var(--late)}
+ .stop.done .pin em{background:var(--gold);border-color:var(--gold)}.stop .pin .tick{width:19px;height:19px;stroke-width:15}
+ .stop .box{flex:1;min-width:0;display:flex;align-items:center;gap:12px;background:var(--card);border:1px solid var(--line);border-radius:18px;padding:13px 15px;min-height:68px}
+ button.stop:active .box{background:var(--fill)}.stop .l{flex:1;min-width:0;overflow-wrap:anywhere}.stop .l b{display:block;font-weight:620;line-height:1.25}.stop .l small{display:block;font-size:.88rem;color:var(--dim);margin-top:3px}
+ .stop .r{font-weight:680;white-space:nowrap}.stop.done .box{background:none;border-color:transparent;padding-left:4px}
+ .prog{height:8px;border-radius:4px;background:var(--fill);overflow:hidden;margin:0 0 18px}.prog i{display:block;height:100%;border-radius:4px;background:var(--gold);transition:width .5s var(--ease)}
+
+ /* header tools */
+ .find{display:flex;align-items:center;gap:10px;height:52px;margin-top:16px;padding:0 16px;border-radius:17px;background:var(--head2);border:1px solid var(--hline);color:var(--hdim)}
+ .find input{flex:1;min-width:0;height:100%;border:0;background:none;outline:0;color:var(--hink);font-size:1.06rem}.find input::placeholder{color:var(--hdim);opacity:1}
+ .find:focus-within{border-color:var(--gold)}.find input::-webkit-search-cancel-button{filter:invert(1) grayscale(1)}
+ .chips{display:flex;gap:8px;overflow-x:auto;margin:0 -18px 16px;padding:0 18px;scrollbar-width:none}.chips::-webkit-scrollbar{display:none}
+ .chips button{flex:none;min-height:42px;padding:0 15px;border-radius:14px;background:var(--card);border:1px solid var(--line);font-weight:580;color:var(--dim);white-space:nowrap}
+ .chips button.on{background:var(--on);border-color:var(--on);color:#fff}
+ .strip{display:grid;grid-template-columns:repeat(7,1fr);gap:6px;margin-top:16px}
+ .strip button{position:relative;height:66px;border-radius:17px;color:var(--hdim);font-size:.8rem;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:1px;padding-bottom:7px}
+ .strip b{font-size:1.2rem;font-weight:660;color:var(--hink)}.strip button.on{background:var(--gold);color:var(--gold-ink)}.strip button.on b{color:inherit}
+ .strip i{position:absolute;bottom:8px;width:5px;height:5px;border-radius:3px;background:var(--gold)}.strip .on i{background:var(--gold-ink)}
+
+ /* party */
+ .owe{margin-top:18px;font-size:2.9rem;font-weight:700;letter-spacing:-.045em;line-height:1}
+ .age{display:flex;gap:3px;height:10px;margin:16px 0 10px;border-radius:5px;overflow:hidden;background:var(--head2)}.age i{min-width:5px}
+ .key{display:flex;flex-wrap:wrap;gap:5px 16px;font-size:.86rem;color:var(--hdim);min-height:20px}.key span::before{content:'';display:inline-block;width:9px;height:9px;border-radius:3px;margin-right:6px;background:var(--c)}
+ .reach{display:grid;grid-auto-flow:column;grid-auto-columns:1fr;gap:8px;margin-top:18px}
+ .reach a{display:flex;align-items:center;justify-content:center;gap:8px;min-height:48px;border-radius:15px;background:var(--head2);border:1px solid var(--hline);color:var(--hink);text-decoration:none;font-weight:580;font-size:.95rem}.reach svg{width:20px;height:20px}
+ .two{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+ .btn{display:flex;align-items:center;justify-content:center;gap:9px;width:100%;min-height:56px;padding:10px 16px;border-radius:18px;font-weight:640;font-size:1.04rem;background:var(--card);border:1px solid var(--line);text-decoration:none;color:var(--ink);transition:transform .12s var(--ease),filter .12s}
+ .btn:active{transform:scale(.98)}.btn:disabled{opacity:.5}.btn.go{background:var(--accent);border-color:var(--accent);color:var(--accent-ink)}.btn.gold{background:var(--gold);border-color:var(--gold);color:var(--gold-ink)}
+ .btn+.btn{margin-top:10px}.two .btn+.btn{margin-top:0}
+ .lock{display:flex;align-items:center;gap:14px;padding:16px;border-radius:22px;background:var(--due-bg);color:var(--due);line-height:1.35}.lock div{flex:1;font-weight:560}.lock .btn{width:auto;min-height:46px;border-radius:14px;font-size:.96rem}
+
+ /* forms */
+ label,.lab{display:block;font-size:.94rem;font-weight:560;color:var(--dim);margin:22px 0 8px}
+ .in1{width:100%;min-height:54px;padding:12px 16px;border:1px solid var(--line);border-radius:17px;background:var(--card);font-size:1.04rem}.in1:focus{outline:2px solid var(--accent);outline-offset:-1px}
+ .amt{display:flex;align-items:baseline;gap:6px;margin-top:14px;font-size:3.1rem;font-weight:700;letter-spacing:-.04em;line-height:1.1}.amt input{width:100%;min-width:0;border:0;background:none;outline:0;color:var(--hink);font-weight:700;letter-spacing:-.04em;padding:0;caret-color:var(--gold)}.amt input::placeholder{color:var(--hdim);opacity:.55}.amt span{color:var(--hdim)}
+ .fill{display:flex;gap:8px;margin-top:16px;flex-wrap:wrap}.fill button{min-height:42px;padding:0 14px;border-radius:14px;background:var(--head2);border:1px solid var(--hline);font-weight:560}
+ .seg{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}.seg button{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;min-height:80px;border-radius:19px;background:var(--card);border:1px solid var(--line);font-weight:600;color:var(--dim)}
+ .seg button.on{border-color:var(--accent);background:var(--wash);color:var(--accent);box-shadow:inset 0 0 0 1px var(--accent)}
+ .ln{padding:16px;border-bottom:1px solid var(--line)}.ln:last-child{border:0}.ln .h{display:flex;gap:10px;align-items:flex-start}.ln .h b{flex:1;font-weight:620;line-height:1.3;overflow-wrap:anywhere}
+ .ln .x{min-width:44px;min-height:44px;margin:-11px -12px 0 0;color:var(--dim);display:grid;place-items:center}.ln .x svg{width:19px;height:19px}
+ .ln .q{display:flex;gap:10px;align-items:flex-end;margin-top:10px}.ln label{margin:0 0 5px;font-size:.84rem}.ln strong{margin-left:auto;padding-bottom:13px;font-weight:680;white-space:nowrap}
+ .step{display:flex;align-items:center;border:1px solid var(--line);border-radius:15px;background:var(--fill);overflow:hidden}.step button{width:44px;height:48px;font-size:1.3rem;font-weight:500}.step input{width:56px;height:48px;border:0;background:var(--card);text-align:center;font-weight:640;outline-offset:-2px}
+ .rate{width:86px;height:50px;border:1px solid var(--line);border-radius:15px;background:var(--card);padding:0 12px;font-weight:600}
+ .pay{position:sticky;bottom:calc(env(safe-area-inset-bottom) + 12px);z-index:3;margin-top:20px;padding:14px 14px 14px 20px;border-radius:24px;background:var(--head);color:var(--hink);display:flex;align-items:center;gap:14px;box-shadow:0 18px 34px -16px rgba(8,16,12,.6)}
+ .pay div{flex:1}.pay small{display:block;font-size:.84rem;color:var(--hdim)}.pay b{font-size:1.5rem;font-weight:700;letter-spacing:-.03em;line-height:1.15}.pay .btn{width:auto;min-height:52px;padding:0 20px}
+ .track{display:grid;grid-template-columns:repeat(3,1fr);gap:4px;margin-top:12px;font-size:.8rem;font-weight:560;color:var(--dim)}.track span{padding-top:9px;position:relative}.track span::before{content:'';position:absolute;top:0;left:0;right:0;height:4px;border-radius:2px;background:var(--fill)}
+ .track .y{color:var(--ink)}.track .y::before{background:var(--gold)}
+ .bill{padding:16px;border-bottom:1px solid var(--line)}.bill:last-child{border:0}.bill .t{display:flex;gap:12px;align-items:flex-start}.bill .l{flex:1;min-width:0}.bill .l b{display:block;font-weight:620;font-size:1.03rem;line-height:1.25;overflow-wrap:anywhere}.bill .l small{color:var(--dim);font-size:.88rem}.bill .r{font-weight:680;font-size:1.06rem}
+ .why{margin-top:12px;padding:10px 13px;border-radius:13px;background:var(--late-bg);color:var(--late);font-size:.93rem;font-weight:560}
+ /* you */
+ .pick{display:grid;grid-template-columns:1fr 1fr;gap:10px}.pick button{display:flex;align-items:center;gap:12px;min-height:64px;padding:10px 12px;border-radius:19px;background:var(--card);border:1px solid var(--line);font-weight:600;text-align:left}
+ .pick button.on{border-color:var(--accent);box-shadow:inset 0 0 0 1px var(--accent)}.pick i{flex:none;width:42px;height:42px;border-radius:13px;background:linear-gradient(135deg,var(--head) 50%,var(--page) 50%);border:1px solid var(--line);display:grid;place-items:center}.pick i::after{content:'';width:12px;height:12px;border-radius:5px;background:var(--on)}
+ #toast{position:fixed;left:18px;right:18px;bottom:calc(env(safe-area-inset-bottom) + 100px);z-index:20;margin:auto;width:fit-content;max-width:calc(100% - 36px);display:flex;gap:10px;align-items:center;background:var(--ink);color:var(--page);padding:13px 18px;border-radius:17px;font-weight:560;opacity:0;transform:translateY(10px);transition:opacity .2s,transform .3s var(--ease);pointer-events:none;box-shadow:0 14px 30px -12px rgba(0,0,0,.5)}
+ #toast.show{opacity:1;transform:none}
+ .splash{position:fixed;inset:0;z-index:30;background:#14201B;display:grid;place-items:center;align-content:center;gap:16px;color:#f2f6f3;text-align:center;padding:30px}.splash img{width:92px;height:92px}.splash h1{font-size:1.5rem}.splash p{margin:0;color:#a3bcab;max-width:30ch}.splash .btn{margin-top:8px}
+ @media (prefers-reduced-motion:no-preference){.sheet>.w{animation:rise .32s var(--ease)}@keyframes rise{from{opacity:.0;transform:translateY(10px)}}
+  .duty.on .knob::after{content:'';position:absolute;inset:0;border-radius:20px;border:2px solid var(--gold);animation:ring 2.6s ease-out infinite}@keyframes ring{to{transform:scale(1.5);opacity:0}}}
+ @media (prefers-reduced-motion:reduce){*{transition:none!important}}
 </style></head><body>
-<main id="app"><div class="empty">Opening…</div></main>
-<nav id="nav" hidden></nav><div class="toast" id="toast" role="status"></div>
+<div id="top"></div><div class="sheet"><div class="w" id="app"></div></div>
+<nav id="dock" aria-label="Screens" hidden></nav><div id="toast" role="status"></div>
+<div class="splash" id="splash"><img src="/logo.png" alt="ASVA"></div>
 <script>
-const API = __API__;
-let D = null, TAB = 'home', P = null, ITEMS = null, B = null, VIEW = 'home', Q = '', LOG = null, INSTALL = null, MOVING = false;
-const $ = id => document.getElementById(id), app = $('app');
+const API = __API__, TICK = __TICK__;
+let D = null, TAB = 'home', P = null, ITEMS = null, B = null, VIEW = 'home', Q = '', LOG = null, INSTALL = null, MOVING = false, DAY = null, FILT = 'all', BF = 'all', PICK = 'bill';
+const $ = id => document.getElementById(id), app = $('app'), topEl = $('top');
 const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":"&#39;"}[c]));
 const inr = n => '₹' + Number(n || 0).toLocaleString('en-IN', {maximumFractionDigits: 0});
 const num = s => { const v = parseFloat(String(s).replace(/[^0-9.]/g, '')); return isFinite(v) ? v : null; };
 const clock = t => new Date(t).toLocaleTimeString('en-IN', {hour: 'numeric', minute: '2-digit'});
 const day = t => new Date(t).toLocaleDateString('en-IN', {day: 'numeric', month: 'short'});
-const I = {parties: '<svg viewBox="0 0 24 24"><path d="M4 9l1.5-5h13L20 9M4 9v11h16V9M4 9h16M10 20v-6h4v6"/></svg>',
-  bills: '<svg viewBox="0 0 24 24"><path d="M6 3h12v18l-3-2-3 2-3-2-3 2zM9 8h6M9 12h6"/></svg>',
-  home: '<svg viewBox="0 0 24 24"><path d="M4 11l8-7 8 7v9h-5v-6H9v6H4z"/></svg>',
-  agenda: '<svg viewBox="0 0 24 24"><path d="M9 6h11M9 12h11M9 18h11M4 6l1 1 2-2M4 12l1 1 2-2M4 18l1 1 2-2"/></svg>',
-  new: '<svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>',
-  back: '<svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg>'};
-const WORD = {waiting: 'Waiting for the shop', approved: 'Approved', typing: 'Going into Tally', done: 'In Tally', rejected: 'Not approved'};
-function toast(t) { const e = $('toast'); e.textContent = t; e.classList.add('show'); clearTimeout(toast.t); toast.t = setTimeout(() => e.classList.remove('show'), 3200); }
+const s1 = p => '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="' + p + '"/></svg>';
+const I = {home: s1('M4 11l8-7 8 7v9h-5v-6H9v6H4z'), agenda: s1('M6 4v3M18 4v3M4 9h16M5 6h14a1 1 0 011 1v12a1 1 0 01-1 1H5a1 1 0 01-1-1V7a1 1 0 011-1zM9 14.500l2 2 4-4'),
+  plus: s1('M12 5v14M5 12h14'), parties: s1('M4 9l1.500-5h13L20 9M4 9v11h16V9M4 9h16M10 20v-6h4v6'), bills: s1('M6 3h12v18l-3-2-3 2-3-2-3 2zM9 8h6M9 12h6'),
+  cash: s1('M3 7h18v11H3zM12 15a2.500 2.500 0 100-5 2.500 2.500 0 000 5M6 10v5M18 10v5'), upi: s1('M7 2h10v20H7zM11 18.500h2M10 9l2-2 2 2M12 7v6'), cheque: s1('M3 6h18v12H3zM6 10h7M6 14h4M14 15l1.500-2 1 1.500 1.500-2'),
+  visit: s1('M12 21s7-6.200 7-11a7 7 0 10-14 0c0 4.800 7 11 7 11zM12 12.500a2.500 2.500 0 100-5 2.500 2.500 0 000 5'), back: s1('M15 5l-7 7 7 7'), find: s1('M11 18a7 7 0 100-14 7 7 0 000 14M16 16l4 4'),
+  call: s1('M6 3h3l2 5-2.500 1.500a11 11 0 006 6L16 13l5 2v3a2 2 0 01-2 2A16 16 0 014 5a2 2 0 012-2z'), wa: s1('M4 20l1.200-4A8 8 0 1112 20a8 8 0 01-4-1zM9 9.500c.5 2.500 2.500 4.500 5 5'), link: s1('M10 14a4 4 0 005.700 0l3-3a4 4 0 00-5.700-5.700l-1 1M14 10a4 4 0 00-5.700 0l-3 3A4 4 0 0011 18.700l1-1'), x: s1('M6 6l12 12M18 6L6 18')};
+function toast(t) { const e = $('toast'); e.textContent = t; e.classList.add('show'); clearTimeout(toast.t); toast.t = setTimeout(() => e.classList.remove('show'), 2800); }
+function splash(h, p, btn) { $('splash').hidden = false; $('splash').style.display = ''; $('splash').innerHTML = '<img src="/logo.png" alt="ASVA"><h1>' + h + '</h1><p>' + p + '</p>' + (btn || ''); }
 async function call(path, body) {
   let r;
   try { r = await fetch(API + path, body ? {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)} : {}); }
   catch (e) { throw Error(body ? 'No internet. Nothing was saved, try again.' : 'No internet.'); }
   const j = await r.json().catch(() => ({}));
-  if (r.status === 404 && j.detail === 'gone' || r.status === 402) {
-    D = null; VIEW = 'gone'; $('nav').hidden = true;
-    app.innerHTML = '<div class="empty" style="padding-top:30vh"><h1>This app is switched off</h1>Ask the shop if you still need it.</div>';
-    throw Error('');
-  }
+  if (r.status === 404 && j.detail === 'gone' || r.status === 402) { D = null; VIEW = 'gone'; splash('This app is switched off', 'Ask the shop if you still need it.'); throw Error(''); }
   if (r.status === 409 && D) { D.on = false; load().catch(() => {}); }          // switched off since, e.g. after midnight
   if (!r.ok) throw Error(typeof j.detail === 'string' ? j.detail : 'Could not save. Try again.');
   return j;
 }
 async function load() { const d = await call(''); D = d; if (VIEW === 'home') home(); }
+
+/* ---- themes: the same four as ASVA on the computer ---- */
+const THEMES = {green: 'Green', blue: 'Blue', midnight: 'Midnight', slate: 'Slate'};
+function theme(k) {
+  const t = THEMES[k] ? k : matchMedia('(prefers-color-scheme:dark)').matches ? 'midnight' : 'green';
+  document.documentElement.dataset.theme = t; $('tc').content = getComputedStyle(document.documentElement).getPropertyValue('--head').trim(); return t;
+}
+const saved = () => { try { return localStorage.getItem('asva_theme'); } catch (e) { return null; } };
+function setTheme(k) { try { localStorage.setItem('asva_theme', k); } catch (e) {} theme(k); you(); }
+theme(saved());
 
 /* ---- where am I: only ever asked while on duty ---- */
 function spot() {
@@ -134,17 +202,21 @@ function spot() {
 }
 async function flip() {
   if (MOVING) return;
-  MOVING = true; const to = !D.on; if ($('duty')) $('duty').classList.add('busy');
+  MOVING = true; const to = !D.on; let ok = false; if ($('duty')) $('duty').classList.add('busy');
   try {
     const at = await spot();
     if (to && at.denied) { toast('Allow location for this app in your phone settings, then turn on.'); return; }
-    await call('/duty', {on: to, lat: at.lat, lng: at.lng});
-    if (navigator.vibrate) navigator.vibrate(12);
+    await call('/duty', {on: to, lat: at.lat, lng: at.lng}); ok = true;
+    if (navigator.vibrate) navigator.vibrate(14);
     D.on = to; D.since = new Date().toISOString();
-    toast(to ? (D.location ? 'On duty. The shop can see where you are.' : 'On duty. Have a good day.')
-             : (D.location ? 'Off duty. Location sharing stopped.' : 'Off duty.'));
   } catch (e) { if (e.message) toast(e.message); }
-  finally { MOVING = false; if (D) paint(); }
+  finally {
+    MOVING = false;
+    if (D && $('duty')) {                                                      // let the knob travel, then repaint
+      $('duty').classList.remove('busy');
+      if (ok) { $('duty').classList.toggle('on', to); $('duty').querySelector('.tx').innerHTML = dutyText(); $('duty').setAttribute('aria-checked', to); setTimeout(() => VIEW === 'home' && TAB === 'home' && home(), 480); }
+    } else if (D) VIEW === 'party' ? party() : VIEW === 'home' ? home() : 0;
+  }
 }
 async function ping() {
   if (!D || !D.on || !D.location || MOVING || document.hidden) return;
@@ -153,120 +225,159 @@ async function ping() {
 }
 setInterval(ping, 60000);
 document.addEventListener('visibilitychange', () => { if (!document.hidden && D) { ping(); load().catch(() => {}); } });
+const dutyText = () => D.on ? '<b>On duty</b><small>Since ' + clock(D.since) + (D.location ? ', location shared' : '') + '</small>'
+  : '<b>Off duty</b><small>Tap to start your day</small>';
 
-/* ---- screens ---- */
-function paint() { if (VIEW === 'party') party(); else if (VIEW === 'home') home(); }
-function goTab(k) { TAB = k; VIEW = 'home'; Q = ''; scrollTo(0, 0); home(); }
-const TABS = [['home', 'Home'], ['agenda', 'Agenda'], ['new', 'New bill'], ['parties', 'Parties'], ['bills', 'Bills']];
-function tabs() {
-  $('nav').hidden = false; const n = D.agenda.filter(a => a.why !== 'late' && a.day <= D.day).length;
-  $('nav').innerHTML = TABS.map(([k, t]) => '<button class="' + (k === 'new' ? 'plus ' : '') + (TAB === k ? 'on' : '') + '"' + (TAB === k ? ' aria-current="page"' : '') +
-    ' onclick="goTab(\'' + k + '\')"><span class="ic">' + I[k] + (k === 'agenda' && n ? '<i>' + n + '</i>' : '') + '</span>' + t + '</button>').join('');
+/* ---- pieces ---- */
+const put = (t, b, form) => { topEl.innerHTML = '<div class="w">' + t + '</div>'; app.innerHTML = b; app.style.animation = 'none'; void app.offsetWidth; app.style.animation = ''; document.body.classList.toggle('form', !!form); $('dock').hidden = !!form; };
+const title = (t, back) => '<div class="titles">' + (back ? '<button class="ib" aria-label="Back" onclick="history.back()">' + I.back + '</button>' : '') + '<h1>' + t + '</h1></div>';
+const hd = (t, b) => '<div class="hd"><h2>' + t + '</h2>' + (b || '') + '</div>';
+const none = (icon, b, t) => '<div class="panel"><div class="none">' + I[icon] + '<b>' + b + '</b>' + (t || '') + '</div></div>';
+const searchBar = (id, ph, fn) => '<label class="find" style="margin-bottom:0">' + I.find + '<input type="search" id="' + id + '" aria-label="' + ph + '" placeholder="' + ph + '" autocomplete="off" oninput="' + fn + '"></label>';
+const chips = (list, cur, fn) => '<div class="chips">' + list.map(([k, t]) => '<button class="' + (k === cur ? 'on' : '') + '" aria-pressed="' + (k === cur) + '" onclick="' + fn + '(\'' + k + '\')">' + t + '</button>').join('') + '</div>';
+const state = p => p.due <= 0 ? 'paid' : p.late_days > 30 ? 'late' : p.late_days ? 'due' : 'n';
+const initials = n => esc(n.split(/[^A-Za-z0-9\u0900-\u097F]+/).filter(Boolean).slice(0, 2).map(w => w[0].toUpperCase()).join(''));
+const party1 = id => D.parties.find(x => x.id === id);
+function dock() {
+  const n = D.agenda.filter(a => a.why !== 'late' && a.day <= D.day).length;
+  $('dock').innerHTML = '<div>' + [['home', 'Home'], ['agenda', 'Agenda'], ['new', 'New bill'], ['parties', 'Parties'], ['bills', 'Bills']].map(([k, t]) =>
+    '<button class="' + (k === 'new' ? 'plus ' : '') + (TAB === k ? 'on' : '') + '"' + (TAB === k ? ' aria-current="page"' : '') + ' onclick="goTab(\'' + k + '\')">' +
+    (k === 'new' ? '<span>' + I.plus + '</span>' : I[k]) + t + (k === 'agenda' && n ? '<i>' + n + '</i>' : '') + '</button>').join('') + '</div>';
 }
-function duty() {
-  return '<button class="duty ' + (D.on ? 'on' : '') + '" id="duty" role="switch" aria-checked="' + !!D.on + '" onclick="flip()"><span class="ring"></span><span class="top"><span><b>' +
-    (D.on ? 'On duty' : 'Off duty') + '</b><span class="sub">' +
-    (D.on ? 'Since ' + clock(D.since) + (D.location ? '. Sharing your location while this app is open' : '')
-          : 'Turn on to start work. Until then you can only look') +
-    '</span></span><span class="sw"><i></i></span></span></button>';
+function goTab(k) { TAB = k; VIEW = 'home'; Q = ''; DAY = null; if (k === 'new') PICK = 'bill'; scrollTo(0, 0); home(); }
+function quick(what) { if (!D.on) return toast('Turn on duty first.'); TAB = 'new'; PICK = what; Q = ''; VIEW = 'home'; scrollTo(0, 0); home(); }
+const needDuty = t => '<div class="lock"><div>' + t + '</div><button class="btn gold" onclick="flip()">Turn on</button></div>';
+
+/* a stop on the route: to do (numbered) or done (ticked) */
+function stop(a, i) {
+  const p = party1(a.client_id); if (!p) return '';
+  const t = a.why === 'plan' ? esc(a.note || 'Planned by the shop') + (a.day < D.day ? ', from ' + day(a.day) : '') : a.why === 'promise' ? 'Said they will pay ' + (a.day === D.day ? 'today' : 'on ' + day(a.day)) : p.late_days + ' days late';
+  return '<button class="stop ' + a.why + '" data-id="' + esc(p.id) + '" onclick="openP(this.dataset.id)"><span class="pin"><em>' + (i + 1) + '</em></span><span class="box"><span class="l"><b>' + esc(p.name) + '</b><small>' + t + '</small></span><span class="r num">' + (p.due > 0 ? inr(p.due) : '') + '</span></span></button>';
 }
-const lock = t => '<div class="lock">You are off duty. ' + t + '<button class="btn" onclick="flip()">Turn on duty</button></div>';
-const when = d => d === D.day ? 'today' : d < D.day ? 'on ' + day(d) + ', not done' : new Date(d).toLocaleDateString('en-IN', {weekday: 'long'}) + ', ' + day(d);
-function aRow(a) {
-  const p = D.parties.find(x => x.id === a.client_id); if (!p) return '';
-  const t = a.why === 'plan' ? (a.note ? esc(a.note) : 'Visit ' + when(a.day)) : a.why === 'promise' ? 'Said they will pay ' + (a.day === D.day ? 'today' : 'on ' + day(a.day)) : p.late_days + ' days late';
-  return '<button class="row" data-id="' + esc(p.id) + '" onclick="openP(this.dataset.id)"><span class="dot ' + a.why + '"></span><span class="l"><b>' + esc(p.name) + '</b><span>' + t + '</span></span><span class="r num">' + (p.due > 0 ? inr(p.due) : '') + '</span></button>';
-}
-const rows = l => '<div class="rows">' + l + '</div>';
+const doneStop = a => '<div class="stop done"><span class="pin"><em>' + TICK + '</em></span><div class="box"><span class="l"><b>' + esc(a.party) + '</b><small>' + clock(a.created_at) + (a.promised_on ? ', will pay ' + day(a.promised_on) : '') + (a.note ? ', ' + esc(a.note) : '') + '</small></span>' +
+  (a.kind === 'collect' ? '<span class="tag paid num">+' + inr(a.amount) + '</span>' : '<span class="tag n">Visited</span>') + '</div></div>';
+
+/* ---- the five screens ---- */
 function home() {
-  VIEW = 'home'; tabs(); const now = D.agenda.filter(a => a.day <= D.day);
-  if (TAB === 'home') {
-    const got = D.today.filter(a => a.kind === 'collect').reduce((s, a) => s + Number(a.amount || 0), 0);
-    app.innerHTML = '<div class="shop">' + esc(D.shop) + '</div><h1>Hi ' + esc(D.name) + '</h1>' + duty() +
-      '<div class="stats num"><div><b>' + inr(got) + '</b><span>collected today</span></div><div><b>' + D.today.length +
-      '</b><span>visits</span></div><div><b>' + D.bills.filter(b => b.today).length + '</b><span>bills</span></div></div>' +
-      '<h2>Next on your agenda</h2>' + rows(now.slice(0, 3).map(aRow).join('') || '<div class="empty">Nothing left for today.</div>') +
-      (now.length > 3 ? '<button class="btn full" onclick="goTab(\'agenda\')">See all ' + now.length + '</button>' : '') +
-      (D.today.length ? '<h2>Done today</h2>' + rows(D.today.map(a => '<div class="row"><div class="l"><b>' + esc(a.party) + '</b><span>' + clock(a.created_at) +
-        (a.promised_on ? ', will pay ' + day(a.promised_on) : '') + (a.note ? '<br>' + esc(a.note) : '') + '</span></div><div class="r num">' +
-        (a.kind === 'collect' ? inr(a.amount) : '<em class="pill">Visited</em>') + '</div></div>').join('')) : '') +
-      (INSTALL ? '<button class="btn full" onclick="INSTALL.prompt()">Add this app to your home screen</button>' : '');
-  } else if (TAB === 'agenda') {
-    const sect = (t, l) => l.length ? '<h2>' + t + '</h2>' + rows(l.map(aRow).join('')) : '';
-    app.innerHTML = '<h1>Agenda</h1>' + (D.agenda.length ?
-      sect('Visits the shop planned', now.filter(a => a.why === 'plan')) + sect('Promised to pay', now.filter(a => a.why === 'promise')) +
-      sect('Oldest dues', now.filter(a => a.why === 'late')) + sect('Coming up', D.agenda.filter(a => a.day > D.day))
-      : rows('<div class="empty">Nothing planned, promised or late. Well done.</div>'));
-  } else if (TAB === 'bills') {
-    const bRow = b => '<div class="row"><div class="l"><b>' + esc(b.party) + '</b><span>' + day(b.created_at) + ', ' + b.lines.length + ' item' + (b.lines.length > 1 ? 's' : '') +
-      (b.tally_number ? ', bill ' + esc(b.tally_number) : '') + (b.status === 'rejected' && b.reason ? '<br>' + esc(b.reason) : '') +
-      '</span><div style="margin-top:6px"><em class="pill ' + b.status + '">' + WORD[b.status] + '</em></div></div><div class="r num">' + inr(b.total) + '</div></div>';
-    app.innerHTML = '<h1>Your bills</h1>' + rows(D.bills.map(bRow).join('') || '<div class="empty">No bills yet. Tap New bill to make one. It goes to the shop to approve, then into Tally.</div>');
-  } else {
-    const nb = TAB === 'new';
-    app.innerHTML = '<h1>' + (nb ? 'New bill' : 'Your parties') + '</h1>' + (nb && !D.on ? lock('Turn on duty to make a bill.') :
-      '<div class="search"><input class="in1" type="search" id="q" aria-label="Search your parties" placeholder="' + (nb ? 'Who is it for?' : 'Search ' + D.parties.length + (D.parties.length === 1 ? ' party' : ' parties')) +
-      '" autocomplete="off" oninput="Q=this.value;showParties()"></div><div class="rows" id="list"></div>');
-    if ($('list')) { $('q').value = Q; showParties(); }
-  }
+  VIEW = 'home'; ({home: hHome, agenda: hAgenda, new: hPick, parties: hParties, bills: hBills})[TAB](); dock(); $('splash').style.display = 'none';
 }
+function hHome() {
+  const now = D.agenda.filter(a => a.day <= D.day), got = D.today.filter(a => a.kind === 'collect').reduce((s, a) => s + Number(a.amount || 0), 0);
+  const done = new Set(D.today.map(a => a.party)).size, all = done + now.length;
+  put('<div class="brand"><img src="/logo.png" alt=""><div class="wm">ASVA<small>' + esc(D.shop) + '</small></div><button class="me" aria-label="You and themes" onclick="openYou()">' + initials(D.name) + '</button></div>' +
+    '<div class="day num"><div class="big"><b>' + inr(got) + '</b><span>collected today</span></div><div class="sm"><b>' + D.today.length + '</b><span>visits</span></div><div class="sm"><b>' + D.bills.filter(b => b.today).length + '</b><span>bills</span></div></div>' +
+    '<button class="duty ' + (D.on ? 'on' : '') + '" id="duty" role="switch" aria-label="Duty" aria-checked="' + !!D.on + '" onclick="flip()"><span class="knob">' + TICK + '</span><span class="tx">' + dutyText() + '</span></button>',
+    '<div class="quick ' + (D.on ? '' : 'off') + '">' + [['collect', 'cash', 'Got payment'], ['bill', 'bills', 'New bill'], ['visit', 'visit', 'Visited']].map(([k, i, t]) => '<button onclick="quick(\'' + k + '\')"><span>' + I[i] + '</span>' + t + '</button>').join('') +
+    '<button onclick="goTab(\'parties\')"><span>' + I.parties + '</span>Parties</button></div>' +
+    hd('Your route today', now.length > 4 ? '<button onclick="goTab(\'agenda\')">All ' + now.length + '</button>' : '') +
+    (all ? '<div class="prog" role="img" aria-label="' + done + ' of ' + all + ' done"><i style="width:' + Math.round(100 * done / all) + '%"></i></div>' : '') +
+    (now.length ? '<div class="route">' + now.slice(0, 4).map(stop).join('') + '</div>' : none('agenda', done ? 'Route finished' : 'Nothing for today', done ? 'Everyone on your list is done.' : 'No visits planned, promised or late.')) +
+    (INSTALL ? '<button class="btn" style="margin-top:14px" onclick="INSTALL.prompt()">Add to your home screen</button>' : ''));
+}
+function hAgenda() {
+  DAY = DAY || D.day; const t0 = new Date(D.day + 'T00:00:00'), iso = d => d.toLocaleDateString('en-CA');
+  const days = Array.from({length: 7}, (_, i) => { const d = new Date(t0); d.setDate(d.getDate() + i); return d; });
+  const on = k => D.agenda.filter(a => k === D.day ? a.day <= k : a.day === k), l = on(DAY), g = (w, t) => { const x = l.filter(a => a.why === w); return x.length ? hd(t) + '<div class="route">' + x.map(a => stop(a, l.indexOf(a))).join('') + '</div>' : ''; };
+  const sum = l.reduce((s, a) => s + ((party1(a.client_id) || {}).due || 0), 0);
+  put(title('Agenda') + '<div class="strip">' + days.map(d => { const k = iso(d); return '<button class="' + (k === DAY ? 'on' : '') + '" aria-pressed="' + (k === DAY) + '" onclick="DAY=\'' + k + '\';hAgenda()">' + d.toLocaleDateString('en-IN', {weekday: 'short'}) + '<b class="num">' + d.getDate() + '</b>' + (on(k).length ? '<i></i>' : '') + '</button>'; }).join('') + '</div>',
+    (l.length ? '<div class="chips" style="margin-bottom:0"><span class="tag n" style="padding:8px 12px">' + l.length + (l.length > 1 ? ' stops' : ' stop') + '</span><span class="tag n num" style="padding:8px 12px">' + inr(sum) + ' to collect</span></div>' : '') +
+    (g('plan', 'Planned by the shop') + g('promise', 'Promised to pay') + g('late', 'Oldest dues') || none('agenda', 'Nothing on this day', 'The shop can plan visits for you, and promises show here too.')) +
+    (DAY === D.day && D.today.length ? hd('Done') + '<div class="route">' + D.today.map(doneStop).join('') + '</div>' : ''));
+}
+function hPick() {
+  const w = {bill: ['New bill', 'Who is it for?'], collect: ['Got payment', 'Who paid?'], visit: ['Visited', 'Who did you meet?']}[PICK];
+  put(title(w[0]) + (D.on ? searchBar('q', w[1], 'Q=this.value;showParties()') : ''), D.on ? '<div class="panel" id="list"></div>' : needDuty('You are off duty. Turn on duty to make a bill or record anything.'));
+  if ($('list')) { $('q').value = Q; showParties(); }
+}
+function hParties() {
+  const owe = D.parties.filter(p => p.due > 0);
+  put(title('Parties') + searchBar('q', 'Search ' + D.parties.length + (D.parties.length === 1 ? ' party' : ' parties'), 'Q=this.value;showParties()'),
+    chips([['all', 'All ' + D.parties.length], ['owe', 'Owes ' + inr(owe.reduce((s, p) => s + p.due, 0))], ['late', 'Late ' + owe.filter(p => p.late_days).length], ['seen', 'Seen today']], FILT, 'filt') + '<div class="panel" id="list"></div>');
+  $('q').value = Q; showParties();
+}
+function filt(k) { FILT = k; hParties(); }
 function showParties() {
-  const q = Q.trim().toLowerCase().split(/\s+/), seen = new Set(D.today.map(a => a.party));
-  const l = D.parties.filter(p => q.every(w => p.name.toLowerCase().includes(w)));
-  $('list').innerHTML = l.slice(0, 300).map(p => '<button class="row" data-id="' + esc(p.id) + '" onclick="' + (TAB === 'new' ? 'billFor' : 'openP') + '(this.dataset.id)"><span class="l"><b>' + esc(p.name) +
-    '</b><span class="' + (p.late_days > 30 ? 'late' : '') + '">' + (p.due > 0 ? (p.late_days ? p.late_days + ' days late' : 'Not due yet') : 'Nothing due') +
-    (seen.has(p.name) ? ', seen today' : '') + '</span></span><span class="r num">' + (p.due > 0 ? inr(p.due) : '') + '</span></button>').join('')
-    || '<div class="empty">' + (D.parties.length ? 'No party by that name.' : 'The shop has not given you any parties yet.') + '</div>';
+  const q = Q.trim().toLowerCase().split(/\s+/), seen = new Set(D.today.map(a => a.party)), f = TAB === 'new' ? 'all' : FILT;
+  const l = D.parties.filter(p => q.every(w => p.name.toLowerCase().includes(w)) && (f === 'all' || f === 'owe' && p.due > 0 || f === 'late' && p.due > 0 && p.late_days || f === 'seen' && seen.has(p.name)));
+  $('list').innerHTML = l.slice(0, 300).map(p => '<button class="row" data-id="' + esc(p.id) + '" onclick="' + (TAB === 'new' ? 'picked' : 'openP') + '(this.dataset.id)"><span class="av ' + state(p) + '">' + initials(p.name) + '</span><span class="l"><b>' + esc(p.name) +
+    '</b><small>' + (p.due > 0 ? (p.late_days ? p.late_days + ' days late' : 'Not due yet') : 'Nothing due') + (seen.has(p.name) ? ', seen today' : '') + '</small></span><span class="r num">' + (p.due > 0 ? inr(p.due) : '') + '</span></button>').join('')
+    || '<div class="none">' + I.parties + '<b>' + (D.parties.length ? 'No one here' : 'No parties yet') + '</b>' + (D.parties.length ? 'Try another name or filter.' : 'The shop will give you your parties.') + '</div>';
 }
-/* depth in the back stack, so finishing a bill always lands on a tab */
+function hBills() {
+  const is = {all: () => true, open: b => b.status === 'waiting', go: b => b.status === 'approved' || b.status === 'typing', done: b => b.status === 'done', no: b => b.status === 'rejected'}, n = k => D.bills.filter(is[k]).length;
+  const step = {waiting: 1, approved: 2, typing: 2, done: 3};
+  put(title('Your bills'), chips([['all', 'All'], ['open', 'Waiting ' + n('open')], ['go', 'Approved ' + n('go')], ['done', 'In Tally ' + n('done')], ['no', 'Not approved ' + n('no')]], BF, 'bfilt') +
+    (D.bills.filter(is[BF]).length ? '<div class="panel">' + D.bills.filter(is[BF]).map(b => '<div class="bill"><div class="t"><div class="l"><b>' + esc(b.party) + '</b><small>' + day(b.created_at) + ', ' + b.lines.length + (b.lines.length > 1 ? ' items' : ' item') + (b.tally_number ? ', bill ' + esc(b.tally_number) : '') + '</small></div><div class="r num">' + inr(b.total) + '</div></div>' +
+      (b.status === 'rejected' ? '<div class="why">Not approved' + (b.reason ? ': ' + esc(b.reason) : '') + '</div>' : '<div class="track">' + ['Sent', 'Approved', 'In Tally'].map((t, i) => '<span class="' + (i < step[b.status] ? 'y' : '') + '">' + t + '</span>').join('') + '</div>') + '</div>').join('') + '</div>'
+      : none('bills', 'No bills here', 'A bill you make goes to the shop to approve, then into Tally.')));
+}
+function bfilt(k) { BF = k; hBills(); }
+function openYou() { push('you'); you(); }
+function you() {
+  VIEW = 'you'; const cur = document.documentElement.dataset.theme;
+  put(title(esc(D.name), true) + '<div class="key" style="margin-top:14px">' + D.parties.length + ' parties with ' + esc(D.shop) + '</div>', hd('Theme') + '<div class="pick">' + Object.entries(THEMES).map(([k, t]) => '<button class="' + (k === cur ? 'on' : '') + '" aria-pressed="' + (k === cur) + '" onclick="setTheme(\'' + k + '\')"><i data-theme="' + k + '"></i>' + t + '</button>').join('') + '</div>' +
+    hd('Your location') + '<div class="panel"><div class="none" style="text-align:left;padding:18px">' + (D.location ? 'Shared with the shop only while duty is on and this app is open. Turn duty off and sharing stops; the shop then sees the place where you turned it off.' : 'This app does not share your location.') + '</div></div>' +
+    (INSTALL ? '<button class="btn go" style="margin-top:20px" onclick="INSTALL.prompt()">Add to your home screen</button>' : ''), true);
+}
+
+/* depth in the back stack, so finishing always lands on a tab */
 const push = v => history.pushState({v, d: ((history.state || {}).d || 0) + 1}, '');
 const finish = () => history.go(-((history.state || {}).d || 1));
 async function details(id) {
   const d = await call('/party?id=' + encodeURIComponent(id));
   if (P && P.id === id) Object.assign(P, {bills: d.bills, rates: d.rates, pay: d.pay_link});
 }
-async function billFor(id) { P = {...D.parties.find(p => p.id === id)}; details(id).catch(() => {}); newBill(); }
 async function openP(id) {
-  P = {...D.parties.find(p => p.id === id)}; VIEW = 'party'; push('party'); scrollTo(0, 0); party();
-  try {
-    await details(id); if (P && P.id === id && VIEW === 'party') party();
-  } catch (e) { if (e.message) toast(e.message); }
+  P = {...party1(id)}; VIEW = 'party'; push('party'); scrollTo(0, 0); party();
+  try { await details(id); if (P && P.id === id && VIEW === 'party') party(); } catch (e) { if (e.message) toast(e.message); }
 }
-const bar = t => '<div class="bar"><button class="back" aria-label="Back" onclick="history.back()">' + I.back + '</button><b>' + t + '</b></div>';
+function picked(id) {
+  P = {...party1(id)}; const got = details(id).catch(() => {});
+  if (PICK === 'bill') return newBill();
+  logV(PICK); got.then(() => VIEW === 'log' && presets());
+}
+const lateBy = b => b.due_date ? Math.round((new Date(D.day) - new Date(b.due_date.slice(0, 10))) / 864e5) : 0;
+function ageing() {
+  if (!P.bills || !P.bills.length) return '<div class="age"></div><div class="key"></div>';
+  const g = [['Not due', '#7fbf95', d => d <= 0], ['Up to 30 days', '#F2B705', d => d > 0 && d <= 30], ['31 to 60', '#ee8a3c', d => d > 30 && d <= 60], ['Over 60', '#e2574c', d => d > 60]].map(([t, c, f]) => [t, c, P.bills.filter(b => f(lateBy(b))).reduce((s, b) => s + Number(b.outstanding || 0), 0)]).filter(x => x[2] > 0);
+  return '<div class="age">' + g.map(x => '<i style="background:' + x[1] + ';flex:' + x[2] + '"></i>').join('') + '</div><div class="key num">' + g.map(x => '<span style="--c:' + x[1] + '">' + x[0] + ' ' + inr(x[2]) + '</span>').join('') + '</div>';
+}
 function party() {
-  $('nav').hidden = true; const ph = String(P.phone || '').replace(/\D/g, '').slice(-10);
-  app.innerHTML = bar(esc(P.name)) + '<div class="owe num">' + inr(P.due) + '</div><div>' +
-    (P.due > 0 ? (P.late_days ? 'due, oldest ' + P.late_days + ' days late' : 'due, nothing late') : 'nothing due') + '</div>' +
-    (ph.length === 10 ? '<div class="acts"><a class="btn" href="tel:+91' + ph + '">Call</a><a class="btn" target="_blank" rel="noopener" href="https://wa.me/91' + ph + '">WhatsApp</a></div>' : '') +
-    (D.on ? '<div class="acts"><button class="btn pri" onclick="logV(\'collect\')">Got payment</button><button class="btn pri" onclick="newBill()">New bill</button></div><button class="btn full" onclick="logV(\'visit\')">Visited, no payment</button>'
-          : lock('You can look, but not record anything.')) +
-    (P.pay ? '<a class="btn full" target="_blank" rel="noopener" href="https://wa.me/' + (ph.length === 10 ? '91' + ph : '') + '?text=' +
-      encodeURIComponent(inr(P.due) + ' is due to ' + D.shop + '. Pay here by UPI: ' + P.pay) + '">Send a pay link</a>' : '') +
-    '<h2>Open bills</h2><div class="rows">' + (P.bills ? (P.bills.map(b => {
-      const late = b.due_date ? Math.round((new Date(D.day) - new Date(b.due_date.slice(0, 10))) / 864e5) : 0;
-      return '<div class="row"><div class="l"><b>' + esc(b.invoice_number || 'Bill') + '</b><span class="' + (late > 30 ? 'late' : '') + '">' + [b.invoice_date && day(b.invoice_date), late > 0 && late + ' days late'].filter(Boolean).join(', ') + '</span></div><div class="r num">' + inr(b.outstanding) + '</div></div>'; }).join('')
-      || '<div class="empty">No open bills.</div>') : '<div class="empty">Loading bills…</div>') + '</div>';
+  const ph = String(P.phone || '').replace(/\D/g, '').slice(-10), ok = ph.length === 10, a = (h, i, t) => '<a href="' + h + '"' + (h.startsWith('tel') ? '' : ' target="_blank" rel="noopener"') + '>' + I[i] + t + '</a>';
+  put(title(esc(P.name), true) + '<div class="owe num">' + inr(P.due) + '</div>' + (P.due > 0 ? ageing() : '<div class="key" style="margin-top:10px">Nothing due</div>') +
+    (ok || P.pay ? '<div class="reach">' + (ok ? a('tel:+91' + ph, 'call', 'Call') + a('https://wa.me/91' + ph, 'wa', 'WhatsApp') : '') +
+      (P.pay ? a('https://wa.me/' + (ok ? '91' + ph : '') + '?text=' + encodeURIComponent(inr(P.due) + ' is due to ' + D.shop + '. Pay here by UPI: ' + P.pay), 'link', 'Pay link') : '') + '</div>' : ''),
+    (D.on ? '<div class="two"><button class="btn go" onclick="logV(\'collect\')">' + I.cash + 'Got payment</button><button class="btn gold" onclick="newBill()">' + I.plus + 'New bill</button></div><button class="btn" style="margin-top:10px" onclick="logV(\'visit\')">' + I.visit + 'Visited, no payment</button>'
+      : needDuty('You are off duty. You can look, but not record anything.')) + hd('Open bills', P.bills && P.bills.length ? '<span class="tag n">' + P.bills.length + '</span>' : '') +
+    (P.bills ? P.bills.length ? '<div class="panel">' + P.bills.map(b => { const l = lateBy(b); return '<div class="row"><div class="l"><b>' + esc(b.invoice_number || 'Bill') + '</b><small>' + (b.invoice_date ? day(b.invoice_date) : '') + '</small></div><div class="r num">' + inr(b.outstanding) + '<br><span class="tag ' + (l > 30 ? 'late' : l > 0 ? 'due' : 'paid') + '" style="margin-top:4px">' + (l > 0 ? l + ' days late' : 'Not due') + '</span></div></div>'; }).join('') + '</div>'
+      : none('bills', 'No open bills') : '<div class="panel"><div class="none">Loading bills</div></div>'), true);
 }
-function setMode(btn, k) { LOG.mode = k; for (const b of $('seg').children) b.classList.toggle('on', b === btn); }
+/* ---- payment or visit ---- */
+function setMode(btn, k) { LOG.mode = k; for (const b of $('seg').children) { b.classList.toggle('on', b === btn); b.setAttribute('aria-pressed', b === btn); } }
+function setDay(n) { const d = new Date(D.day + 'T00:00:00'); d.setDate(d.getDate() + n); const v = d.toLocaleDateString('en-CA'); $('pd').value = $('pd').value === v ? '' : v; days(); }
+function days() { for (const b of $('days').children) { const d = new Date(D.day + 'T00:00:00'); d.setDate(d.getDate() + Number(b.dataset.n)); b.classList.toggle('on', d.toLocaleDateString('en-CA') === $('pd').value); } }
+function presets() {
+  if (!$('fill')) return; const old = (P.bills || [])[0], set = [];
+  if (P.due > 0) set.push([P.due, 'All ' + inr(P.due)]); if (old && P.bills.length > 1) set.push([Number(old.outstanding), 'Oldest bill ' + inr(old.outstanding)]);
+  $('fill').innerHTML = set.map(x => '<button onclick="$(\'amt\').value=\'' + x[0] + '\'">' + x[1] + '</button>').join('');
+}
 function logV(kind) {
-  LOG = {kind, mode: 'cash'}; VIEW = 'log'; push('log'); scrollTo(0, 0); $('nav').hidden = true;
-  app.innerHTML = bar((kind === 'collect' ? 'Payment from ' : 'Visit to ') + esc(P.name)) +
-    (kind === 'collect' ? '<label for="amt">Amount in rupees</label><input class="in1 num" id="amt" inputmode="decimal" style="font-size:1.8rem;font-weight:700;min-height:68px" placeholder="0"><div class="lab">How they paid</div><div class="seg" id="seg">' +
-      [['cash', 'Cash'], ['upi', 'UPI'], ['cheque', 'Cheque']].map(([k, t]) => '<button class="' + (k === 'cash' ? 'on' : '') + '" onclick="setMode(this,\'' + k + '\')">' + t + '</button>').join('') + '</div>' : '') +
-    '<label for="pd">' + (kind === 'collect' ? 'Will pay the rest on' : 'Will pay on') + ' (optional)</label><input class="in1" id="pd" type="date" min="' + new Date().toLocaleDateString('en-CA') + '">' +
-    '<label for="nt">Note (optional)</label><input class="in1" id="nt" maxlength="300" placeholder="Owner not in, come Monday">' +
-    '<button class="btn pri full" style="margin-top:22px" id="go" onclick="saveV()">Save</button>';
-  if (kind === 'collect') $('amt').focus();
+  LOG = {kind, mode: 'cash'}; VIEW = 'log'; push('log'); scrollTo(0, 0); const pay = kind === 'collect';
+  put(title(esc(P.name), true) + (pay ? '<label class="amt num"><span>₹</span><input id="amt" aria-label="Amount in rupees" inputmode="decimal" placeholder="0" autocomplete="off"></label><div class="fill num" id="fill"></div>' : '<div class="key" style="margin-top:14px">You met them, but no payment today</div>'),
+    (pay ? '<div class="lab" style="margin-top:2px">How they paid</div><div class="seg" id="seg">' + [['cash', 'Cash'], ['upi', 'UPI'], ['cheque', 'Cheque']].map(([k, t]) => '<button class="' + (k === 'cash' ? 'on' : '') + '" aria-pressed="' + (k === 'cash') + '" onclick="setMode(this,\'' + k + '\')">' + I[k] + t + '</button>').join('') + '</div>' : '') +
+    '<label for="pd"' + (pay ? '' : ' style="margin-top:2px"') + '>' + (pay ? 'Will pay the rest on' : 'Will pay on') + ' (optional)</label><div class="chips" id="days" style="margin-bottom:10px">' + [[1, 'Tomorrow'], [3, 'In 3 days'], [7, 'Next week'], [15, 'In 15 days']].map(([n, t]) => '<button data-n="' + n + '" onclick="setDay(' + n + ')">' + t + '</button>').join('') + '</div><input class="in1" id="pd" type="date" min="' + D.day + '" onchange="days()">' +
+    '<label for="nt">Note (optional)</label><input class="in1" id="nt" maxlength="300" placeholder="Owner not in, come Monday"><button class="btn gold" style="margin-top:26px" id="go" onclick="saveV()">' + (pay ? 'Save payment' : 'Save visit') + '</button>', true);
+  if (pay) { presets(); $('amt').focus(); }
 }
 async function saveV() {
-  const amt = LOG.kind === 'collect' ? num($('amt').value) : null;
-  if (LOG.kind === 'collect' && !(amt > 0)) return $('amt').focus();
-  const go = $('go'), b = {client_id: P.id, amount: amt, mode: LOG.mode, promised_on: $('pd').value || null, note: $('nt').value};
-  go.disabled = true; go.textContent = 'Saving…';
+  const pay = LOG.kind === 'collect', amt = pay ? num($('amt').value) : null;
+  if (pay && !(amt > 0)) { toast('Type the amount.'); return $('amt').focus(); }
+  const go = $('go'), was = go.textContent, b = {client_id: P.id, amount: amt, mode: LOG.mode, promised_on: $('pd').value || null, note: $('nt').value};
+  go.disabled = true; go.textContent = 'Saving';
   try {
     const at = await spot(); await call('/log', {...b, lat: at.lat, lng: at.lng});
-    toast(amt ? inr(amt) + ' saved. The shop will confirm it.' : 'Visit saved'); finish(); load().catch(() => {});
-  } catch (e) { if (e.message) toast(e.message); go.disabled = false; go.textContent = 'Save'; }
+    toast(amt ? inr(amt) + ' saved. The shop will confirm it.' : 'Visit saved'); TAB = 'home'; finish(); load().catch(() => {});
+  } catch (e) { if (e.message) toast(e.message); go.disabled = false; go.textContent = was; }
 }
 /* ---- new bill ---- */
 async function newBill() {
@@ -275,23 +386,21 @@ async function newBill() {
   if (!ITEMS) { try { ITEMS = (await call('/items')).items; } catch (e) { if (e.message) toast(e.message); } if (VIEW === 'bill') find(); }
 }
 function bill() {
-  $('nav').hidden = true;
-  app.innerHTML = bar('Bill for ' + esc(P.name)) +
-    '<input class="in1" type="search" id="iq" aria-label="Add an item" placeholder="Add an item" autocomplete="off" oninput="find()"><div id="hits" style="margin-top:8px"></div>' +
-    '<div class="rows" id="lines" style="margin-top:14px"></div><label for="bn">Note for the shop (optional)</label><input class="in1" id="bn" maxlength="300" value="' + esc(B.note) + '" oninput="B.note=this.value">' +
-    '<div class="foot"><div class="t"><span class="hint">Total before GST</span><b class="num" id="tot"></b></div><button class="btn pri full" id="go" onclick="sendBill()">Send to the shop to approve</button></div>';
+  put(title(esc(P.name), true) + searchBar('iq', 'Add an item', 'find()'),
+    '<div id="hits"></div><div class="panel" id="lines"></div><label for="bn">Note for the shop (optional)</label><input class="in1" id="bn" maxlength="300" placeholder="Send with the driver" value="' + esc(B.note) + '" oninput="B.note=this.value">' +
+    '<div class="pay"><div><small>Before GST</small><b class="num" id="tot"></b></div><button class="btn gold" id="go" onclick="sendBill()">Send to approve</button></div>', true);
   lines();
 }
 function find() {
   const q = $('iq').value.trim(), w = q.toLowerCase().split(/\s+/);
   if (!q) { $('hits').innerHTML = ''; return; }
   const h = (ITEMS || []).filter(i => w.every(x => i.name.toLowerCase().includes(x))).slice(0, 8), rates = P.rates || {};
-  $('hits').innerHTML = '<div class="rows">' + (h.map(i => '<button class="row" data-n="' + esc(i.name) + '" onclick="add(this.dataset.n)"><span class="l"><b>' + esc(i.name) +
-    '</b></span><span class="r num">' + (rates[i.name] || i.rate ? inr(rates[i.name] || i.rate) : '') + '</span></button>').join('') ||
-    (ITEMS ? '<button class="row" onclick="add($(\'iq\').value.trim())"><span class="l"><b>Add &quot;' + esc(q) + '&quot;</b><span>Not in the shop\'s item list. The shop will have to correct it.</span></span></button>'
-           : '<div class="empty">Loading items…</div>')) + '</div>';
+  $('hits').innerHTML = '<div class="panel" style="margin-bottom:16px">' + (h.map(i => '<button class="row" data-n="' + esc(i.name) + '" onclick="add(this.dataset.n)"><span class="av paid">' + I.plus + '</span><span class="l"><b>' + esc(i.name) + '</b>' + (rates[i.name] ? '<small>Their last rate</small>' : '') +
+    '</span><span class="r num">' + (rates[i.name] || i.rate ? inr(rates[i.name] || i.rate) : '') + '</span></button>').join('') ||
+    (ITEMS ? '<button class="row" onclick="add($(\'iq\').value.trim())"><span class="av due">' + I.plus + '</span><span class="l"><b>Add &quot;' + esc(q) + '&quot;</b><small>Not in the shop\'s item list. The shop will have to correct it.</small></span></button>' : '<div class="none">Loading items</div>')) + '</div>';
 }
 function add(n) {
+  if (!n) return;
   const i = (ITEMS || []).find(x => x.name === n) || {}, had = B.lines.find(l => l.item === n);
   if (had) had.qty = (had.qty || 0) + 1; else B.lines.push({item: n, qty: 1, rate: (P.rates || {})[n] || i.rate || null, unit: i.unit || ''});
   $('iq').value = ''; find(); lines();
@@ -299,11 +408,12 @@ function add(n) {
 }
 function drop(i) { B.lines.splice(i, 1); lines(); }
 function edit(i, k, v) { B.lines[i][k] = num(v); sums(); }
+function bump(i, n) { B.lines[i].qty = Math.max(1, (B.lines[i].qty || 0) + n); $('q' + i).value = B.lines[i].qty; sums(); }
 function lines() {
-  $('lines').innerHTML = B.lines.map((l, i) => '<div class="ln"><div class="h"><b>' + esc(l.item) + '</b><button class="x" onclick="drop(' + i + ')">Remove</button></div><div class="q num"><div><label for="q' + i +
-    '">Quantity' + (l.unit ? ' (' + esc(l.unit) + ')' : '') + '</label><input class="in1" id="q' + i + '" inputmode="decimal" value="' + (l.qty ?? '') + '" oninput="edit(' + i + ',\'qty\',this.value)"></div><div><label for="r' + i +
-    '">Rate</label><input class="in1" id="r' + i + '" inputmode="decimal" placeholder="Shop fills" value="' + (l.rate ?? '') + '" oninput="edit(' + i + ',\'rate\',this.value)"></div><strong id="s' + i + '"></strong></div></div>').join('')
-    || '<div class="empty">Search above to add the first item.</div>';
+  $('lines').innerHTML = B.lines.map((l, i) => '<div class="ln"><div class="h"><b>' + esc(l.item) + '</b><button class="x" aria-label="Remove ' + esc(l.item) + '" onclick="drop(' + i + ')">' + I.x + '</button></div><div class="q num"><div><label for="q' + i + '">Quantity' + (l.unit ? ', ' + esc(l.unit) : '') +
+    '</label><div class="step"><button aria-label="One less" onclick="bump(' + i + ',-1)">−</button><input id="q' + i + '" inputmode="decimal" value="' + (l.qty ?? '') + '" oninput="edit(' + i + ',\'qty\',this.value)"><button aria-label="One more" onclick="bump(' + i + ',1)">+</button></div></div><div><label for="r' + i +
+    '">Rate</label><input class="rate" id="r' + i + '" inputmode="decimal" placeholder="Shop" value="' + (l.rate ?? '') + '" oninput="edit(' + i + ',\'rate\',this.value)"></div><strong id="s' + i + '"></strong></div></div>').join('')
+    || '<div class="none">' + I.bills + '<b>Start with the first item</b>Type its name at the top.</div>';
   sums();
 }
 function sums() {
@@ -313,11 +423,11 @@ function sums() {
 }
 async function sendBill() {
   const bad = B.lines.findIndex(l => !(l.qty > 0)); if (bad >= 0) { $('q' + bad).focus(); return toast('Type the quantity.'); }
-  const go = $('go'); go.disabled = true; go.textContent = 'Sending…';
+  const go = $('go'); go.disabled = true; go.textContent = 'Sending';
   try {
     await call('/bill', {client_id: P.id, lines: B.lines, note: B.note, key: B.key});
-    B = null; toast('Sent. You will see here when the shop approves it.'); TAB = 'bills'; finish(); load().catch(() => {});
-  } catch (e) { if (e.message) toast(e.message); go.disabled = false; go.textContent = 'Send to the shop to approve'; }
+    B = null; toast('Sent to the shop'); TAB = 'bills'; BF = 'all'; finish(); load().catch(() => {});
+  } catch (e) { if (e.message) toast(e.message); go.disabled = false; go.textContent = 'Send to approve'; }
 }
 addEventListener('popstate', e => {
   if (!D) return;
@@ -326,5 +436,6 @@ addEventListener('popstate', e => {
 });
 addEventListener('beforeinstallprompt', e => { e.preventDefault(); INSTALL = e; });
 history.replaceState(null, '');
-load().then(ping).catch(e => { if (e.message) app.innerHTML = '<div class="empty" style="padding-top:30vh">' + esc(e.message) + '<button class="btn full" onclick="location.reload()">Try again</button></div>'; });
+load().then(ping).catch(e => { if (e.message) splash('Could not open', esc(e.message), '<button class="btn gold" onclick="location.reload()">Try again</button>'); });
 </script></body></html>"""
+SALESMAN_HTML = SALESMAN_HTML.replace("__THEMES__", THEMES).replace("__FONT__", FONT)

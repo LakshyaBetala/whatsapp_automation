@@ -21,7 +21,8 @@ from pydantic import BaseModel
 from app.config import settings
 from app.db import require_db
 from app.routers import admin
-from app.routers.team_ui import SALESMAN_HTML
+from app.routers.skin import FONT, TEAM_SKIN, THEME_JS
+from app.routers.team_ui import SALESMAN_HTML, TICK
 from app.services import names, plans, receipts_queue, team, team_bills, whatsapp
 
 router = APIRouter(tags=["team"])
@@ -45,7 +46,6 @@ _TEAM_CSS = """
  .cnt2{display:inline-block;min-width:20px;padding:1px 6px;border-radius:99px;background:#0a7d33;color:#fff;font-size:.76rem;text-align:center}
  .pane[hidden]{display:none}.pane .team{margin-top:0}
  .h{font-size:1.02rem;margin:26px 0 10px}.team .h:first-child{margin-top:0}.h .n{color:#787774;font-weight:500;margin-left:4px}
- .bk{display:inline-block;padding:12px 0;color:#0a7d33;text-decoration:none;font-weight:600}
  .sub{color:#787774;font-size:.84rem}
  .av{flex:none;width:44px;height:44px;border-radius:50%;display:grid;place-items:center;background:#F2F1EE;color:#55534E;font-weight:600}
  .av.on{background:#0a7d33;color:#fff;box-shadow:0 0 0 3px #fff,0 0 0 5px #8fd3a4}
@@ -273,7 +273,9 @@ def team_page(token: str = Query(...), lang: str = Query("english"), app: int = 
                  f'<section class="pane" id="p-today">{activity}</section>')
     else:
         panes = f'<div style="margin-top:20px">{main}</div>'
-    nav = '<a class="bk" href="/m">&larr; Back</a>' if app else admin._topnav(token, lang, "team")
+    nav = "" if app else admin._topnav(token, lang, "team")
+    head = (f'<header><a href="/m" aria-label="Back to ASVA"><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg></a><div><b>Team</b>'
+            f'<small>{escape(names.clean_business(biz["business_name"] or ""))}</small></div><img src="/logo.png" alt=""></header>') if app else ""
     body = f"""<h1>Team</h1><div class="muted">{escape(biz['business_name'] or '')}</div>
 {panes}
 <div class="back" id="back"><div class="dlg">
@@ -353,8 +355,8 @@ setInterval(() => {{ if (!document.hidden && !busyNow()) location.reload(); }}, 
 </script>"""
     return HTMLResponse(admin._ui_translate(
         f'<!doctype html><meta charset="utf-8"><title>{escape(biz.get("business_name") or "ASVA")} - Team</title>'
-        f'{admin._FAVICON}<meta name="viewport" content="width=device-width,initial-scale=1">'
-        f'<style>{admin._CSS}{_TEAM_CSS}</style><div class="wrap">{nav}{body}</div>',
+        f'{FONT + THEME_JS if app else ""}{admin._FAVICON}<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">'
+        f'<style>{admin._CSS}{_TEAM_CSS}{TEAM_SKIN if app else ""}</style>{head}<div class="wrap">{nav}{body}</div>',
         lang))
 
 
@@ -630,7 +632,7 @@ def salesman_bill(token: str, p: NewBillPayload, tasks: BackgroundTasks):
 def salesman_manifest(token: str):
     home = f"/s/{quote(token, safe='')}"
     return JSONResponse({"name": "ASVA Sales", "short_name": "ASVA Sales", "id": home, "start_url": home, "scope": home,
-                         "display": "standalone", "background_color": "#f5f6f2", "theme_color": "#f5f6f2",
+                         "display": "standalone", "background_color": "#14201B", "theme_color": "#17211b",
                          "icons": [{"src": "/logo.png", "sizes": "512x512", "type": "image/png", "purpose": p}
                                    for p in ("any", "maskable")]}, media_type="application/manifest+json")
 
@@ -640,9 +642,10 @@ def salesman_page(token: str):
     try:
         _salesman(token)
     except HTTPException as e:
-        return HTMLResponse('<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
+        return HTMLResponse('<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">'
                             '<title>ASVA</title><body style="font-family:system-ui;padding:40px 24px;color:#132019">'
                             '<h2 style="margin:0 0 8px">This app is switched off</h2>'
                             '<p style="color:#63746a">Ask the shop if you still need it.</p>', status_code=e.status_code)
     home = f"/s/{quote(token, safe='')}"
-    return HTMLResponse(SALESMAN_HTML.replace("__API__", _js(home + "/api")).replace("__BASE__", home))
+    return HTMLResponse(SALESMAN_HTML.replace("__API__", _js(home + "/api")).replace("__BASE__", home)
+                        .replace("__TICK__", _js(TICK)))
