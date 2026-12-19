@@ -72,3 +72,14 @@ def test_nothing_configured(monkeypatch):
 def test_text_of_is_safe():
     assert llm.text_of(OK) == '{"intent": "order"}'
     assert llm.text_of({}) is None and llm.text_of(None) is None
+
+
+def test_each_model_gets_the_thinking_switch_it_accepts():
+    from app.services import llm
+    old = {"contents": [], "generationConfig": {"temperature": 0, "thinkingConfig": {"thinkingBudget": 0}}}
+    think = lambda m, b=old: llm._for_model(b, m)["generationConfig"]["thinkingConfig"]
+    assert think("gemini-2.5-flash") == {"thinkingBudget": 0}
+    assert think("gemini-3.1-flash-lite") == {"thinkingLevel": "minimal"}
+    assert think("gemini-3.5-flash-lite") == {"thinkingLevel": "low"}
+    assert old["generationConfig"]["thinkingConfig"] == {"thinkingBudget": 0}      # the caller's body is untouched
+    assert llm._for_model({"contents": []}, "gemini-3.1-flash-lite") == {"contents": []}

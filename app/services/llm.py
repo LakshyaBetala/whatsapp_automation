@@ -75,6 +75,17 @@ def _with_user_role(payload: dict) -> dict:
     return body
 
 
+def _for_model(body: dict, model: str) -> dict:
+    """The thinking switch in the form this model takes: 2.5 wants a budget, 3.x a level, and each rejects the other's.
+    3.5-flash-lite on "minimal" put a wrong customer on a bill, so it thinks a little (20 Dec 2026)."""
+    gen = body.get("generationConfig") or {}
+    if "thinkingConfig" not in gen:
+        return body
+    think = ({"thinkingBudget": 0} if model.startswith("gemini-2.5") else
+             {"thinkingLevel": "minimal" if "3.1-flash-lite" in model else "low"})
+    return {**body, "generationConfig": {**gen, "thinkingConfig": think}}
+
+
 async def _call(url: str, *, label: str, timeout: float, attempts: int = 2,
                 **kw) -> dict | None:
     last = ""
@@ -107,17 +118,18 @@ async def generate(payload: dict, *, vertex_model: str | None = None,
     if settings.vertex_project:
         tok = await _metadata_token()
         if tok:
+            model = vertex_model or settings.vertex_model
             url = VERTEX_URL.format(project=settings.vertex_project,
-                                    location=settings.vertex_location,
-                                    model=vertex_model or settings.vertex_model)
+                                    location=settings.vertex_location, model=model)
             data = await _call(url, label="vertex", timeout=timeout,
-                               headers={"Authorization": f"Bearer {tok}"}, json=body)
+                               headers={"Authorization": f"Bearer {tok}"}, json=_for_model(body, model))
             if data is not None:
                 return data
     if settings.gemini_api_key:
-        url = STUDIO_URL.format(model=studio_model or settings.gemini_intent_model)
+        model = studio_model or settings.gemini_intent_model
+        url = STUDIO_URL.format(model=model)
         data = await _call(url, label="ai-studio", timeout=timeout,
-                           params={"key": settings.gemini_api_key}, json=body)
+                           params={"key": settings.gemini_api_key}, json=_for_model(body, model))
         if data is not None:
             return data
     return None

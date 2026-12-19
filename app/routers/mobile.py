@@ -856,7 +856,10 @@ def api_bill_send(p: _MBillSend):
 
 # ---- Tally Voice (the shop PC's voice agent) reaches its AI and sends its logs through ASVA, so no AI key ever sits on
 # a shop PC and what went wrong at the counter can be read here (logs/voice/<business id>/).
-_VOICE_MODELS = {"gemini-2.5-flash", "gemini-2.5-flash-lite"}
+# Asked in this order whatever a shop PC names, so a model change needs no update on any shop PC. 20 Dec 2026: both
+# 2.5 models are past their Vertex retirement date; 3.1-flash-lite gave 2.5-flash's commands, faster and cheaper.
+_VOICE_ASK = ["gemini-3.1-flash-lite", "gemini-3.5-flash-lite"]
+_VOICE_MODELS = {"gemini-2.5-flash", "gemini-2.5-flash-lite", *_VOICE_ASK}
 VOICE_AI_PER_DAY = 3000
 # shortcut: in-process counter, reset on restart; move to the database if the backend ever runs more than one process.
 _voice_ai_used: dict = {}
@@ -877,7 +880,7 @@ def _voice_shop(token: str) -> dict:
 
 class _MVoiceAI(BaseModel):
     token: str
-    model: str = "gemini-2.5-flash"
+    model: str = _VOICE_ASK[0]
     body: dict
     # 20 Dec 2026: the voice agent sent the same audio twice to race two models, over a shop's slow upload. Now it
     # sends once; the 2nd model starts here only if the 1st has not answered in VOICE_HEDGE_S.
@@ -1062,8 +1065,7 @@ async def api_voice_ai(p: _MVoiceAI):
     import asyncio
     from app.services import llm
     biz = await asyncio.to_thread(_voice_shop, p.token)
-    models = (p.models or [p.model])[:2]
-    if any(m not in _VOICE_MODELS for m in models):
+    if any(m not in _VOICE_MODELS for m in p.models or [p.model]):
         raise HTTPException(status_code=400, detail="unknown model")
     body = p.body
     if p.clip:
@@ -1084,7 +1086,7 @@ async def api_voice_ai(p: _MVoiceAI):
     if _voice_ai_used.get(key, 0) >= (VOICE_AI_FREE_PER_DAY if _voice_free[key] else VOICE_AI_PER_DAY):
         raise HTTPException(status_code=429, detail="voice AI limit for today reached")
     _voice_ai_used[key] = _voice_ai_used.get(key, 0) + 1
-    data = await _voice_hedged(body, models)
+    data = await _voice_hedged(body, _VOICE_ASK)
     if data is None:
         raise HTTPException(status_code=503, detail="AI not reachable")
     return data

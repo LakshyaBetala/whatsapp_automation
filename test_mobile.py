@@ -593,7 +593,7 @@ def test_voice_ai_passes_through_with_its_own_cap_and_never_the_shop_allowance(m
     body = {"contents": [{"role": "user", "parts": [{"text": "hi"}]}]}
     r = c.post("/m/api/voice/ai", json={"token": "tok-good", "model": "gemini-2.5-flash", "body": body})
     assert r.status_code == 200 and r.json()["candidates"]
-    assert seen == [(body, {"vertex_model": "gemini-2.5-flash", "studio_model": "gemini-2.5-flash", "timeout": 20}, None)]
+    assert seen == [(body, {"vertex_model": "gemini-3.1-flash-lite", "studio_model": "gemini-3.1-flash-lite", "timeout": 20}, None)]
     assert c.post("/m/api/voice/ai", json={"token": "tok-good", "model": "gpt-9", "body": body}).status_code == 400
     assert c.post("/m/api/voice/ai", json={"token": "bad", "body": body}).status_code == 401
     monkeypatch.setattr(mobile, "VOICE_AI_PER_DAY", 1)
@@ -630,7 +630,7 @@ def test_voice_streamed_parts_become_the_audio_and_the_second_model_waits(monkey
                                                     "models": ["gemini-2.5-flash", "gemini-2.5-flash-lite"]})
     assert ask(8).status_code == 200
     model, wav = seen[0]
-    assert model == "gemini-2.5-flash" and len(seen) == 1          # the first answered fast: the second never ran
+    assert model == "gemini-3.1-flash-lite" and len(seen) == 1          # the first answered fast: the second never ran
     assert base64.b64decode(wav)[:4] == b"RIFF" and base64.b64decode(wav).endswith(pcm)
     assert ask(8).status_code == 409                                # a clip is taken once
     part(0, pcm[:4])
