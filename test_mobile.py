@@ -91,7 +91,7 @@ _MOBILE_WRITE_ALLOWED = {
     "/m/api/pending/confirm", "/m/api/pending/cancel", "/m/api/signal/dismiss",
     # The voice agent typed a claimed payment into Tally's own Receipt screen: mark it posted, never post again.
     "/m/api/pending/booked", "/m/api/voice/ai", "/m/api/voice/log", "/m/api/voice/memory",
-    "/m/api/voice/part",
+    "/m/api/voice/part", "/m/api/voice/bill",
     # The voice agent's "bhej do": send a synced Tally bill to its customer now (the owner said yes first).
     "/m/api/bill/send",
     "/m/api/hold", "/m/api/photo-bill", "/m/api/photo-bill/save",
@@ -320,7 +320,7 @@ def test_phone_app_javascript_parses():
 
 # Routes whose caller is the Tally Voice agent on the shop PC (voicedesk/asva.py), not a phone screen.
 _CALLED_BY_VOICE_AGENT = {"/m/api/pending/booked", "/m/api/bill/send", "/m/api/voice/ai", "/m/api/voice/log",
-                          "/m/api/voice/memory", "/m/api/voice/part"}
+                          "/m/api/voice/memory", "/m/api/voice/part", "/m/api/voice/bill"}
 
 
 def test_every_write_action_has_a_screen_that_calls_it():
@@ -654,6 +654,53 @@ def test_voice_hedge_asks_the_second_model_when_the_first_is_slow_or_down(monkey
     assert asyncio.run(mobile._voice_hedged({}, ["slow", "lite"])) == {"m": "lite"}
     assert asyncio.run(mobile._voice_hedged({}, ["down", "lite"])) == {"m": "lite"}
     assert asyncio.run(mobile._voice_hedged({}, ["down", "down"])) is None
+
+
+def test_voice_plan_paid_asva_trial_own_trial_then_free(monkeypatch, tmp_path):
+    import datetime as dt
+    from app.routers import mobile
+    monkeypatch.setenv("ASVA_VOICE_LOGS", str(tmp_path))
+    today = dt.date(2026, 12, 20)
+    ahead, behind = "2027-01-31", "2026-11-01"
+    plan = lambda row, day=today: (monkeypatch.setattr(mobile, "require_db", lambda: FakeDB(
+        {"businesses": [dict(BIZ, **row)]})), mobile._voice_plan("biz1", day))[1]
+    assert plan({"plan_expires_on": ahead, "subscription_status": "active"})["plan"] == "paid"
+    t = plan({"plan_expires_on": "2026-12-27", "subscription_status": "trial"})     # ASVA's own trial: its days
+    assert t == {"plan": "trial", "days_left": 7, "bills_cap": 5, "bills_left": 5}
+    lapsed = {"plan_expires_on": behind, "subscription_status": "active"}           # no ASVA: 7 days from first use
+    assert plan(lapsed)["plan"] == "trial" and plan(lapsed, today + dt.timedelta(days=6))["days_left"] == 1
+    assert plan(lapsed, today + dt.timedelta(days=7)) == {"plan": "free", "days_left": 0, "bills_cap": 3,
+                                                          "bills_left": 3}
+    (tmp_path / "biz1" / "plan.json").write_text('{"started": "2026-01-01", "override": "paid"}')
+    assert plan(lapsed)["plan"] == "paid"                                           # set by hand
+
+
+def test_voice_bills_are_counted_per_day_and_the_free_plan_hears_less(monkeypatch, tmp_path):
+    import datetime as dt
+    from app.routers import mobile
+    from app.services import llm
+    monkeypatch.setenv("ASVA_VOICE_LOGS", str(tmp_path))
+    old = (dt.date.today() - dt.timedelta(days=30)).isoformat()
+    (tmp_path / "biz1").mkdir()
+    (tmp_path / "biz1" / "plan.json").write_text('{"started": "%s"}' % old)        # trial long over: free
+    c = _client(monkeypatch, FakeDB({"businesses": [dict(BIZ, plan_expires_on="2026-01-01",
+                                                         subscription_status="active")]}))
+    assert c.get("/m/api/voice/plan", params={"token": "tok-good"}).json()["bills_left"] == 3
+    assert c.post("/m/api/voice/bill", json={"token": "tok-good"}).json()["bills_left"] == 2
+    c.post("/m/api/voice/bill", json={"token": "tok-good"})
+    c.post("/m/api/voice/bill", json={"token": "tok-good"})
+    assert c.post("/m/api/voice/bill", json={"token": "tok-good"}).json()["bills_left"] == 0   # never below 0
+    assert c.get("/m/api/voice/plan", params={"token": "bad"}).status_code == 401
+
+    async def fake_generate(payload, **kw):
+        return {"candidates": []}
+    monkeypatch.setattr(llm, "generate", fake_generate)
+    monkeypatch.setattr(mobile, "_voice_ai_used", {})
+    monkeypatch.setattr(mobile, "_voice_free", {})
+    monkeypatch.setattr(mobile, "VOICE_AI_FREE_PER_DAY", 1)
+    body = {"contents": []}
+    assert c.post("/m/api/voice/ai", json={"token": "tok-good", "body": body}).status_code == 200
+    assert c.post("/m/api/voice/ai", json={"token": "tok-good", "body": body}).status_code == 429
 
 
 def test_voice_log_appends_per_shop_and_keeps_the_screenshot(monkeypatch, tmp_path):

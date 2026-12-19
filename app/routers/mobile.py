@@ -865,6 +865,7 @@ class _MVoicePart(BaseModel):
 VOICE_HEDGE_S = 2.0
 # shortcut: parts live in this process's memory (one uvicorn worker); move them to Redis if it ever runs more than one.
 _voice_clips: dict = {}
+_voice_free: dict = {}
 
 
 def _voice_clip_take(biz_id, clip: str, n: int) -> bytes | None:
@@ -908,6 +909,98 @@ async def _voice_hedged(body: dict, models: list):
                     x.cancel()
                 return t.result()
     return None
+
+
+# ── Tally Voice plans (20 Dec 2026): 7-day trial, then free (look-ups + a few bills a day) or with ASVA ────────
+VOICE_TRIAL_DAYS = 7
+VOICE_BILLS_A_DAY = {"trial": 5, "free": 3}         # bills made by voice; a paying shop has no cap
+VOICE_AI_FREE_PER_DAY = 150                         # a free shop's hearing calls; keeps its cost bounded
+_VOICE_FREE_INTENTS = "look-ups"                    # the agent decides what free means; the bill cap is counted here
+_voice_plan_lock = __import__("threading").Lock()
+
+
+def _voice_plan_file(biz_id) -> str:
+    import os
+    return os.path.join(_voice_log_dir(biz_id), "plan.json")
+
+
+def _voice_plan_data(biz_id) -> dict:
+    import json
+    try:
+        with open(_voice_plan_file(biz_id), encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {}
+
+
+def _voice_plan(biz_id, today=None) -> dict:
+    """{"plan": paid | trial | free, "days_left", "bills_cap", "bills_left"}. A shop paying for ASVA has the voice
+    too. A shop in ASVA's own trial is in the voice trial. Otherwise the voice trial runs 7 days from its first use.
+    plan.json {"override": "paid"} is set by hand (the founders' own shops)."""
+    import json
+    import os
+    from app.services import subscription
+    today = today or _dt.date.today()
+    with _voice_plan_lock:
+        d = _voice_plan_data(biz_id)
+        if not d.get("started"):
+            d["started"] = today.isoformat()
+            os.makedirs(_voice_log_dir(biz_id), exist_ok=True)
+            with open(_voice_plan_file(biz_id), "w", encoding="utf-8") as f:
+                json.dump(d, f)
+    used = int((d.get("bills") or {}).get(today.isoformat(), 0))
+    if d.get("override") == "paid":
+        return {"plan": "paid", "days_left": None, "bills_cap": None, "bills_left": None}
+    try:
+        row = (require_db().table("businesses").select("plan_expires_on, subscription_status")
+               .eq("id", biz_id).limit(1).execute().data or [{}])[0]
+    except Exception:
+        row = {}
+    status = subscription.live_status(row.get("plan_expires_on")) if row else "suspended"
+    if row and status in ("active", "grace") and row.get("subscription_status") != "trial":
+        return {"plan": "paid", "days_left": None, "bills_cap": None, "bills_left": None}
+    if row and status in ("active", "grace"):
+        left = subscription.days_left(row.get("plan_expires_on"), today)
+    else:
+        left = VOICE_TRIAL_DAYS - (today - _dt.date.fromisoformat(d["started"])).days
+    plan = "trial" if left is None or left > 0 else "free"
+    cap = VOICE_BILLS_A_DAY[plan]
+    return {"plan": plan, "days_left": max(0, left) if left is not None else None,
+            "bills_cap": cap, "bills_left": max(0, cap - used)}
+
+
+@router.get("/api/voice/plan")
+async def api_voice_plan(token: str = Query("")):
+    """What this shop's voice may do today (the agent asks every 10 minutes and before each bill)."""
+    import asyncio
+    biz = await asyncio.to_thread(_voice_shop, token)
+    return await asyncio.to_thread(_voice_plan, biz["id"])
+
+
+class _MVoiceBill(BaseModel):
+    token: str
+
+
+@router.post("/api/voice/bill")
+async def api_voice_bill(p: _MVoiceBill):
+    """A bill made by voice was saved in Tally: counted against the day's cap. The bill is already in Tally, so
+    this never refuses; it says what is left."""
+    import asyncio
+    import json
+    biz = await asyncio.to_thread(_voice_shop, p.token)
+
+    def count():
+        import os
+        day = _dt.date.today().isoformat()
+        with _voice_plan_lock:
+            d = _voice_plan_data(biz["id"])
+            d["bills"] = {day: int((d.get("bills") or {}).get(day, 0)) + 1}     # today's count only
+            d.setdefault("started", day)
+            os.makedirs(_voice_log_dir(biz["id"]), exist_ok=True)
+            with open(_voice_plan_file(biz["id"]), "w", encoding="utf-8") as f:
+                json.dump(d, f)
+        return _voice_plan(biz["id"])
+    return await asyncio.to_thread(count)
 
 
 @router.post("/api/voice/part")
@@ -963,7 +1056,9 @@ async def api_voice_ai(p: _MVoiceAI):
         for part in slots:
             part["inline_data"]["data"] = audio
     key = (biz["id"], _dt.date.today())
-    if _voice_ai_used.get(key, 0) >= VOICE_AI_PER_DAY:
+    if key not in _voice_free:                       # once a day per shop: is it on the free plan?
+        _voice_free[key] = (await asyncio.to_thread(_voice_plan, biz["id"]))["plan"] == "free"
+    if _voice_ai_used.get(key, 0) >= (VOICE_AI_FREE_PER_DAY if _voice_free[key] else VOICE_AI_PER_DAY):
         raise HTTPException(status_code=429, detail="voice AI limit for today reached")
     _voice_ai_used[key] = _voice_ai_used.get(key, 0) + 1
     data = await _voice_hedged(body, models)
