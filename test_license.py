@@ -293,7 +293,7 @@ def test_new_plan_table():
     assert recommend_plan(251) == Plan.pro and recommend_plan(501) == Plan.max
 
 
-def test_months_zero_creates_a_fifteen_day_trial_on_full_features():
+def test_months_zero_creates_a_fourteen_day_trial_on_full_features():
     import datetime as dt
     rows = []
 
@@ -306,7 +306,7 @@ def test_months_zero_creates_a_fifteen_day_trial_on_full_features():
                               business_name="X", plan="starter", months=0,
                               today=dt.date(2026, 10, 20))
     assert biz["plan"] == "pro" and biz["subscription_status"] == "trial"
-    assert biz["plan_expires_on"] == "2026-11-04"
+    assert biz["plan_expires_on"] == "2026-11-03"
 
 
 def test_paid_months_still_create_an_active_paid_cycle():

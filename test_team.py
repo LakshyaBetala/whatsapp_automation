@@ -43,6 +43,7 @@ class _Q:
     def in_(self, k, vs): return self._add(lambda r: r.get(k) in vs)
     def is_(self, k, v): return self._add(lambda r: r.get(k) is None)
     def gte(self, k, v): return self._add(lambda r: str(r.get(k)) >= v)
+    def gt(self, k, v): return self._add(lambda r: str(r.get(k)) > v)
     def lt(self, k, v): return self._add(lambda r: str(r.get(k)) < v)
     def order(self, *a, **k): return self
     def limit(self, *a): return self

@@ -25,9 +25,9 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 
 from app.config import settings
 from app.db import get_client
-from app.models import (ADDON_MESSAGES, ADDON_PRICE, PLAN_LABELS, PRICE_LAUNCH_MONTHLY, PRICE_LAUNCH_YEARLY,
-                        PRICE_MAIL_MONTHLY, PRICE_MAIL_YEARLY, Plan, is_yearly, plan_limits)
-from app.services import mailer
+from app.models import (ADDON_MESSAGES, ADDON_PRICE, PLAN_LABELS, PRICE_LAUNCH_YEARLY, Plan, is_yearly, plan_limits)
+from app.services import mailer  # noqa: F401  (tests switch it through this module)
+from app.services.plans import on_sale
 
 log = logging.getLogger(__name__)
 router = APIRouter(tags=["buy"])
@@ -35,13 +35,6 @@ router = APIRouter(tags=["buy"])
 PLANS = (Plan.starter, Plan.growth, Plan.pro)            # Lite, Collect, Recover
 SITE_ORIGINS = {"https://tryasva.com", "https://www.tryasva.com"}
 REF = re.compile(r"^[A-F0-9]{6}$")
-
-
-def on_sale() -> tuple[str, str]:
-    """(monthly, yearly) price lists sold now. The list whose Lite is e-mail only goes on sale by itself when
-    the mail service is set up: a plan that could send nothing is never sold."""
-    return ((PRICE_MAIL_MONTHLY, PRICE_MAIL_YEARLY) if mailer.configured()
-            else (PRICE_LAUNCH_MONTHLY, PRICE_LAUNCH_YEARLY))
 
 
 def yearly_price(plan: Plan, version: str = PRICE_LAUNCH_YEARLY) -> tuple[int, int, int]:

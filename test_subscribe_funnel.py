@@ -3,7 +3,7 @@
 What must hold: marking a shop paid ends its trial (a yearly shop left on
 'trial' would keep the 500-message trial cap and later be told its "free trial
 ends"); a yearly-price shop is renewed for a year by default; every signup path
-gives the 15-day trial the website promises; the pay page names the plan and
+gives the 14-day trial the website promises; the pay page names the plan and
 period being paid for.
 """
 import datetime as dt
@@ -92,7 +92,7 @@ def test_renew_until_also_ends_the_trial(monkeypatch):
     assert r.status_code == 200 and db.updates[0][1]["subscription_status"] == "active"
 
 
-def test_register_gives_the_15_day_trial(monkeypatch):
+def test_register_gives_the_14_day_trial(monkeypatch):
     db = DB()
     monkeypatch.setattr(biz_router, "require_db", lambda: db)
     r = client.post("/businesses/register", json={
@@ -102,7 +102,7 @@ def test_register_gives_the_15_day_trial(monkeypatch):
     row = [r for t, r in db.inserts if t == "businesses"][0]
     assert row["plan_expires_on"] == (dt.date.today()
                                       + dt.timedelta(days=settings.trial_days)).isoformat()
-    assert settings.trial_days == 15
+    assert settings.trial_days == 14
 
 
 def test_pay_page_names_the_plan_and_period(monkeypatch):

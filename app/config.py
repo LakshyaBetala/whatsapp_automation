@@ -99,7 +99,7 @@ class Settings(BaseSettings):
     # is suspended. Like a paid app: pay -> access continues; lapse -> a short
     # grace, then cut off. Max 3.
     subscription_grace_days: int = 3
-    trial_days: int = 15             # new shops: full features for 15 days from their start day
+    trial_days: int = 14             # new shops: full features for 14 days from their start day
     # GST added to yearly-plan payments. 0 until Almmatix LLP has its GSTIN - GST
     # may not be collected before registration. Then set GST_RATE_PCT=18.
     gst_rate_pct: int = 0

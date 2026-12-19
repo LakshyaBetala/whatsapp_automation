@@ -17,7 +17,7 @@ import logging
 from app.db import require_db
 from app.models import PLAN_LABELS, plan_limits, price_text, recommend_plan
 from app.services import subscription as subs
-from app.services import whatsapp
+from app.services import plans, whatsapp
 from app.services.license import active_debtor_count
 
 log = logging.getLogger(__name__)
@@ -46,10 +46,11 @@ async def run() -> None:
             pay = subs.renewal_payment_line(biz.get("plan"), version)
             tail = ("\n\n" + pay) if pay else ""
 
-            # Free trial: on day 5 and day 7 name the plan this shop's debtor
+            # Free trial: two days before the end and on the last day, name the plan this shop's debtor
             # count needs, with its price and the pay link (fires once each -
             # equality on days left).
             if stored == "trial" and left in (2, 0):
+                version = plans.on_sale()[1]              # nothing bought yet: the prices on sale today
                 n = active_debtor_count(db, biz["id"])
                 rec = recommend_plan(n)
                 price = price_text(rec, version)

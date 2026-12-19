@@ -230,7 +230,7 @@ def test_trial_end_message_quotes_the_yearly_price(pay_setup, monkeypatch):
     with patch.object(job.whatsapp, "notify_owner", AsyncMock()) as note:
         asyncio.run(job.run())
     msg = note.await_args.args[1]
-    assert "Collect at Rs 10,999 a year + GST" in msg and "&v=2026-11" in msg
+    assert "Collect at Rs 10,999 a year + GST" in msg and "&v=2026-12y" in msg        # the list on sale, not the old default
 
 
 def test_heartbeat_reports_the_yearly_allowance_and_addons(monkeypatch):

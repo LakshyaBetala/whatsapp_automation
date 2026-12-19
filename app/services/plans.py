@@ -10,7 +10,8 @@ shop already uses is taken away.
 """
 from __future__ import annotations
 
-from app.models import Plan, plan_limits
+from app.models import (PRICE_LAUNCH_MONTHLY, PRICE_LAUNCH_YEARLY, PRICE_MAIL_MONTHLY, PRICE_MAIL_YEARLY, Plan,
+                        plan_limits)
 from app.services import subscription as subs
 
 FEATURES: dict[Plan, dict] = {
@@ -21,6 +22,14 @@ FEATURES: dict[Plan, dict] = {
 }
 
 UPGRADE_FOR = {"salesmen": "Collect", "visit_location": "Recover"}
+
+
+def on_sale() -> tuple[str, str]:
+    """(monthly, yearly) price lists sold now. The list whose Lite is e-mail only goes on sale by itself when
+    the mail service is set up: a plan that could send nothing is never sold."""
+    from app.services import mailer
+    return ((PRICE_MAIL_MONTHLY, PRICE_MAIL_YEARLY) if mailer.configured()
+            else (PRICE_LAUNCH_MONTHLY, PRICE_LAUNCH_YEARLY))
 
 
 def plan_of(biz: dict) -> Plan:

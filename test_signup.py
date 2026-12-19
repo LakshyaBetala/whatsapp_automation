@@ -1,4 +1,4 @@
-"""Start free: a shop signs itself up and gets a code, safely; and what a lapsed shop keeps."""
+"""Start free: the shop proves its number on WhatsApp, gets a code, and the right prices; and what a lapsed shop keeps."""
 import datetime as dt
 import sys
 from unittest.mock import MagicMock
@@ -9,59 +9,121 @@ from fastapi.testclient import TestClient
 
 sys.modules.setdefault("weasyprint", MagicMock())
 
+from app.config import settings  # noqa: E402
+from app.models import PRICE_LAUNCH_YEARLY, PRICE_MAIL_YEARLY  # noqa: E402
 from app.routers import signup  # noqa: E402
-from app.services import plans, wa_server  # noqa: E402
+from app.services import mailer, plans, signups, wa_server  # noqa: E402
 from test_team import DB  # noqa: E402
 
-GOOD = {"business_name": "Gupta <Traders>", "owner_name": "Ramesh", "whatsapp_number": "98400 11111"}
+GOOD = {"business_name": "Gupta <Traders>", "owner_name": "Ramesh"}
+PHONE = "919840011111"
+
+
+def browser(app):
+    return TestClient(app, base_url="https://app.test")
 
 
 @pytest.fixture
 def web(monkeypatch):
     db = DB()
-    monkeypatch.setattr(signup, "require_db", lambda: db)
+    monkeypatch.setattr(signups, "_wait", {})
     monkeypatch.setattr(wa_server, "request_server", lambda *a: pytest.fail("a sign-up must not start a WhatsApp process"))
     app = FastAPI()
     app.include_router(signup.router)
-    return db, TestClient(app, base_url="https://app.test")
+    return db, browser(app)
 
 
-def test_a_shop_starts_itself_and_gets_its_code(web):
+def word():
+    return list(signups._wait.values())[-1]["word"]
+
+
+def test_nothing_is_made_until_the_shop_writes_from_its_own_number(web):
     db, c = web
     page = c.post("/start/new", data=GOOD)
-    biz, code = db.t["businesses"][-1], db.t["pairing_codes"][0]
-    assert page.url.path == "/start/ready" and not page.url.query
-    assert f"{code['code'][:4]}-{code['code'][4:]}" in page.text and f"TV_CODE=&#x27;{code['code']}" in page.text
-    assert biz["whatsapp_number"] == "919840011111" and biz["subscription_status"] == "trial" and biz["plan"] == "pro"
-    assert biz["agent_token"] not in page.text and code["business_id"] == biz["id"]
-
-
-def test_an_existing_shops_number_never_gets_a_code(web):
-    db, c = web
-    c.post("/start/new", data=GOOD)
-    n, other = len(db.t["pairing_codes"]), TestClient(c.app, base_url="https://app.test")
-    page = other.post("/start/new", data={**GOOD, "whatsapp_number": "+91 9840011111"})
-    assert page.status_code == 409 and "already has ASVA" in page.text and "Gupta &lt;Traders&gt;" in page.text
-    assert len(db.t["pairing_codes"]) == n and db.t["pairing_codes"][0]["code"][:4] not in page.text
-
-
-@pytest.mark.parametrize("bad", [{"whatsapp_number": "12345"}, {"business_name": " "}, {"owner_name": ""}, {"website": "x"}])
-def test_bad_forms_and_robots_make_nothing(web, bad):
-    db, c = web
-    c.post("/start/new", data={**GOOD, **bad})
+    assert page.url.path == "/start/verify" and f"START ASVA {word()}" in page.text and "Gupta &lt;Traders&gt;" in page.text
     assert len(db.t["businesses"]) == 1 and not db.t.get("pairing_codes")
+    assert c.get("/start/state").json() == {"next": "", "has": False}
+
+    reply = signups.heard(db, PHONE, f"start asva {word().lower()} ", None)
+    biz, code = db.t["businesses"][-1], db.t["pairing_codes"][0]
+    shown = f"{code['code'][:4]}-{code['code'][4:]}"
+    assert shown in reply and biz["whatsapp_number"] == PHONE and biz["business_name"] == "Gupta <Traders>"
+    assert biz["subscription_status"] == "trial" and biz["plan"] == "pro"
+    assert biz["plan_expires_on"] == (dt.date.today() + dt.timedelta(days=settings.trial_days)).isoformat()
+    assert c.get("/start/state").json()["next"] == "/start/ready"
+    ready = c.get("/start/ready")
+    assert shown in ready.text and f"TV_CODE=&#x27;{code['code']}" in ready.text and biz["agent_token"] not in ready.text
+    signups._wait.clear()
+    assert shown in c.get("/start/ready").text                                       # a restart does not lose it
+    assert browser(c.app).get("/start/ready").url.path == "/start"                   # another browser sees nothing
 
 
-def test_a_flood_stops_at_the_daily_limit(web, monkeypatch):
+def test_one_word_makes_one_shop(web):
     db, c = web
-    monkeypatch.setattr(signup, "SIGNUPS_PER_DAY", 2)       # the fixture's own shop counts as one
     c.post("/start/new", data=GOOD)
-    assert TestClient(c.app, base_url="https://app.test").post("/start/new", data={**GOOD, "whatsapp_number": "9840022222"}).status_code == 503
+    signups.heard(db, PHONE, f"START ASVA {word()}", None)
+    assert "expired" in signups.heard(db, "919840022222", f"START ASVA {word()}", None)
+    assert "expired" in signups.heard(db, "919840022222", "START ASVA ZZZZZZ", None)
     assert len(db.t["businesses"]) == 2
 
 
-def test_ready_without_a_code_goes_back_to_the_form(web):
-    assert web[1].get("/start/ready").url.path == "/start"
+def test_an_owner_talked_into_sending_a_word_gives_nothing_to_that_browser(web):
+    db, c = web
+    c.post("/start/new", data=GOOD)
+    reply = signups.heard(db, PHONE, f"START ASVA {word()}", db.t["businesses"][0])
+    code = db.t["pairing_codes"][0]["code"]
+    assert code[:4] in reply and "already has ASVA for Rishab" in reply and len(db.t["businesses"]) == 1
+    assert c.get("/start/state").json() == {"next": "", "has": True}
+    assert code[:4] not in c.get("/start/verify").text and c.get("/start/ready").url.path == "/start"
+
+
+@pytest.mark.parametrize("text", ["hi", "I want to start ASVA", "LIST", "", "START ASVA"])
+def test_other_messages_are_left_to_the_bot(web, text):
+    assert signups.heard(web[0], PHONE, text, None) is None
+
+
+def test_foreign_numbers_old_words_and_floods_make_nothing(web, monkeypatch):
+    db, c = web
+    c.post("/start/new", data=GOOD)
+    say = f"START ASVA {word()}"
+    assert "Indian mobile" in signups.heard(db, "14155550100", say, None)
+    monkeypatch.setattr(signups, "PER_DAY", 1)                                       # the fixture's own shop is one
+    assert "Our team" in signups.heard(db, PHONE, say, None)
+    list(signups._wait.values())[0]["at"] -= signups.WAIT_S + 1
+    assert "expired" in signups.heard(db, PHONE, say, None)
+    assert len(db.t["businesses"]) == 1
+
+
+@pytest.mark.parametrize("bad", [{"business_name": " "}, {"owner_name": ""}, {"website": "x"}])
+def test_bad_forms_and_robots_start_nothing(web, bad):
+    web[1].post("/start/new", data={**GOOD, **bad})
+    assert not signups._wait
+
+
+def test_the_bot_number_answers_it_and_the_shop_number_never_does(web, monkeypatch):
+    import asyncio
+
+    from app.services import bot
+    db, c = web
+    c.post("/start/new", data=GOOD)
+    say = f"START ASVA {word()}"
+    monkeypatch.setattr(bot, "require_db", lambda: db)
+    monkeypatch.setattr(bot, "_match_row", lambda *a, **k: None)
+
+    async def shop(*a, **k):
+        return ""
+    monkeypatch.setattr(bot, "_handle_shop_inbound", shop)
+    assert asyncio.run(bot.handle(PHONE, say, channel="shop")) == "" and len(db.t["businesses"]) == 1
+    assert "Welcome to ASVA" in asyncio.run(bot.handle(PHONE, say, channel="bot"))
+
+
+def test_a_new_shop_is_quoted_the_prices_on_sale(web, monkeypatch):
+    db, c = web
+    for on, want in ((False, PRICE_LAUNCH_YEARLY), (True, PRICE_MAIL_YEARLY)):
+        monkeypatch.setattr(mailer, "configured", lambda on=on: on)
+        c.post("/start/new", data=GOOD)
+        signups.heard(db, PHONE, f"START ASVA {word()}", None)
+        assert db.t["businesses"][-1]["price_version"] == want
 
 
 def test_salesmen_stop_when_the_trial_is_over(monkeypatch):

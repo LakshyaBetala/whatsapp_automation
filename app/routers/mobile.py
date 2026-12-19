@@ -943,10 +943,11 @@ async def _voice_hedged(body: dict, models: list):
     return None
 
 
-# ── Tally Voice plans (20 Dec 2026): 7-day trial, then free (look-ups + a few bills a day) or with ASVA ────────
-VOICE_TRIAL_DAYS = 7
-VOICE_BILLS_A_DAY = {"trial": 5, "free": 3}         # bills made by voice; a paying shop has no cap
-VOICE_AI_FREE_PER_DAY = 150                         # a free shop's hearing calls; keeps its cost bounded
+# ── Tally Voice plans (20 Dec 2026): a trial, then free (look-ups only) or with ASVA ────────
+from app.config import settings  # noqa: E402
+VOICE_TRIAL_DAYS = settings.trial_days
+VOICE_BILLS_A_DAY = {"trial": 10, "free": 0}         # bills made by voice; a paying shop has no cap
+VOICE_AI_FREE_PER_DAY = 30                         # a free shop's hearing calls; keeps its cost bounded
 _VOICE_FREE_INTENTS = "look-ups"                    # the agent decides what free means; the bill cap is counted here
 _voice_plan_lock = __import__("threading").Lock()
 
@@ -967,7 +968,7 @@ def _voice_plan_data(biz_id) -> dict:
 
 def _voice_plan(biz_id, today=None) -> dict:
     """{"plan": paid | trial | free, "days_left", "bills_cap", "bills_left"}. A shop paying for ASVA has the voice
-    too. A shop in ASVA's own trial is in the voice trial. Otherwise the voice trial runs 7 days from its first use.
+    too. A shop in ASVA's own trial is in the voice trial. Otherwise the voice trial runs as long, from its first use.
     plan.json {"override": "paid"} is set by hand (the founders' own shops)."""
     import json
     import os
