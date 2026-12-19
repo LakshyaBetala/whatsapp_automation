@@ -6268,9 +6268,30 @@ def admin_accounts(token: str = Query(...), lang: str = Query("english")):
     # and Settings must not 500 just because the notice fields are missing.
     b = {**_legal_fields(db, b["id"]), **b}
     share_on = bool(b.get("share_data", True))
+    # Same forgiving read for the e-mail settings (migration 072).
+    try:
+        b = {**((db.table("businesses").select("reply_email, email_reminders")
+                 .eq("id", b["id"]).limit(1).execute().data or [{}])[0] or {}), **b}
+        mail_ready = True
+    except Exception:
+        mail_ready = False
+    mail_on = b.get("email_reminders") is not False
 
     def val(k):
         return (b.get(k) or "").replace('"', "&quot;")
+
+    mail_chk = "checked" if mail_on else ""
+    mail_addr = val("reply_email")
+    mail_card = f"""<div class="card" style="margin-top:16px;max-width:560px">
+ <h3 style="margin:0 0 4px">E-mail reminders</h3>
+ <div class="hint" style="margin:0">Customers with an e-mail in their Tally ledger also get the reminder by e-mail, with the bill list and the pay link. It is sent in your shop's name; when they reply, the reply comes to your address below.</div>
+ <label style="display:flex;align-items:center;gap:10px;cursor:pointer;margin:16px 0 0;font-weight:600">
+   <input type="checkbox" id="mailon" {mail_chk} style="width:18px;height:18px"> Send reminders by e-mail too
+ </label>
+ <label style="margin-top:14px">Your e-mail (replies come here)</label>
+ <input id="replyto" type="email" value="{mail_addr}" placeholder="yourshop@gmail.com">
+ <div style="margin-top:18px"><button onclick="saveMail()">Save</button><span id="mmsg" class="okmsg"></span></div>
+</div>""" if mail_ready else ""
 
     body = f"""<h1>Accounts &amp; Payment</h1>
 <div class="muted">{b['business_name']}</div>
@@ -6309,6 +6330,7 @@ def admin_accounts(token: str = Query(...), lang: str = Query("english")):
  <textarea id="addr" rows="3" placeholder="12 Main Bazaar Road&#10;Chennai 600001" style="width:100%;font:inherit;padding:11px 12px;border:1px solid #EAEAEA;border-radius:8px;box-sizing:border-box">{val('shop_address')}</textarea>
  <div style="margin-top:18px"><button onclick="saveLegal()">Save</button><span id="lmsg" class="okmsg"></span></div>
 </div>
+{mail_card}
 <div class="card" style="margin-top:16px;max-width:560px">
  <label style="display:flex;align-items:center;gap:10px;cursor:pointer;margin:0;font-weight:600">
    <input type="checkbox" id="share" onchange="saveShare()" {'checked' if share_on else ''} style="width:18px;height:18px">
@@ -6340,6 +6362,14 @@ function _asvaBusy(){{
 }}
 setInterval(function(){{ try{{ window.__ASVA_DIRTY__ = _asvaBusy(); }}catch(e){{}} }}, 500);
 
+async function saveMail() {{
+  const m = document.getElementById('mmsg');
+  const r = await fetch('/admin/accounts/save', {{method:'POST', headers:{{'Content-Type':'application/json'}},
+    body: JSON.stringify({{token: TOKEN, reply_email: document.getElementById('replyto').value,
+      email_reminders: document.getElementById('mailon').checked}})}});
+  m.textContent = r.ok ? 'Saved' : (r.status === 400 ? 'That e-mail does not look right' : 'Save failed');
+  setTimeout(() => {{ m.textContent = ''; }}, 2500);
+}}
 async function saveShare() {{
   const on = document.getElementById('share').checked;
   const r = await fetch('/admin/accounts/save', {{method:'POST', headers:{{'Content-Type':'application/json'}},
@@ -6393,6 +6423,8 @@ class AccountsPayload(BaseModel):
     default_credit_days: Optional[int] = None
     udyam_number: Optional[str] = None
     shop_address: Optional[str] = None
+    reply_email: Optional[str] = None
+    email_reminders: Optional[bool] = None
 
 
 @router.post("/admin/accounts/save")
@@ -6416,6 +6448,14 @@ def admin_accounts_save(payload: AccountsPayload):
             update[k] = cleaned or None
     if payload.share_data is not None:
         update["share_data"] = bool(payload.share_data)
+    if payload.reply_email is not None:
+        from app.services import mailer
+        e = payload.reply_email.strip().lower()
+        if e and not mailer.valid(e):
+            raise HTTPException(status_code=400, detail="invalid e-mail")
+        update["reply_email"] = e or None
+    if payload.email_reminders is not None:
+        update["email_reminders"] = bool(payload.email_reminders)
     # Trade category -> sets the fallback credit period for parties Tally has no
     # BillCreditPeriod for. Picking a category seeds default_credit_days to that
     # trade's norm; an explicit default_credit_days overrides it.

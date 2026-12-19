@@ -17,8 +17,31 @@ class TallyDebtor(BaseModel):
     opening_balance: float
     tally_group: str = ""
     whatsapp_number: Optional[str] = None  # agent extracts from Tally ledger/address
+    email: Optional[str] = None            # Tally ledger E-Mail, for e-mail reminders
     credit_days: Optional[int] = None      # Tally BillCreditPeriod or shop default
     tally_guid: Optional[str] = None       # Tally's stable ledger id (rename-proof)
+
+
+def _sync_emails(db, biz, debtors, ledger_to_id, errors) -> None:
+    """Copy each party's Tally e-mail onto clients.email when it changed.
+    Separate from the client insert so a database without the email column
+    (migration 072 not run) loses only this step, never the sync."""
+    wanted = {ledger_to_id[d.name]: d.email.strip().lower() for d in debtors
+              if d.email and ledger_to_id.get(d.name)}
+    if not wanted:
+        return
+    try:
+        have = {c["id"]: c.get("email") for c in _fetch_all(lambda: db.table("clients")
+                .select("id, email").eq("business_id", biz))}
+    except Exception:
+        return  # no email column yet
+    for cid, email in wanted.items():
+        if cid in have and have[cid] != email:
+            try:
+                db.table("clients").update({"email": email}).eq("id", cid).execute()
+            except Exception as e:
+                errors.append(f"email update failed: {e}")
+                return
 
 
 def _normalize_phone(raw: Optional[str]) -> Optional[str]:
@@ -630,6 +653,7 @@ async def import_outstanding(payload: TallyImportPayload):
     # Renames applied above may have re-keyed existing_clients; make sure the
     # OB lookup below can find every party by its current name.
     ledger_to_id.update({name: c["id"] for name, c in existing_clients.items()})
+    _sync_emails(db, biz, payload.debtors, ledger_to_id, errors)
 
     # ── Bulk insert opening-balance bills (chunked) ───────────────────
     ob_rows = []

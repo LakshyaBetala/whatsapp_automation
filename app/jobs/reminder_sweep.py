@@ -586,6 +586,9 @@ async def run() -> None:
     )
     open_bills = bills_resp.data or []
     log.info("Reminder sweep - %d open bills across %d businesses", len(open_bills), len(businesses))
+    from app.services import mailer
+    mail_to = mailer.emails_for(db, businesses.keys())          # {client_id: email}; {} until set up
+    mail_shops = mailer.shops(db, businesses.keys())
 
     # ── Group bills per PARTY: one party = ONE consolidated message ───
     # (Before this rework a party with 3 open bills received 3 separate
@@ -777,15 +780,23 @@ async def run() -> None:
                     log.info("Escalation -> OWNER for %s (%s)", client_name, inr(total))
             else:
                 # ── ONE consolidated customer message (same as Send Now) ──
+                email = mail_to.get(client_id)
+                mail = (lambda: mailer.send_reminder(biz, mail_shops.get(biz_id, {}), client, email,
+                                                     entry_bills, total, oldest_days))
                 if not client.get("whatsapp_number"):
-                    log.info("Skipping %s - no WhatsApp number", client_name)
-                    continue
-                entry = {"client": client, "bills": entry_bills,
-                         "total": total, "oldest_days": oldest_days}
-                ok, line = await bot_svc._send_consolidated_reminder(biz, entry)
-                parent_id, queued = entry.get("db_id"), entry.get("queued", False)
-                if not ok:
-                    log.warning("Sweep send failed for %s: %s", client_name, line)
+                    if not email:
+                        log.info("Skipping %s - no WhatsApp number", client_name)
+                        continue
+                    ok = await mail()                    # email only: same cadence, same markers
+                else:
+                    entry = {"client": client, "bills": entry_bills,
+                             "total": total, "oldest_days": oldest_days}
+                    ok, line = await bot_svc._send_consolidated_reminder(biz, entry)
+                    parent_id, queued = entry.get("db_id"), entry.get("queued", False)
+                    if not ok:
+                        log.warning("Sweep send failed for %s: %s", client_name, line)
+                    elif email:
+                        await mail()                     # the same reminder by email too; never blocks WhatsApp
 
             if ok:
                 # Mark every triggering (bill, cadence-day) so no point ever

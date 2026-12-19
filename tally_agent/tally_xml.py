@@ -163,6 +163,16 @@ def _phone_from_ledger(ledger: ET.Element) -> Optional[str]:
     return None
 
 
+_EMAIL_RE = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}")
+
+
+def _email_from_ledger(ledger: ET.Element) -> Optional[str]:
+    """The party's e-mail from the ledger's E-Mail field (Tally tag EMAIL).
+    Shops sometimes type two, split by comma or semicolon - the first valid one wins."""
+    m = _EMAIL_RE.search(ledger.findtext('EMAIL', '') or '')
+    return m.group(0).lower() if m else None
+
+
 # ── Query builders (inline TDL collections - no .tdl files needed) ────
 
 def _collection_query(objtype: str, methods: List[str], company: str = "") -> str:
@@ -210,7 +220,7 @@ def build_groups_query(company: str = "") -> str:
 _MASTERS_FIELDS = [
     'Name', 'Parent', 'OpeningBalance', 'ClosingBalance',
     'LedgerWhatsApp', 'LedgerMobile', 'LedgerPhone', 'LedgerContact', 'LedgerFax', 'Address',
-    'BillCreditPeriod', 'GUID',
+    'BillCreditPeriod', 'GUID', 'Email',
 ]
 
 
@@ -816,6 +826,7 @@ def parse_masters(xml_text: str, debtor_groups: Set[str]) -> List[Dict[str, Any]
             'opening_balance': -opening,      # FY-start balance, owes -> positive
             'current_outstanding': -closing,  # today's balance (informational)
             'whatsapp_number': _phone_from_ledger(led),
+            'email': _email_from_ledger(led),
             'credit_days': parse_credit_days(led.findtext('BILLCREDITPERIOD', '')),
             # Tally's stable id for this ledger - survives a rename/number edit,
             # so the backend updates the same customer instead of duplicating.
