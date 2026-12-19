@@ -92,7 +92,7 @@
       <li>Tap Settings, then Linked devices</li>
       <li>Tap Link a device and scan the square above</li>
     </ol>
-    <button class="ghost" id="b3">Skip for now</button>
+    <button class="ghost" id="b3">Skip for now, or I use the e-mail plan</button>
   </section>
 </div>
 
@@ -176,7 +176,7 @@ async function pollWa(){
   if (s && s.ready) {
     clearInterval(waTimer);
     box.innerHTML = '<div class="ok">WhatsApp is connected.</div>' +
-      '<div class="hint">Setup is complete. ASVA will now send your bills and reminders.</div>';
+      '<div class="hint">One more minute: the next screen shows what is left, like your UPI ID and who to remind.</div>';
     const done = document.createElement('button');
     done.textContent = 'Open ASVA';
     done.onclick = () => window.asva.openDashboard();

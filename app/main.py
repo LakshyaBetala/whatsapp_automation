@@ -18,7 +18,7 @@ from app import scheduler
 from app.config import settings
 from app import site
 from app.routers import (admin, buy, internal, bills, businesses, clients, downloads, eod,
-                         health, license, mobile, ops, pay, tally, team, wa_connect, webhooks)
+                         health, license, mobile, ops, pay, tally, start, team, wa_connect, webhooks)
 
 logging.basicConfig(
     level=logging.INFO,
@@ -82,6 +82,7 @@ app.include_router(pay.router)                # /pay/<token> - the customer's pa
 app.include_router(buy.router)                # /api/prices + /buy - buying a plan from tryasva.com/pricing
 app.include_router(wa_connect.router)         # /connect/whatsapp/<token> - Meta Embedded Signup v4
 app.include_router(downloads.router)          # /download - public software download page
+app.include_router(start.router)              # /admin/start - quick setup, each step checked live
 app.include_router(team.router)               # /admin/team + /s/<link> - salesmen
 app.include_router(internal.router)            # /internal/* - localhost-only (WhatsApp manager)
 app.include_router(site.router)               # public marketing site: / , /how-it-works, /features, /pricing, /use-cases, sitemap, robots

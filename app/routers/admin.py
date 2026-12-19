@@ -4805,7 +4805,7 @@ function render(){
     if(d.action==='promise') act='<button class="rem" onclick=\\'remind('+JSON.stringify(d.display)+',this)\\'>'+TT('Remind')+'</button><a class="op" href="/admin/payments?token='+encodeURIComponent(TOKEN)+'&lang='+LANG+'">'+TT('Enter payment')+'</a>';
     else if(d.action==='payments') act='<a class="op" href="/admin/payments?token='+encodeURIComponent(TOKEN)+'&lang='+LANG+'">'+TT('Review')+'</a>';
     else if(d.action==='numbers') act='<button class="op warn" onclick="openAddNum()">'+TT('Add numbers')+'</button>';
-    else if(d.action==='setup') act='<a class="op" href="/admin/setup?token='+encodeURIComponent(TOKEN)+'&lang='+LANG+'">'+TT('Open setup')+'</a>';
+    else if(d.action==='setup') act='<a class="op" href="/admin/start?token='+encodeURIComponent(TOKEN)+'&lang='+LANG+'">'+TT('Open setup')+'</a>';
     return '<div class="crow drow"><span class="kdot '+esc(d.kind)+'"></span><div class="cmain"><div class="nm">'+esc(d.display)+'</div><div class="mt">'+esc(d.text)+'</div></div><div class="cacts">'+act+'</div></div>';
   }).join('') : '<div class="empty">'+TT('Nothing needs a decision today.')+'</div>';
 
@@ -4896,8 +4896,20 @@ setInterval(load, 30000);
         f'<title>{title} - Today</title>{_FAVICON}'
         f'<meta name="viewport" content="width=device-width,initial-scale=1">'
         f'<style>{_CSS}{_TODAY_CSS}</style>'
-        f'<div class="wrap">{_topnav(token, lang, "today")}{body}</div>',
+        f'<div class="wrap">{_topnav(token, lang, "today")}{_setup_left(token, lang)}{body}</div>',
         lang))
+
+
+def _setup_left(token: str, lang: str) -> str:
+    """A shop that is not fully set up sees what is left on top of Today; a ready shop sees nothing."""
+    from app.routers import start
+    n = start.left(require_db(), _biz_by_token(token))
+    return "" if not n else (
+        f'<a href="/admin/start?token={_h(token)}&amp;lang={_h(lang)}" style="display:flex;align-items:center;gap:12px;'
+        'background:#17211b;color:#f2f6f3;text-decoration:none;border-radius:16px;padding:14px 18px;margin:14px 0">'
+        f'<span style="flex:1"><b>Finish setting up ASVA</b><br><span style="opacity:.8">{n} step{"" if n == 1 else "s"} '
+        'to go, about five minutes</span></span><span style="background:#F2B705;color:#14201B;font-weight:700;'
+        'border-radius:12px;padding:10px 16px">Quick setup</span></a>')
 
 
 @router.get("/admin/today/data")
@@ -5036,6 +5048,8 @@ Reminders tab, and nothing goes out to a customer until you have seen it.</div>
      <a href="/admin/whatsapp?token={_h(token)}&amp;lang={_h(lang)}"
         style="display:inline-block;background:#0a7d33;color:#fff;text-decoration:none;
                padding:11px 18px;border-radius:8px;font-weight:600">Connect WhatsApp now</a>
+     <a href="/admin/start?token={_h(token)}&amp;lang={_h(lang)}"
+        style="display:inline-block;margin-left:12px;color:#0a7d33;font-weight:600">See what is left</a>
    </div>
  </div>
 </div>

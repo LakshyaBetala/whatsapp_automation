@@ -1,6 +1,6 @@
 {
   "name": "asva-desktop",
-  "version": "2.2.11",
+  "version": "2.2.12",
   "description": "ASVA - reads Tally, sends bills and reminders on the shop's own WhatsApp.",
   "author": "Almmatix",
   "main": "main.js",
@@ -30,7 +30,7 @@
       }
     ],
     "releaseInfo": {
-      "releaseNotes": "ASVA 2.2.11.\n\nTally Voice can open ASVA for you: say 'asva kholo', 'open asva reports' or 'asva me payments dikhao' and ASVA comes up on that page. 'Aaj ka galla' opens Today."
+      "releaseNotes": "ASVA 2.2.12.\n\nQuick setup: if anything is left to do, Today shows it on top and walks you through it, each step ticking itself. Customers' e-mail addresses are now read from Tally, for reminders by e-mail. Salesmen, on plans that have them: add one from your phone, and their bills wait for your yes."
     },
     "files": [
       "main.js",

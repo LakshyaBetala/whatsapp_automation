@@ -1483,6 +1483,9 @@ async function renderSetup(){
            '<span class="pill ' + waPill() + '">' + waTag() + '</span>') + '</div>'
     + orderRows
     + '<div class="sect">Help</div><div class="rows fade d1">'
+    + srow('Quick setup', 'Everything ASVA needs to run, and what is still left',
+           '<a class="btn" style="min-height:40px;padding:9px 13px" href="/admin/start?app=1&token='
+           + encodeURIComponent(TOKEN) + '">Open</a>')
     + ((S.team || {}).allowed ? srow('Your salesmen', S.team.team
              ? 'Who is on duty, where they are, and the bills they made' : 'Give each one an app with only their parties',
            '<button class="btn" style="min-height:40px;padding:9px 13px" onclick="openTeam()">Open</button>') : '')
