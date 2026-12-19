@@ -132,3 +132,9 @@ def test_salesmen_stop_when_the_trial_is_over(monkeypatch):
     assert plans.feature({"plan": "pro", "plan_expires_on": day(1)}, "salesmen") == 10
     over = {"plan": "pro", "plan_expires_on": day(-30)}
     assert plans.feature(over, "salesmen") == 0 and plans.feature(over, "visit_location") is False
+
+
+def test_every_page_promises_the_same_trial():
+    from app import site
+    from app.config import settings
+    assert f"{settings.trial_days}-day free trial" in site._nav("/") and "15" not in site._nav("/")
