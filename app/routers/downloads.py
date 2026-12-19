@@ -31,6 +31,10 @@ ALLOWED = {
     "ASVA-Setup.exe": "ASVA-Setup.exe",
     "TallyVoice.zip": "TallyVoice.zip",              # the voice agent: no key, no token inside
     "TallyVoice-install.ps1": "TallyVoice-install.ps1",
+    # Tally Voice on test: its own zip and installer, kept apart from ASVA's download until fully tested.
+    # A copy installed from here updates only from TallyVoice-beta.zip (channel.txt inside the zip).
+    "TallyVoice-beta.zip": "TallyVoice-beta.zip",
+    "TallyVoice-beta-install.ps1": "TallyVoice-beta-install.ps1",
 }
 
 # Downloads that need NO token. The installer carries no secret: no database
@@ -38,7 +42,8 @@ ALLOWED = {
 # types a pairing code, so gating it would only break the website's Download
 # button for no security gain. The legacy zip stays gated - it still ships the
 # service-role key.
-PUBLIC = {"ASVA-Setup.exe", "TallyVoice.zip", "TallyVoice-install.ps1"}
+PUBLIC = {"ASVA-Setup.exe", "TallyVoice.zip", "TallyVoice-install.ps1",
+          "TallyVoice-beta.zip", "TallyVoice-beta-install.ps1"}
 
 
 def _path(real: str) -> str:
@@ -137,6 +142,50 @@ def download_latest():
     return resp
 
 
+@router.get("/download/voice", response_class=HTMLResponse)
+def download_voice_page():
+    """Tally Voice (beta), separate from ASVA: one command installs it (no admin) and it starts with Windows.
+    Declared before /download/{name} so 'voice' is this page, not a file."""
+    from app.site import WA_TRY, page_shell
+    ready = os.path.exists(_path("TallyVoice-beta.zip"))
+    cmd = 'powershell -ep bypass -c "irm https://app.tryasva.com/download/TallyVoice-beta-install.ps1 | iex"'
+    if ready:
+        size = f"{os.path.getsize(_path('TallyVoice-beta.zip')) / 1e6:.0f} MB"
+        btn = (f'<button class="btn btn-p" onclick="navigator.clipboard.writeText(document.getElementById(\'tvcmd\')'
+               f'.innerText);this.innerText=\'Copied: now Win+R, paste, Enter\'">Copy the install command</button>'
+               f'<a class="btn" href="/download/TallyVoice-beta-install.ps1">Download the installer (app {size})</a>')
+    else:
+        btn = f'<a class="btn btn-p" href="{WA_TRY}">Talk to us on WhatsApp</a>'
+    body = f"""<div class="wrap">
+ <section class="page-hero reveal">
+  <span class="eyebrow">Download &middot; Beta</span>
+  <h1>Tally Voice for Windows</h1>
+  <p class="lede">Speak to TallyPrime. Hold Ctrl+Space anywhere, say the bill, and watch it typed into Tally.
+    This is a test build, kept separate from the ASVA app.</p>
+  <div class="cta-row">{btn}</div>
+  <pre id="tvcmd" style="white-space:pre-wrap;word-break:break-all;background:#f4f4f2;padding:12px;border-radius:8px;
+   font-size:13px">{cmd}</pre>
+ </section>
+ <section>
+  <div class="sechead"><span class="eyebrow">Setup</span><h2>Three steps</h2></div>
+  <div class="flow reveal">
+   <div class="row"><div class="idx">1</div><div><h3>Run the command</h3>
+     <p>Press Win+R, paste the command, press Enter. It installs for this Windows user only; no admin needed.</p></div></div>
+   <div class="row"><div class="idx">2</div><div><h3>Link it to your shop</h3>
+     <p>If ASVA is on this PC it links itself; otherwise type your ASVA pairing code when asked.</p></div></div>
+   <div class="row"><div class="idx">3</div><div><h3>Turn on Tally's connection</h3>
+     <p>In TallyPrime: F1 Help &gt; Settings &gt; Connectivity: TallyPrime acts as Both, port 9000.
+       Then hold Ctrl+Space and speak.</p></div></div>
+  </div>
+ </section>
+</div>"""
+    return HTMLResponse(page_shell(
+        path="/download/voice",
+        title="Tally Voice (beta) for Windows | ASVA",
+        description="Speak to TallyPrime: bills, balances and stock by voice. Beta build, separate from the ASVA app.",
+        body=body))
+
+
 @router.get("/download/{name}")
 def download_file(name: str, token: str = Query("")):
     real = ALLOWED.get(name)
@@ -214,7 +263,7 @@ def download_page(token: str = Query("")):
   <p class="lede">One installer. It reads your TallyPrime and sends bills and reminders on
     WhatsApp from your own number. You need Windows 10 or 11, TallyPrime, and the setup
     code we give you. Nothing else to install.</p>
-  <div class="cta-row">{btn}</div>{note}
+  <div class="cta-row">{btn}<a class="btn" href="/download/voice">Tally Voice (beta)</a></div>{note}
  </section>
  <section>
   <div class="sechead"><span class="eyebrow">Setup</span><h2>Three steps, about five minutes</h2></div>
