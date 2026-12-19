@@ -914,6 +914,46 @@ def api_voice_log(p: _MVoiceLog):
     return {"stored": len(p.lines)}
 
 
+class _MVoiceMemory(BaseModel):
+    token: str
+    data: dict
+
+
+def _voice_memory_file(biz_id) -> str:
+    import os
+    return os.path.join(_voice_log_dir(biz_id), "memory.json")
+
+
+@router.get("/api/voice/memory")
+def api_voice_memory(token: str = Query("")):
+    """The shop's learnt words, picks and ways of asking, as its voice agent last sent them ({} if none yet)."""
+    import json
+    import os
+    biz = _biz(token)
+    f = _voice_memory_file(biz["id"])
+    if not os.path.exists(f):
+        return {}
+    with open(f, encoding="utf-8") as fh:
+        return json.load(fh)
+
+
+@router.post("/api/voice/memory")
+def api_voice_memory_put(p: _MVoiceMemory):
+    """Kept for this shop only, so a reinstall or a second PC starts with what the voice agent learnt."""
+    import json
+    import os
+    biz = _biz(p.token)
+    text = json.dumps(p.data, ensure_ascii=False)
+    if len(text) > 2_000_000:
+        raise HTTPException(status_code=413, detail="too much at once")
+    f = _voice_memory_file(biz["id"])
+    os.makedirs(os.path.dirname(f), exist_ok=True)
+    with open(f + ".tmp", "w", encoding="utf-8") as fh:
+        fh.write(text)
+    os.replace(f + ".tmp", f)
+    return {"stored": True}
+
+
 @router.post("/api/signal/dismiss")
 def api_signal_dismiss(p: _MId):
     _biz(p.token)
