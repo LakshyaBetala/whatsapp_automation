@@ -91,6 +91,7 @@ _MOBILE_WRITE_ALLOWED = {
     "/m/api/pending/confirm", "/m/api/pending/cancel", "/m/api/signal/dismiss",
     # The voice agent typed a claimed payment into Tally's own Receipt screen: mark it posted, never post again.
     "/m/api/pending/booked", "/m/api/voice/ai", "/m/api/voice/log", "/m/api/voice/memory",
+    "/m/api/voice/part",
     # The voice agent's "bhej do": send a synced Tally bill to its customer now (the owner said yes first).
     "/m/api/bill/send",
     "/m/api/hold", "/m/api/photo-bill", "/m/api/photo-bill/save",
@@ -319,7 +320,7 @@ def test_phone_app_javascript_parses():
 
 # Routes whose caller is the Tally Voice agent on the shop PC (voicedesk/asva.py), not a phone screen.
 _CALLED_BY_VOICE_AGENT = {"/m/api/pending/booked", "/m/api/bill/send", "/m/api/voice/ai", "/m/api/voice/log",
-                          "/m/api/voice/memory"}
+                          "/m/api/voice/memory", "/m/api/voice/part"}
 
 
 def test_every_write_action_has_a_screen_that_calls_it():
@@ -604,6 +605,55 @@ def test_voice_ai_passes_through_with_its_own_cap_and_never_the_shop_allowance(m
     monkeypatch.setattr(llm, "generate", down)
     monkeypatch.setattr(mobile, "_voice_ai_used", {})
     assert c.post("/m/api/voice/ai", json={"token": "tok-good", "body": body}).status_code == 503
+
+
+def test_voice_streamed_parts_become_the_audio_and_the_second_model_waits(monkeypatch):
+    import base64
+    import struct
+    from app.routers import mobile
+    from app.services import llm
+    seen = []
+
+    async def fake_generate(payload, **kw):
+        seen.append((kw["vertex_model"], payload["contents"][0]["parts"][0]["inline_data"]["data"]))
+        return {"candidates": [{"content": {"parts": [{"text": "ok"}]}}]}
+    monkeypatch.setattr(llm, "generate", fake_generate)
+    monkeypatch.setattr(mobile, "_voice_ai_used", {})
+    monkeypatch.setattr(mobile, "_voice_clips", {})
+    c = _client(monkeypatch, FakeDB({"businesses": [BIZ]}))
+    pcm = struct.pack("<4h", 1, 2, 3, 4)
+    part = lambda seq, b: c.post("/m/api/voice/part", json={"token": "tok-good", "clip": "k1", "seq": seq,
+                                                              "pcm_b64": base64.b64encode(b).decode()})
+    assert part(1, pcm[4:]).json() == {"bytes": 4} and part(0, pcm[:4]).json() == {"bytes": 8}   # out of order is fine
+    body = {"contents": [{"role": "user", "parts": [{"inline_data": {"mime_type": "audio/wav", "data": "__CLIP__"}}]}]}
+    ask = lambda n: c.post("/m/api/voice/ai", json={"token": "tok-good", "body": body, "clip": "k1", "clip_bytes": n,
+                                                    "models": ["gemini-2.5-flash", "gemini-2.5-flash-lite"]})
+    assert ask(8).status_code == 200
+    model, wav = seen[0]
+    assert model == "gemini-2.5-flash" and len(seen) == 1          # the first answered fast: the second never ran
+    assert base64.b64decode(wav)[:4] == b"RIFF" and base64.b64decode(wav).endswith(pcm)
+    assert ask(8).status_code == 409                                # a clip is taken once
+    part(0, pcm[:4])
+    assert ask(8).status_code == 409                                # half a clip: the agent sends the whole audio
+    assert part(0, b"x").status_code == 200 and c.post("/m/api/voice/part", json={
+        "token": "bad", "clip": "k1", "seq": 0, "pcm_b64": ""}).status_code == 401
+
+
+def test_voice_hedge_asks_the_second_model_when_the_first_is_slow_or_down(monkeypatch):
+    import asyncio
+    from app.routers import mobile
+    from app.services import llm
+    monkeypatch.setattr(mobile, "VOICE_HEDGE_S", 0.05)
+
+    async def gen(payload, vertex_model, **kw):
+        if vertex_model == "slow":
+            await asyncio.sleep(1)
+            return {"m": "slow"}
+        return None if vertex_model == "down" else {"m": vertex_model}
+    monkeypatch.setattr(llm, "generate", gen)
+    assert asyncio.run(mobile._voice_hedged({}, ["slow", "lite"])) == {"m": "lite"}
+    assert asyncio.run(mobile._voice_hedged({}, ["down", "lite"])) == {"m": "lite"}
+    assert asyncio.run(mobile._voice_hedged({}, ["down", "down"])) is None
 
 
 def test_voice_log_appends_per_shop_and_keeps_the_screenshot(monkeypatch, tmp_path):

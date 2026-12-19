@@ -847,6 +847,95 @@ class _MVoiceAI(BaseModel):
     token: str
     model: str = "gemini-2.5-flash"
     body: dict
+    # 20 Dec 2026: the voice agent sent the same audio twice to race two models, over a shop's slow upload. Now it
+    # sends once; the 2nd model starts here only if the 1st has not answered in VOICE_HEDGE_S.
+    models: list[str] = []
+    # audio already streamed in parts while the owner spoke (/api/voice/part): the body's audio part says "__CLIP__"
+    clip: str = ""
+    clip_bytes: int = 0
+
+
+class _MVoicePart(BaseModel):
+    token: str
+    clip: str
+    seq: int
+    pcm_b64: str
+
+
+VOICE_HEDGE_S = 2.0
+# shortcut: parts live in this process's memory (one uvicorn worker); move them to Redis if it ever runs more than one.
+_voice_clips: dict = {}
+
+
+def _voice_clip_take(biz_id, clip: str, n: int) -> bytes | None:
+    """The whole PCM of a streamed clip, once, if every byte arrived; None otherwise (the agent then uploads it)."""
+    e = _voice_clips.pop((biz_id, clip), None)
+    if not e or sum(len(b) for b in e["parts"].values()) != n:
+        return None
+    return b"".join(e["parts"][k] for k in sorted(e["parts"]))
+
+
+def _wav16k(pcm: bytes) -> bytes:
+    import io as _io
+    import wave
+    f = _io.BytesIO()
+    with wave.open(f, "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(16000)
+        w.writeframes(pcm)
+    return f.getvalue()
+
+
+async def _voice_hedged(body: dict, models: list):
+    """The first model's answer; the second is asked only when the first fails or is still silent after
+    VOICE_HEDGE_S (flash-lite took 12 s now and then, so racing it from the start only doubled the upload)."""
+    import asyncio
+    from app.services import llm
+    ask = lambda m: asyncio.create_task(llm.generate(body, vertex_model=m, studio_model=m, timeout=20))
+    first = ask(models[0])
+    if len(models) < 2:
+        return await first
+    done, _ = await asyncio.wait({first}, timeout=VOICE_HEDGE_S)
+    if done and first.result() is not None:
+        return first.result()
+    pending = {ask(models[1])} | (set() if done else {first})
+    while pending:
+        done, pending = await asyncio.wait(pending, return_when=asyncio.FIRST_COMPLETED)
+        for t in done:
+            if t.result() is not None:
+                for x in pending:
+                    x.cancel()
+                return t.result()
+    return None
+
+
+@router.post("/api/voice/part")
+async def api_voice_part(p: _MVoicePart):
+    """One piece of a voice clip, sent while the owner is still speaking, so letting go of the key sends almost
+    nothing. Kept 2 minutes; taken once by /api/voice/ai."""
+    import asyncio
+    import base64
+    import time
+    biz = await asyncio.to_thread(_voice_shop, p.token)
+    if not (0 < len(p.clip) <= 40) or not (0 <= p.seq < 4000):
+        raise HTTPException(status_code=400, detail="bad part")
+    try:
+        raw = base64.b64decode(p.pcm_b64, validate=True)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="bad part")
+    now = time.monotonic()
+    for k in [k for k, e in _voice_clips.items() if now - e["at"] > 120]:
+        _voice_clips.pop(k, None)
+    if len(_voice_clips) > 500:
+        raise HTTPException(status_code=429, detail="too many clips")
+    e = _voice_clips.setdefault((biz["id"], p.clip), {"at": now, "parts": {}})
+    e["parts"][p.seq] = raw
+    size = sum(len(b) for b in e["parts"].values())
+    if size > 4_000_000:                               # ~2 minutes of speech: more is not one command
+        _voice_clips.pop((biz["id"], p.clip), None)
+        raise HTTPException(status_code=413, detail="clip too long")
+    return {"bytes": size}
 
 
 @router.post("/api/voice/ai")
@@ -857,13 +946,27 @@ async def api_voice_ai(p: _MVoiceAI):
     import asyncio
     from app.services import llm
     biz = await asyncio.to_thread(_voice_shop, p.token)
-    if p.model not in _VOICE_MODELS:
+    models = (p.models or [p.model])[:2]
+    if any(m not in _VOICE_MODELS for m in models):
         raise HTTPException(status_code=400, detail="unknown model")
+    body = p.body
+    if p.clip:
+        import base64
+        pcm = _voice_clip_take(biz["id"], p.clip, p.clip_bytes)
+        if pcm is None:
+            raise HTTPException(status_code=409, detail="clip incomplete")
+        audio = base64.b64encode(_wav16k(pcm)).decode()
+        slots = [part for c in body.get("contents", []) for part in c.get("parts", [])
+                 if (part.get("inline_data") or {}).get("data") == "__CLIP__"]
+        if not slots:
+            raise HTTPException(status_code=400, detail="no audio slot")
+        for part in slots:
+            part["inline_data"]["data"] = audio
     key = (biz["id"], _dt.date.today())
     if _voice_ai_used.get(key, 0) >= VOICE_AI_PER_DAY:
         raise HTTPException(status_code=429, detail="voice AI limit for today reached")
     _voice_ai_used[key] = _voice_ai_used.get(key, 0) + 1
-    data = await llm.generate(p.body, vertex_model=p.model, studio_model=p.model, timeout=20)
+    data = await _voice_hedged(body, models)
     if data is None:
         raise HTTPException(status_code=503, detail="AI not reachable")
     return data
