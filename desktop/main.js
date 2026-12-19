@@ -264,6 +264,20 @@ const services = {}; // name -> { proc, restarts }
 const oneOffAgents = new Set();
 const logs = {};     // name -> ring buffer of recent output lines
 
+// asva://open/<tab> - Tally Voice (and anything else on this PC) brings ASVA up on one tab:
+// "aaj ka galla" -> Today, "reports" -> Reports. Only known tab names pass; anything else opens Today.
+const LINK_TABS = new Set(['today', 'dash', 'payments', 'reminders', 'accounts', 'setup', 'analytics']);
+function linkTab(argv) {
+  const url = (argv || []).find((a) => typeof a === 'string' && a.toLowerCase().startsWith('asva://'));
+  if (!url) return null;
+  try {
+    const u = new URL(url);
+    const tab = (u.host === 'open' ? u.pathname.replace(/^\/+/, '') : u.host).toLowerCase();
+    return LINK_TABS.has(tab) ? tab : 'today';
+  } catch (_) { return 'today'; }
+}
+let pendingTab = linkTab(process.argv);   // started by the link itself: the tab waits for the page
+
 function sendToWindow(channel, payload) {
   if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send(channel, payload);
 }
@@ -947,6 +961,9 @@ function createWindow() {
   const loadUI = () => mainWindow.loadFile(path.join(
     __dirname, 'renderer', isPaired() ? 'index.html' : 'setup.html'));
   loadUI();
+  mainWindow.webContents.on('did-finish-load', () => {
+    if (pendingTab) { sendToWindow('focus-tab', { tab: pendingTab }); pendingTab = null; }
+  });
   // If the whole UI process dies or hangs (the "everything goes blank" case),
   // rebuild it automatically instead of leaving a blank window.
   mainWindow.webContents.on('render-process-gone', (e, details) => {
@@ -1254,7 +1271,22 @@ function setupAutoUpdate() {
 if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
-  app.on('second-instance', () => { if (mainWindow) { mainWindow.show(); mainWindow.focus(); } });
+  app.on('second-instance', (_e, argv) => {
+    if (!mainWindow) return;
+    if (mainWindow.isMinimized()) mainWindow.restore();
+    // Windows won't let a background app take the front while the owner uses another window: on top for a
+    // moment does (the voice opened it; the owner is looking for it)
+    mainWindow.setAlwaysOnTop(true);
+    mainWindow.show(); mainWindow.focus();
+    setTimeout(() => { try { mainWindow.setAlwaysOnTop(false); } catch (_) {} }, 600);
+    const tab = linkTab(argv);
+    if (tab) sendToWindow('focus-tab', { tab });
+  });
+  // asva:// opens this app (HKCU, no admin). In development the exe is electron.exe, so it needs the script path.
+  try {
+    if (process.defaultApp) app.setAsDefaultProtocolClient('asva', process.execPath, [path.resolve(process.argv[1])]);
+    else app.setAsDefaultProtocolClient('asva');
+  } catch (e) { console.error('[main] asva:// not registered:', e && e.message); }
   app.whenReady().then(() => {
     try { app.setAppUserModelId('com.asva.shop'); } catch (e) {}   // stable Windows identity for search/pin
     // We're back after a (possible) update: remove the flag so the detached

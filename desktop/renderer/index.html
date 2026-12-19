@@ -1003,7 +1003,8 @@ function setLang(l, fromServer) {
 // Guarded: if the preload bridge is missing, an unguarded window.asva.X throws
 // here and every later line (theme, company switch, heartbeat) never runs.
 if (window.asva && window.asva.onFocusTab) window.asva.onFocusTab((d) => {
-  const tab = (d && d.tab) === 'payments' ? 'payments' : 'today';
+  const tabs = ['today', 'dash', 'payments', 'reminders', 'accounts', 'setup', 'analytics'];
+  const tab = tabs.includes(d && d.tab) ? d.tab : 'today';     // a money-in notice, or an asva:// link
   try { show(tab); } catch (e) {}
 });
 if (window.asva && window.asva.onLang) window.asva.onLang((d) => {
