@@ -1,8 +1,8 @@
 """What each plan adds, beyond its party and message limits (models.PLAN_LIMITS).
 
-Lite (starter): reminders on WhatsApp and e-mail, payments into Tally, phone app, Tally Voice.
-Collect (growth): + salesmen - each gets a phone link to their parties, logs visits and cash.
-Recover (pro): + where each visit was logged, and more salesmen.
+Lite (starter): reminders and bills by e-mail, payments into Tally, phone app, Tally Voice.
+Collect (growth): + the same on WhatsApp, and one salesman with the salesman app.
+Recover (pro): + a team of 10 salesmen, and where they are and where each visit was logged.
 
 The trial runs on Recover (license.create_business), so a new shop sees everything.
 Only features added after the 2026-12 launch prices are gated here: nothing an existing
@@ -10,12 +10,12 @@ shop already uses is taken away.
 """
 from __future__ import annotations
 
-from app.models import Plan
+from app.models import Plan, plan_limits
 from app.services import subscription as subs
 
 FEATURES: dict[Plan, dict] = {
     Plan.starter: {"salesmen": 0, "visit_location": False},
-    Plan.growth: {"salesmen": 3, "visit_location": False},
+    Plan.growth: {"salesmen": 1, "visit_location": False},
     Plan.pro: {"salesmen": 10, "visit_location": True},
     Plan.max: {"salesmen": 50, "visit_location": True},
 }
@@ -34,3 +34,24 @@ def plan_of(biz: dict) -> Plan:
 
 def feature(biz: dict, name: str):
     return FEATURES[plan_of(biz)][name]
+
+
+def mail_only(db, business_ids) -> set:
+    """Shops whose plan has no WhatsApp messages (Lite on 2026-12b) and no bought pack left."""
+    if subs.free_pilot_active() or not business_ids:
+        return set()
+    try:
+        rows = (db.table("businesses").select("id, plan, price_version, subscription_status, addon_messages")
+                .in_("id", list(business_ids)).execute().data or [])
+    except Exception:                                    # before migration 066
+        return set()
+    return {r["id"] for r in rows if r.get("subscription_status") != "trial" and not (r.get("addon_messages") or 0)
+            and plan_limits(plan_of(r), r.get("price_version"))["messages"] == 0}
+
+
+def mail_reach(db, business_id: str) -> set:
+    """Customers a mail-only shop can reach: those with an e-mail address. Empty for every other shop."""
+    from app.services import mailer
+    if not mailer.configured() or not mail_only(db, [business_id]):
+        return set()
+    return set(mailer.emails_for(db, [business_id]))

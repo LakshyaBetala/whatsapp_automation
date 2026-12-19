@@ -48,6 +48,12 @@ def test_price_list_for_the_site(monkeypatch):
     assert (lite["price"], lite["gst"], lite["total"]) == (549, 99, 648)
 
 
+def test_the_email_plan_goes_on_sale_only_when_mail_works(monkeypatch):
+    monkeypatch.setattr(buy.mailer, "configured", lambda: True)
+    got = client.get("/api/prices").json()["plans"]
+    assert [(p["price"], p["monthly"]["price"], p["messages"]) for p in got] == [(4999, 499, 0), (7999, 799, 1000), (9999, 999, 2000)]
+
+
 def _buy(form, **kw):
     db = MagicMock()
     with patch.object(buy, "get_client", return_value=db), \

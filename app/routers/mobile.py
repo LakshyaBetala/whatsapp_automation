@@ -92,6 +92,14 @@ def _inr(v) -> str:
         return "0"
 
 
+def _email(db, client_id: str) -> str:
+    """Asked on its own, so a database before migration 072 loses only this."""
+    try:
+        return ((db.table("clients").select("email").eq("id", client_id).limit(1).execute()).data or [{}])[0].get("email") or ""
+    except Exception:
+        return ""
+
+
 def _overdue_days(due, today) -> int:
     try:
         return max(0, (today - _dt.date.fromisoformat(str(due))).days)
@@ -241,6 +249,7 @@ def _build_party(db, biz: dict, client_id: str) -> dict:
         "id": c["id"],
         "name": names.clean_display(c.get("name") or "") or "(unnamed)",
         "whatsapp": c.get("whatsapp_number") or "",
+        "email": _email(db, c["id"]),
         "excluded": bool(c.get("excluded")),
         "reminders_on": bool(c.get("reminders_enabled", True)),
         "credit_days": int(c.get("credit_days") or 30),
@@ -419,6 +428,29 @@ def api_number(p: _MNumber):
     from app.routers.admin import admin_set_number, SetNumberPayload
     return admin_set_number(SetNumberPayload(
         token=p.token, client_id=p.client_id, number=p.number))
+
+
+class _MEmail(BaseModel):
+    token: str
+    client_id: str
+    email: str
+
+
+@router.post("/api/email")
+def api_email(p: _MEmail):
+    """Most Tally ledgers have no e-mail, and the e-mail plan reaches only those that do."""
+    from app.services import mailer
+    biz = _biz(p.token)
+    if p.email.strip() and not mailer.valid(p.email):
+        raise HTTPException(status_code=400, detail="That does not look like an e-mail address.")
+    try:
+        r = (require_db().table("clients").update({"email": p.email.strip().lower() or None})
+             .eq("id", p.client_id).eq("business_id", biz["id"]).execute())
+    except Exception:
+        raise HTTPException(status_code=503, detail="E-mail is not switched on yet.")
+    if not r.data:
+        raise HTTPException(status_code=404, detail="party not found")
+    return {"ok": True}
 
 
 @router.post("/api/release")

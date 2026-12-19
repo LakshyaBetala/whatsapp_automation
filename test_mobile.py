@@ -86,7 +86,7 @@ def _no_holds(monkeypatch):
 # the test below, which is the point.
 _MOBILE_WRITE_ALLOWED = {
     "/m/api/remind", "/m/api/record-payment", "/m/api/reminders",
-    "/m/api/exclude", "/m/api/terms", "/m/api/number", "/m/api/release",
+    "/m/api/exclude", "/m/api/terms", "/m/api/number", "/m/api/email", "/m/api/release",
     "/m/api/pick", "/m/api/bill", "/m/api/letter", "/m/api/letter/send",
     "/m/api/pending/confirm", "/m/api/pending/cancel", "/m/api/signal/dismiss",
     # The voice agent typed a claimed payment into Tally's own Receipt screen: mark it posted, never post again.

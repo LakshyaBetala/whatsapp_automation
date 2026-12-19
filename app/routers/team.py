@@ -1,9 +1,10 @@
-"""Team: the owner's salesmen page (/admin/team) and each salesman's phone page (/s/<link>).
+"""Team: the owner's page (/admin/team) and each salesman's app (/s/<link>, screens in team_ui.py).
 
 The owner adds a salesman, shares the link on WhatsApp themselves, and gives them
-parties. The salesman sees only those parties with what each owes, and logs a
-visit, a promised date (pauses reminders, like a customer's own promise) or money
-collected (waits in Payments for the owner to confirm before it goes to Tally).
+parties. The salesman sees only those parties. While their duty switch is on they log a
+visit, a promised date (pauses reminders, like a customer's own promise), money
+collected (waits in Payments for the owner to confirm before it goes to Tally) or a
+bill (waits here for the owner; Tally Voice then types it on Tally's screen).
 """
 from __future__ import annotations
 
@@ -13,14 +14,15 @@ from html import escape
 from typing import Optional
 from urllib.parse import quote
 
-from fastapi import APIRouter, HTTPException, Query, Request
-from fastapi.responses import HTMLResponse
+from fastapi import APIRouter, BackgroundTasks, HTTPException, Query
+from fastapi.responses import HTMLResponse, JSONResponse
 from pydantic import BaseModel
 
 from app.config import settings
 from app.db import require_db
 from app.routers import admin
-from app.services import plans, team
+from app.routers.team_ui import SALESMAN_HTML
+from app.services import names, plans, receipts_queue, team, team_bills, whatsapp
 
 router = APIRouter(tags=["team"])
 
@@ -37,14 +39,36 @@ def _inr(v) -> str:
 
 
 _TEAM_CSS = """
+ .ptabs{display:flex;gap:4px;margin:18px 0;padding:4px;background:#F2F1EE;border-radius:14px;width:fit-content;max-width:100%}
+ .ptabs button{background:none;color:#55534E;border:0;border-radius:11px;padding:11px 18px;min-height:44px;font-weight:600}
+ .ptabs button[aria-selected=true]{background:#fff;color:#111;box-shadow:0 1px 3px rgba(0,0,0,.1)}
+ .cnt2{display:inline-block;min-width:20px;padding:1px 6px;border-radius:99px;background:#0a7d33;color:#fff;font-size:.76rem;text-align:center}
+ .pane[hidden]{display:none}.pane .team{margin-top:0}
+ .h{font-size:1.02rem;margin:26px 0 10px}.team .h:first-child{margin-top:0}.h .n{color:#787774;font-weight:500;margin-left:4px}
+ .bk{display:inline-block;padding:12px 0;color:#0a7d33;text-decoration:none;font-weight:600}
+ .sub{color:#787774;font-size:.84rem}
+ .av{flex:none;width:44px;height:44px;border-radius:50%;display:grid;place-items:center;background:#F2F1EE;color:#55534E;font-weight:600}
+ .av.on{background:#0a7d33;color:#fff;box-shadow:0 0 0 3px #fff,0 0 0 5px #8fd3a4}
+ .who2{min-width:0;flex:1 1 170px;overflow-wrap:anywhere}.st{font-size:.86rem;color:#787774;margin-top:1px}.st.on{color:#0a7d33;font-weight:600}
+ .map{flex-basis:100%}.map:empty{display:none}.map iframe{width:100%;height:260px;border:1px solid #EAEAEA;border-radius:12px;display:block}.map a{display:inline-block;margin-top:8px;font-size:.86rem}
+ .card.bill{margin-bottom:14px}.bh{display:flex;gap:14px;justify-content:space-between}.bh>div>b{font-size:1.08rem}
+ .bt{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}.bt b{display:block;font-size:1.3rem;letter-spacing:-.02em}
+ .nt{background:#F7F6F3;border-radius:10px;padding:10px 12px;margin-top:12px;font-size:.92rem}
+ .bill table{width:100%;border-collapse:collapse;margin-top:12px;font-size:.92rem}.bill th{text-align:left;font-weight:500;font-size:.8rem;color:#787774;padding:6px 8px 6px 0}
+ .bill td{padding:6px 8px 6px 0;border-top:1px solid #F2F1EE;overflow-wrap:anywhere}.bill td input{width:84px;padding:9px 10px;margin:0;font-size:16px}
+ .bill .am{text-align:right;font-variant-numeric:tabular-nums;padding-right:0;white-space:nowrap}.bill th:last-child{text-align:right;padding-right:0}
+ .ba{display:flex;gap:8px;justify-content:flex-end;align-items:center;margin-top:14px}.err{color:#9F2F2D;font-size:.88rem;margin-right:auto}
+ .no{display:flex;gap:8px;margin-top:12px}.no[hidden]{display:none}.no input{flex:1;margin:0}
+ @media(max-width:600px){.sm .acts{flex-basis:100%;margin-left:58px!important;flex-wrap:wrap}.bill td input{width:64px}}
  .team{display:grid;grid-template-columns:minmax(0,1fr) 340px;gap:22px;align-items:start;margin-top:20px}
  @media(max-width:900px){.team{grid-template-columns:1fr}}
- .sm{display:flex;align-items:center;gap:14px;padding:16px 18px;border-bottom:1px solid #F2F1EE}
+ .sm{display:flex;flex-wrap:wrap;align-items:center;gap:14px;padding:16px 18px;border-bottom:1px solid #F2F1EE}
  .sm:last-child{border-bottom:0}
  .sm .nm{font-weight:600}.sm .sub{color:#787774;font-size:.84rem;margin-top:2px}
  .sm .fig{margin-left:auto;text-align:right;font-variant-numeric:tabular-nums}
  .sm .fig b{display:block;font-size:1.1rem}
- .sm .acts{display:flex;gap:6px;margin-left:12px}
+ .sm .acts{display:flex;flex-wrap:wrap;gap:6px;margin-left:58px}
+ #p-approve .sm .acts{margin-left:12px}
  .ghost{background:#fff;color:#2F3437;border:1px solid #EAEAEA;padding:8px 12px}
  .ghost:hover{background:#F7F6F3}
  .list{padding:0}
@@ -65,34 +89,146 @@ _TEAM_CSS = """
 """
 
 
+def _when(ts) -> str:
+    d = _dt.datetime.fromisoformat(str(ts).replace("Z", "+00:00")).astimezone(team.IST)
+    clock = d.strftime("%I:%M %p").lstrip("0").lower()
+    return clock if d.date() == team._today() else f"{d.day} {d.strftime('%b')}, {clock}"
+
+
+def _man(s: dict, base: str, location: bool) -> str:
+    """One salesman: on or off, where, and today's work."""
+    on, seen, since = s["on"], s.get("last_seen_at"), s.get("duty_at")
+    place = location and s.get("last_lat") is not None and s.get("last_lng") is not None
+    if not since:
+        state = "Has not started yet"
+    elif place and seen:          # off: the spot where they turned it off (or were last, if they forgot)
+        state = ("On duty, seen " if on else "Off duty, last seen ") + _when(seen)
+    else:
+        state = ("On duty since " if on else "Off duty since ") + _when(since)
+
+    def js(v):
+        return escape(_js(v))
+    where = (f'<button class="ghost" onclick="map(this,{float(s["last_lat"])},{float(s["last_lng"])})">'
+             f'{"Where now" if on else "Last place"}</button>') if place else ""
+    work = f'{s["parties"]} parties, {s["visits"]} visits today' + (f', {s["promises"]} promised' if s["promises"] else "")
+    return (f'<div class="sm"><div class="av{" on" if on else ""}">{escape(s["name"][:1].upper())}</div>'
+            f'<div class="who2"><div class="nm">{escape(s["name"])}</div><div class="st{" on" if on else ""}">{state}</div>'
+            f'<div class="sub">{work}</div></div>'
+            f'<div class="fig"><b>₹{_inr(s["collected"])}</b><span class="sub">collected today</span></div>'
+            f'<div class="acts">{where}<button class="ghost" onclick="pick({js(s["id"])})">Parties</button>'
+            f'<button class="ghost" onclick="plan({js(s["id"])})">Plan visits</button>'
+            f'<button class="ghost" onclick="share({js(s["name"])},{js(base + s["token"])},{js(s.get("phone") or "")})">Send app</button>'
+            f'<button class="ghost" onclick="drop({js(s["id"])},{js(s["name"])})">Remove</button></div><div class="map"></div></div>')
+
+
+def _cash_waiting(db, biz_id: str) -> list[dict]:
+    """Money salesmen say they collected, waiting for the owner's yes before it goes into Tally."""
+    return [r for r in receipts_queue.list_for_owner(db, biz_id)
+            if r.get("salesman_id") and r.get("status") in ("pending", "failed")]
+
+
+def _cash_html(cash: list[dict]) -> str:
+    rows = "".join(
+        f'<div class="sm bill" data-id="{escape(str(r["id"]))}"><div class="who2"><div class="nm">{escape(r.get("party_display") or r.get("party_ledger") or "")}</div>'
+        f'<div class="sub">{_when(r["created_at"])}, goes to {escape(r.get("deposit_ledger") or "CASH")}'
+        f'{". Tally did not take it, try again" if r["status"] == "failed" else ""}</div></div><div class="fig"><b>₹{_inr(r["amount"])}</b></div>'
+        f'<div class="acts"><button class="ghost" onclick="cash(this,&quot;cancel&quot;)">Not received</button>'
+        f'<button onclick="cash(this,&quot;confirm&quot;)">Received</button></div></div>' for r in cash)
+    return (f'<h2 class="h">Money collected <span class="n">{len(cash)}</span></h2><div class="card list">{rows}</div>') if cash else ""
+
+
+def _bills_html(db, biz_id: str) -> str:
+    """Bills waiting for the owner, then the approved ones Tally Voice will type."""
+    waiting = list(reversed(team_bills.listing(db, biz_id, ["waiting"])))
+    ready = list(reversed(team_bills.listing(db, biz_id, ["approved", "typing"])))
+    due: dict = {}
+    ids = list({w["client_id"] for w in waiting if w.get("client_id")})
+    if ids:
+        for b in (db.table("bills").select("client_id, outstanding").eq("business_id", biz_id)
+                  .in_("status", ["pending", "partial", "overdue"]).in_("client_id", ids).execute().data or []):
+            due[b["client_id"]] = due.get(b["client_id"], 0) + float(b.get("outstanding") or 0)
+    html = ""
+    for w in waiting:
+        lines = ""
+        for ln in w["lines"]:
+            item = escape(ln["item"])
+            rate = "" if ln.get("rate") is None else format(ln["rate"], ".10g")
+            lines += (f'<tr data-item="{item}" data-unit="{escape(ln.get("unit") or "")}"><td>{item}</td>'
+                      f'<td><input aria-label="Quantity of {item}" class="qty" inputmode="decimal" value="{ln["qty"]:.10g}" oninput="tot(this)"></td>'
+                      f'<td><input aria-label="Rate of {item}" class="rate" inputmode="decimal" placeholder="Rate" value="{rate}" oninput="tot(this)"></td>'
+                      f'<td class="am"></td></tr>')
+        owes = due.get(w.get("client_id"), 0)
+        html += (f'<div class="card bill" data-id="{escape(str(w["id"]))}"><div class="bh"><div><b>{escape(w["party"])}</b>'
+                 f'<div class="sub">{escape(w["salesman_name"])}, {_when(w["created_at"])}. '
+                 f'{"Already owes you ₹" + _inr(owes) if owes else "Owes you nothing now"}</div></div><div class="bt"></div></div>'
+                 + (f'<div class="nt">{escape(w["note"])}</div>' if w.get("note") else "")
+                 + f'<table><thead><tr><th>Item</th><th>Qty</th><th>Rate</th><th>Amount</th></tr></thead><tbody>{lines}</tbody></table>'
+                 '<div class="ba"><span class="err" role="alert"></span><button class="ghost" onclick="no(this)">Reject</button>'
+                 '<button onclick="yes(this)">Approve</button></div>'
+                 '<div class="no" hidden><input maxlength="200" aria-label="Reason" placeholder="Reason, shown to the salesman">'
+                 '<button class="ghost" onclick="rej(this)">Reject bill</button></div></div>')
+    if waiting:
+        html = f'<h2 class="h">Bills to approve <span class="n">{len(waiting)}</span></h2>' + html
+    if ready:
+        rows = ""
+        for r in ready:
+            more = ("Being typed now" if r["status"] == "typing" else "") or escape(r.get("reason") or "")
+            rows += (f'<div class="sm bill" data-id="{escape(str(r["id"]))}"><div class="who2"><div class="nm">{escape(r["party"])}</div>'
+                     f'<div class="sub">{escape(r["salesman_name"])}{". " + more if more else ""}</div></div>'
+                     f'<div class="fig"><b>₹{_inr(r["total"])}</b></div><div class="acts">'
+                     f'<button class="ghost" onclick="act(this,&quot;done&quot;)">I made it myself</button></div></div>')
+        html += (f'<h2 class="h">Approved, not in Tally yet <span class="n">{len(ready)}</span></h2><div class="card list">'
+                 '<div class="sm sub">Open Tally on the shop computer. Tally Voice asks, and on your yes types them one by one.</div>'
+                 f'{rows}</div>')
+    return html
+
+
+_BILL_JS = """
+const money = v => '₹' + v.toLocaleString('en-IN', {maximumFractionDigits: 2}), val = e => parseFloat(e.value.replace(/[^0-9.]/g, ''));
+function tot(el) { const c = el.closest('.bill'); let t = 0; c.querySelectorAll('tbody tr').forEach(r => {
+  const a = (val(r.querySelector('.qty')) || 0) * (val(r.querySelector('.rate')) || 0); t += a; r.querySelector('.am').textContent = a ? money(a) : ''; });
+  c.querySelector('.bt').innerHTML = '<b>' + money(t) + '</b><span class="sub">before GST</span>'; }
+document.querySelectorAll('.bill tbody').forEach(tot);
+async function act(btn, what, extra) { const c = btn.closest('.bill'), was = btn.textContent; btn.disabled = true; btn.textContent = 'Saving...';
+  try { await post('/team/api/' + what, {id: c.dataset.id, ...extra}); edited = false; location.reload(); }
+  catch (e) { let m = 'Could not save. Try again.'; try { const d = JSON.parse(e).detail; if (typeof d === 'string') m = d; } catch (x) {}
+    const er = c.querySelector('.err'); if (er) er.textContent = m; else alert(m); btn.disabled = false; btn.textContent = was; } }
+function yes(btn) { act(btn, 'approve', {lines: [...btn.closest('.bill').querySelectorAll('tbody tr')].map(r => ({item: r.dataset.item, unit: r.dataset.unit,
+  qty: val(r.querySelector('.qty')) || 0, rate: val(r.querySelector('.rate')) || null}))}); }
+function no(btn) { const n = btn.closest('.bill').querySelector('.no'); n.hidden = !n.hidden; if (!n.hidden) n.querySelector('input').focus(); }
+async function cash(btn, what) { const was = btn.textContent; btn.disabled = true; btn.textContent = 'Saving...';
+  try { await post('/m/api/pending/' + what, {id: btn.closest('.bill').dataset.id}); location.reload(); }
+  catch (e) { btn.disabled = false; btn.textContent = was; alert('Could not save. Try again.'); } }
+function pane(k) { document.querySelectorAll('.pane').forEach(p => p.hidden = p.id !== 'p-' + k);
+  document.querySelectorAll('.ptabs button').forEach(b => b.setAttribute('aria-selected', b.dataset.k === k)); history.replaceState(null, '', '#' + k); }
+pane(['approve', 'men', 'today'].includes(location.hash.slice(1)) ? location.hash.slice(1) : document.querySelector('.ptabs').dataset.first);
+function rej(btn) { act(btn, 'reject', {reason: btn.closest('.no').querySelector('input').value}); }
+function map(btn, la, ln) { const m = btn.closest('.sm').querySelector('.map'), d = 0.006; if (m.innerHTML) { m.innerHTML = ''; return; }
+  m.innerHTML = '<iframe title="Map" loading="lazy" src="https://www.openstreetmap.org/export/embed.html?bbox=' + [ln - d, la - d / 2, ln + d, la + d / 2].join('%2C') +
+    '&layer=mapnik&marker=' + la + '%2C' + ln + '"></iframe><a target="_blank" rel="noopener" href="https://maps.google.com/?q=' + la + ',' + ln + '">Open in Google Maps</a>'; }
+"""
+
+
 @router.get("/admin/team", response_class=HTMLResponse)
-def team_page(token: str = Query(...), lang: str = Query("english")):
+def team_page(token: str = Query(...), lang: str = Query("english"), app: int = Query(0)):
     biz = admin._biz_by_token(token)
     db = require_db()
     limit = plans.feature(biz, "salesmen")
     rows = team.summary(db, biz["id"])
     feed = team.day(db, biz["id"])
-    names = {s["id"]: s["name"] for s in rows}
+    who = {s["id"]: s["name"] for s in rows}
     parties = [{"id": c["id"], "name": c["name"]} for c in admin._all_parties(db, biz["id"])]
     base = settings.public_base_url.rstrip("/") + "/s/"
 
     if not limit:
         main = (f'<div class="card up"><h3 style="margin:0 0 6px">Salesmen come with the Collect plan</h3>'
-                f'<div class="hint" style="margin:0 0 14px">Give each salesman a link on their phone: they see only '
-                f'their parties and what each owes, and log visits, promised dates and cash collected. '
-                f'You confirm the cash before it goes into Tally.</div>'
+                '<div class="hint" style="margin:0 0 14px">Each salesman gets an app with only their own parties. They '
+                'record visits and cash, and make bills for you to approve. Nothing reaches Tally without your yes. '
+                'With Recover you also see where they are.</div>'
                 f'<a href="https://tryasva.com/pricing"><button>See Collect</button></a></div>')
     else:
-        items = "".join(
-            f'<div class="sm"><div><div class="nm">{escape(s["name"])}</div>'
-            f'<div class="sub">{s["parties"]} parties · {s["visits"]} visits today'
-            f'{" · " + str(s["promises"]) + " promised" if s["promises"] else ""}</div></div>'
-            f'<div class="fig"><b>₹{_inr(s["collected"])}</b><span class="sub">collected today</span></div>'
-            f'<div class="acts"><button class="ghost" onclick="pick({escape(_js(s["id"]))})">Parties</button>'
-            f'<button class="ghost" onclick="share({escape(_js(s["name"]))},{escape(_js(base + s["token"]))},'
-            f'{escape(_js(s.get("phone") or ""))})">Send link</button>'
-            f'<button class="ghost" onclick="drop({escape(_js(s["id"]))},{escape(_js(s["name"]))})">Remove</button></div></div>'
-            for s in rows) or '<div class="sm"><div class="sub">No salesmen yet. Add the first one on the right.</div></div>'
+        items = ("".join(_man(s, base, plans.feature(biz, "visit_location")) for s in rows)
+                 or '<div class="sm"><div class="sub">No salesmen yet. Add the first one here.</div></div>')
         main = f'<div class="card list">{items}</div>'
 
     def feed_row(a):
@@ -106,7 +242,7 @@ def team_page(token: str = Query(...), lang: str = Query("english")):
             bits.append(f'<a target="_blank" rel="noopener" href="https://maps.google.com/?q={a["lat"]},{a["lng"]}">'
                         f'see on map</a>')
         extra = " · ".join(bits)
-        return (f'<div class="row"><span class="t">{when}</span> {escape(names.get(a["salesman_id"], ""))} at '
+        return (f'<div class="row"><span class="t">{when}</span> {escape(who.get(a["salesman_id"], ""))} at '
                 f'<b>{escape(a["party"])}</b> {what}<div class="hint" style="margin:2px 0 0">{extra}</div></div>')
 
     side = ""
@@ -118,21 +254,40 @@ def team_page(token: str = Query(...), lang: str = Query("english")):
                 f'<label>Phone (to send the link)</label><input id="ph" inputmode="tel" placeholder="98400 00000">'
                 f'<div style="margin-top:16px"><button onclick="add()" {"disabled" if not left else ""}>Add</button>'
                 f'<span id="amsg" class="okmsg"></span></div></div>')
-    side += (f'<div class="card feed" style="margin-top:16px"><h3 style="margin:0 0 6px">Today</h3>'
+    activity = ('<div class="card feed">'
              + ("".join(feed_row(a) for a in feed[:60]) or '<div class="hint">Nothing logged yet today.</div>')
              + '</div>')
 
+    if limit:
+        cash, bills = _cash_waiting(db, biz["id"]), _bills_html(db, biz["id"])
+        waiting = len(cash) + len(team_bills.listing(db, biz["id"], ["waiting"]))
+        todo = bills + _cash_html(cash) or ('<div class="card"><h3 style="margin:0 0 4px">Nothing to approve</h3>'
+                                            '<div class="hint" style="margin:0">Bills your salesmen make and money they collect wait here for your yes.</div></div>')
+        n = f' <span class="cnt2">{waiting}</span>' if waiting else ""
+        panes = (f'<div class="ptabs" role="tablist" data-first="{"approve" if waiting else "men"}">'
+                 f'<button role="tab" data-k="approve" onclick="pane(this.dataset.k)">Approve{n}</button>'
+                 '<button role="tab" data-k="men" onclick="pane(this.dataset.k)">Salesmen</button>'
+                 '<button role="tab" data-k="today" onclick="pane(this.dataset.k)">Today</button></div>'
+                 f'<section class="pane" id="p-approve">{todo}</section>'
+                 f'<section class="pane" id="p-men"><div class="team"><div>{main}</div><div>{side}</div></div></section>'
+                 f'<section class="pane" id="p-today">{activity}</section>')
+    else:
+        panes = f'<div style="margin-top:20px">{main}</div>'
+    nav = '<a class="bk" href="/m">&larr; Back</a>' if app else admin._topnav(token, lang, "team")
     body = f"""<h1>Team</h1><div class="muted">{escape(biz['business_name'] or '')}</div>
-<div class="team"><div>{main}</div><div>{side}</div></div>
+{panes}
 <div class="back" id="back"><div class="dlg">
  <div class="hd2" id="dt">Parties</div>
- <div class="bd"><input id="q" placeholder="Search parties" oninput="draw()"><div id="pl" style="margin-top:8px"></div></div>
+ <div class="bd"><div id="pd" hidden><label for="pday">Day</label><input id="pday" type="date" onchange="plan(cur, this.value)">
+  <label for="pnote">What for (optional)</label><input id="pnote" maxlength="200" placeholder="Collect the old bill"><div style="height:14px"></div></div>
+  <input id="q" placeholder="Search parties" aria-label="Search parties" oninput="draw()"><div id="pl" style="margin-top:8px"></div></div>
  <div class="ft"><span id="cnt" class="hint" style="margin:0 auto 0 0"></span>
   <button class="ghost" onclick="closeD()">Cancel</button><button onclick="savePick()">Save</button></div>
 </div></div>
 <script>
-const TOKEN = {_js(token)}, PARTIES = {_js(parties)}, OWNER = {_js(team.assigned(db, biz['id']))}, NAMES = {_js(names)};
-let cur = null, chosen = new Set();
+const TOKEN = {_js(token)}, PARTIES = {_js(parties)}, OWNER = {_js(team.assigned(db, biz['id']))}, NAMES = {_js(who)};
+const PLANS = {_js(team.plans_ahead(db, biz['id']))}, DAY0 = {_js(team._today().isoformat())}, DAYN = {_js((team._today() + _dt.timedelta(days=14)).isoformat())};
+let cur = null, chosen = new Set(), planDay = null;
 async function post(u, b) {{
   const r = await fetch(u, {{method:'POST', headers:{{'Content-Type':'application/json'}}, body: JSON.stringify({{token: TOKEN, ...b}})}});
   return r.ok ? r.json() : Promise.reject(await r.text());
@@ -145,7 +300,7 @@ async function add() {{
   catch (e) {{ m.textContent = 'Could not add'; }}
 }}
 function share(name, link, phone) {{
-  const t = encodeURIComponent('Hi ' + name + ', open this on your phone to see your parties and log collections: ' + link);
+  const t = encodeURIComponent('Hi ' + name + ', this is your ASVA Sales app. Open it on your phone and add it to your home screen: ' + link);
   const p = (phone || '').replace(/\\D/g, '').slice(-10);
   window.open('https://wa.me/' + (p.length === 10 ? '91' + p : '') + '?text=' + t, '_blank');
 }}
@@ -154,14 +309,23 @@ async function drop(id, name) {{
   await post('/team/api/remove', {{salesman_id: id}}); location.reload();
 }}
 function pick(id) {{
+  planDay = null; document.getElementById('pd').hidden = true;
   cur = id; chosen = new Set(Object.keys(OWNER).filter(k => OWNER[k] === id));
   document.getElementById('dt').textContent = 'Parties for ' + NAMES[id];
+  document.getElementById('back').style.display = 'flex'; document.getElementById('q').value = ''; draw();
+}}
+function plan(id, day) {{
+  cur = id; planDay = day || DAY0; const p = PLANS.filter(x => x.salesman_id === id && x.day === planDay);
+  chosen = new Set(p.map(x => x.client_id));
+  document.getElementById('dt').textContent = 'Visits for ' + NAMES[id]; document.getElementById('pd').hidden = false;
+  const d = document.getElementById('pday'); d.min = DAY0; d.max = DAYN; d.value = planDay;
+  document.getElementById('pnote').value = (p.find(x => x.note) || {{}}).note || '';
   document.getElementById('back').style.display = 'flex'; document.getElementById('q').value = ''; draw();
 }}
 function closeD() {{ document.getElementById('back').style.display = 'none'; }}
 function draw() {{
   const q = document.getElementById('q').value.trim().toLowerCase();
-  const list = PARTIES.filter(p => !q || p.name.toLowerCase().includes(q))
+  const list = PARTIES.filter(p => (!planDay || OWNER[p.id] === cur) && (!q || p.name.toLowerCase().includes(q)))
     .sort((a, b) => chosen.has(b.id) - chosen.has(a.id)).slice(0, 200);
   const esc = s => s.replace(/[&<>"]/g, c => ({{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}}[c]));
   document.getElementById('pl').innerHTML = list.map(p => {{
@@ -173,18 +337,24 @@ function draw() {{
 }}
 function tog(el) {{ el.checked ? chosen.add(el.dataset.id) : chosen.delete(el.dataset.id); document.getElementById('cnt').textContent = chosen.size + ' chosen'; }}
 async function savePick() {{
+  if (planDay) {{ await post('/team/api/plan', {{salesman_id: cur, day: planDay, client_ids: [...chosen], note: document.getElementById('pnote').value}});
+    return location.reload(); }}
   const was = Object.keys(OWNER).filter(k => OWNER[k] === cur);
   await post('/team/api/assign', {{salesman_id: cur, add: [...chosen], drop: was.filter(k => !chosen.has(k))}});
   location.reload();
 }}
+{_BILL_JS if limit else ''}
 document.addEventListener('keydown', e => {{ if (e.key === 'Escape') closeD(); }});
-setInterval(function(){{ try{{ window.__ASVA_DIRTY__ = document.getElementById('back').style.display === 'flex' ||
-  ['INPUT','TEXTAREA'].includes((document.activeElement||{{}}).tagName); }}catch(e){{}} }}, 500);
+let edited = false; document.addEventListener('input', () => edited = true);
+const busyNow = () => edited || document.getElementById('back').style.display === 'flex' || !!document.querySelector('.map iframe, .no:not([hidden])') ||
+  ['INPUT','TEXTAREA'].includes((document.activeElement||{{}}).tagName);
+setInterval(() => {{ window.__ASVA_DIRTY__ = busyNow(); }}, 500);
+setInterval(() => {{ if (!document.hidden && !busyNow()) location.reload(); }}, 60000);
 </script>"""
     return HTMLResponse(admin._ui_translate(
         f'<!doctype html><meta charset="utf-8"><title>{escape(biz.get("business_name") or "ASVA")} - Team</title>'
         f'{admin._FAVICON}<meta name="viewport" content="width=device-width,initial-scale=1">'
-        f'<style>{admin._CSS}{_TEAM_CSS}</style><div class="wrap">{admin._topnav(token, lang, "team")}{body}</div>',
+        f'<style>{admin._CSS}{_TEAM_CSS}</style><div class="wrap">{nav}{body}</div>',
         lang))
 
 
@@ -247,17 +417,121 @@ def team_assign(p: AssignPayload):
     return {"ok": True}
 
 
-# ── The salesman's phone page ─────────────────────────────────────────
+class PlanPayload(BaseModel):
+    token: str
+    salesman_id: str
+    day: str
+    client_ids: list[str] = []
+    note: Optional[str] = ""
 
-def _salesman(token: str):
+
+@router.post("/team/api/plan")
+def team_plan(p: PlanPayload):
+    """The salesman's agenda for a day: which of their parties to visit."""
+    biz = admin._biz_by_token(p.token)
+    db = require_db()
+    _mine(db, biz["id"], p.salesman_id)
+    try:
+        team.set_plan(db, biz["id"], p.salesman_id, p.day, p.client_ids, p.note or "")
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Pick a day in the next two weeks.")
+    return {"ok": True}
+
+
+class ApprovePayload(BaseModel):
+    token: str
+    id: str
+    lines: Optional[list[dict]] = None
+
+
+class BillPayload(BaseModel):
+    token: str
+    id: str
+    reason: Optional[str] = ""
+
+
+class TypedPayload(BaseModel):
+    token: str
+    id: str
+    ok: bool
+    number: Optional[str] = ""
+    error: Optional[str] = ""
+
+
+@router.post("/team/api/approve")
+def team_approve(p: ApprovePayload):
+    biz = admin._biz_by_token(p.token)
+    try:
+        team_bills.approve(require_db(), biz["id"], p.id, p.lines)
+    except LookupError:
+        raise HTTPException(status_code=404, detail="no such bill")
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    return {"ok": True}
+
+
+@router.post("/team/api/reject")
+def team_reject(p: BillPayload):
+    biz = admin._biz_by_token(p.token)
+    if not team_bills.reject(require_db(), biz["id"], p.id, p.reason or ""):
+        raise HTTPException(status_code=409, detail="This bill was already handled.")
+    return {"ok": True}
+
+
+@router.post("/team/api/done")
+def team_done(p: BillPayload):
+    """The owner made this bill in Tally by hand: do not offer to type it."""
+    biz = admin._biz_by_token(p.token)
+    if not team_bills.mark_done(require_db(), biz["id"], p.id):
+        raise HTTPException(status_code=409, detail="This bill was already handled.")
+    return {"ok": True}
+
+
+@router.get("/team/api/waiting")
+def team_waiting(token: str = Query(...)):
+    """For the phone app's Today: is there a team, and how many bills wait for a yes."""
+    biz = admin._biz_by_token(token)
+    db = require_db()
+    return {"allowed": plans.feature(biz, "salesmen"), "team": len(team.salesmen(db, biz["id"])),
+            "waiting": len(team_bills.listing(db, biz["id"], ["waiting"])) + len(_cash_waiting(db, biz["id"]))}
+
+
+# Tally Voice on the shop PC: what to type, take one, how it went.
+@router.get("/team/api/approved")
+def team_approved(token: str = Query(...)):
+    biz = admin._biz_by_token(token)
+    return {"bills": team_bills.for_tally(require_db(), biz["id"])}
+
+
+@router.post("/team/api/claim")
+def team_claim(p: BillPayload):
+    biz = admin._biz_by_token(p.token)
+    return {"ok": team_bills.claim(require_db(), biz["id"], p.id)}
+
+
+@router.post("/team/api/typed")
+def team_typed(p: TypedPayload):
+    biz = admin._biz_by_token(p.token)
+    db = require_db()
+    ok = (team_bills.mark_done(db, biz["id"], p.id, p.number or "") if p.ok
+          else team_bills.release(db, biz["id"], p.id, p.error or ""))
+    return {"ok": ok}
+
+
+# ── The salesman's app ────────────────────────────────────────────────
+
+def _salesman(token: str, work: bool = False):
+    """The salesman behind a link. work=True also needs the duty switch on."""
     db = require_db()
     s = team.by_token(db, token)
     if not s:
-        raise HTTPException(status_code=404, detail="This link is no longer active. Ask the shop for a new one.")
+        raise HTTPException(status_code=404, detail="gone")
     biz = (db.table("businesses").select("id, business_name, plan").eq("id", s["business_id"])
            .limit(1).execute().data or [{}])[0]
     if not plans.feature(biz, "salesmen"):
         raise HTTPException(status_code=402, detail="The shop's plan no longer includes salesmen.")
+    if work and not team.on_duty(s):
+        raise HTTPException(status_code=409, detail="Turn on duty first.")
     return db, s, biz
 
 
@@ -271,24 +545,94 @@ class LogPayload(BaseModel):
     lng: Optional[float] = None
 
 
+class DutyPayload(BaseModel):
+    on: Optional[bool] = None          # None = only "I am here now"
+    lat: Optional[float] = None
+    lng: Optional[float] = None
+
+
+class NewBillPayload(BaseModel):
+    client_id: str
+    lines: list[dict]
+    note: Optional[str] = ""
+    key: Optional[str] = None
+
+
 @router.get("/s/{token}/api")
 def salesman_data(token: str):
     db, s, biz = _salesman(token)
     acts = team.day(db, biz["id"], salesman_id=s["id"])
-    return {"name": s["name"], "shop": biz.get("business_name") or "", "parties": team.parties_for(db, biz["id"], s["id"]),
-            "today": [{k: a.get(k) for k in ("party", "kind", "amount", "mode", "promised_on", "created_at")} for a in acts],
+    start = team._day_start_utc(team._today())
+    bills = team_bills.listing(db, biz["id"], ["waiting", "approved", "typing", "done", "rejected"], salesman_id=s["id"])
+    parties = team.parties_for(db, biz["id"], s["id"])
+    return {"name": s["name"], "shop": names.clean_business(biz.get("business_name") or ""),
+            "parties": parties, "agenda": team.agenda(db, biz["id"], s["id"], parties), "day": team._today().isoformat(),
+            "today": [{k: a.get(k) for k in ("party", "kind", "amount", "mode", "note", "promised_on", "created_at")} for a in acts],
+            "bills": [{**{k: b.get(k) for k in ("id", "party", "lines", "total", "status", "reason", "tally_number", "created_at")},
+                       "today": str(b.get("created_at") or "") >= start} for b in bills],
+            "on": team.on_duty(s), "since": s.get("duty_at"),
             "location": bool(plans.feature(biz, "visit_location"))}
+
+
+@router.get("/s/{token}/api/party")
+def salesman_party(token: str, id: str = Query(...)):
+    db, s, biz = _salesman(token)
+    p = team.party(db, biz["id"], s["id"], id)
+    if not p:
+        raise HTTPException(status_code=403, detail="This party is not yours.")
+    return p
+
+
+@router.get("/s/{token}/api/items")
+def salesman_items(token: str):
+    db, s, biz = _salesman(token)
+    return {"items": team.items(db, biz["id"])}
+
+
+@router.post("/s/{token}/api/duty")
+def salesman_duty(token: str, p: DutyPayload):
+    db, s, biz = _salesman(token)
+    team.set_duty(db, s, p.on, p.lat, p.lng, keep_location=bool(plans.feature(biz, "visit_location")))
+    return {"ok": True}
 
 
 @router.post("/s/{token}/api/log")
 def salesman_log(token: str, p: LogPayload):
-    db, s, biz = _salesman(token)
+    db, s, biz = _salesman(token, work=True)
+    where = bool(plans.feature(biz, "visit_location"))
     r = team.log_visit(db, s, p.client_id, note=p.note or "", promised_on=p.promised_on, amount=p.amount,
-                       mode=p.mode or "cash", lat=p.lat, lng=p.lng,
-                       keep_location=bool(plans.feature(biz, "visit_location")))
+                       mode=p.mode or "cash", lat=p.lat, lng=p.lng, keep_location=where)
     if not r["ok"]:
         raise HTTPException(status_code=400, detail=r["error"])
+    team.set_duty(db, s, None, p.lat, p.lng, keep_location=where)
     return r
+
+
+@router.post("/s/{token}/api/bill")
+def salesman_bill(token: str, p: NewBillPayload, tasks: BackgroundTasks):
+    db, s, biz = _salesman(token, work=True)
+    client = team.owns(db, biz["id"], s["id"], p.client_id)
+    if not client:
+        raise HTTPException(status_code=403, detail="This party is not yours.")
+    try:
+        b = team_bills.create(db, s, client, p.lines, p.note or "", p.key)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    # One message when the first bill starts waiting, not one for each.
+    if not b.get("again") and len(team_bills.listing(db, biz["id"], ["waiting"])) == 1:
+        tasks.add_task(whatsapp.notify_owner, biz["id"],
+                       f"{s['name']} made a bill for {client['name']}: Rs {_inr(b['total'])} before GST. "
+                       f"Open ASVA to approve it.", template_name="team_bill")
+    return {"ok": True, "id": b.get("id"), "status": b["status"]}
+
+
+@router.get("/s/{token}/app.webmanifest")
+def salesman_manifest(token: str):
+    home = f"/s/{quote(token, safe='')}"
+    return JSONResponse({"name": "ASVA Sales", "short_name": "ASVA Sales", "id": home, "start_url": home, "scope": home,
+                         "display": "standalone", "background_color": "#f5f6f2", "theme_color": "#f5f6f2",
+                         "icons": [{"src": "/logo.png", "sizes": "512x512", "type": "image/png", "purpose": p}
+                                   for p in ("any", "maskable")]}, media_type="application/manifest+json")
 
 
 @router.get("/s/{token}", response_class=HTMLResponse)
@@ -296,122 +640,9 @@ def salesman_page(token: str):
     try:
         _salesman(token)
     except HTTPException as e:
-        return HTMLResponse(f'<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
-                            f'<title>ASVA</title><body style="font-family:system-ui;padding:40px 24px;color:#2F3437">'
-                            f'<h2 style="margin:0 0 8px">Link not active</h2><p style="color:#787774">{escape(str(e.detail))}</p>',
-                            status_code=e.status_code)
-    return HTMLResponse(_SALESMAN_HTML.replace("__API__", _js(f"/s/{quote(token)}/api")))
-
-
-_SALESMAN_HTML = """<!doctype html><html lang="en"><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<meta name="theme-color" content="#F7F6F3"><title>My parties</title>
-<style>
- *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
- body{margin:0;font-family:system-ui,-apple-system,'Segoe UI',sans-serif;background:#F7F6F3;color:#2F3437;
-  padding:env(safe-area-inset-top) 0 calc(env(safe-area-inset-bottom) + 20px)}
- header{padding:22px 18px 10px}
- .shop{color:#787774;font-size:.85rem}
- h1{margin:2px 0 0;font-size:1.45rem;letter-spacing:-.02em}
- .stats{display:grid;grid-template-columns:1fr 1fr;gap:10px;padding:8px 18px 4px}
- .st{background:#fff;border:1px solid #EAEAEA;border-radius:14px;padding:14px}
- .st b{display:block;font-size:1.35rem;font-variant-numeric:tabular-nums;letter-spacing:-.02em}
- .st span{color:#787774;font-size:.78rem}
- .search{margin:14px 18px 6px;position:sticky;top:0;z-index:2}
- input,select,textarea{font:inherit;font-size:16px;width:100%;padding:12px 14px;border:1px solid #E3E2DE;border-radius:12px;background:#fff;color:inherit}
- ul{list-style:none;margin:8px 0 0;padding:0 18px}
- li{background:#fff;border:1px solid #EAEAEA;border-radius:14px;padding:14px 16px;margin-bottom:8px;display:flex;align-items:center;gap:12px;cursor:pointer;min-height:64px}
- li:active{transform:scale(.99)}
- li>div:first-child{min-width:0;overflow-wrap:anywhere}
- .pn{font-weight:600}.pl{color:#787774;font-size:.8rem;margin-top:3px}
- .late{color:#9F2F2D}
- .amt{margin-left:auto;font-weight:700;font-variant-numeric:tabular-nums;white-space:nowrap}
- .done{font-size:.72rem;font-weight:600;color:#346538;background:#EDF3EC;border-radius:9999px;padding:2px 8px;margin-left:6px}
- .empty{color:#787774;text-align:center;padding:40px 20px}
- .sheet{position:fixed;inset:0;background:rgba(15,15,15,.35);display:none;align-items:flex-end;z-index:9}
- .card{background:#fff;width:100%;border-radius:20px 20px 0 0;padding:20px 18px calc(env(safe-area-inset-bottom) + 18px);max-height:92vh;overflow:auto}
- .card h2{margin:0;font-size:1.2rem}.card .sub{color:#787774;font-size:.88rem;margin:2px 0 14px}
- .tabs{display:grid;grid-template-columns:1fr 1fr;background:#F2F1EE;border-radius:12px;padding:4px;margin-bottom:14px}
- .tabs button{border:0;background:none;padding:10px;border-radius:9px;font:inherit;font-weight:600;color:#787774}
- .tabs button.on{background:#fff;color:#2F3437;box-shadow:0 1px 2px rgba(0,0,0,.06)}
- label{display:block;font-size:.8rem;color:#787774;margin:12px 0 6px}
- .modes{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
- .modes button{padding:11px;border:1px solid #E3E2DE;background:#fff;border-radius:12px;font:inherit;font-weight:600;color:#55534E}
- .modes button.on{border-color:#0a7d33;color:#0a7d33;background:#F1F8F2}
- .go{width:100%;margin-top:18px;padding:15px;border:0;border-radius:14px;background:#0a7d33;color:#fff;font:inherit;font-size:1.02rem;font-weight:600}
- .go:disabled{opacity:.5}
- .cancel{width:100%;margin-top:8px;padding:12px;border:0;background:none;color:#787774;font:inherit}
- .call{color:#0a7d33;text-decoration:none;font-weight:600;font-size:.88rem}
- .toast{position:fixed;left:50%;bottom:calc(env(safe-area-inset-bottom) + 24px);transform:translateX(-50%);background:#2F3437;color:#fff;padding:11px 18px;border-radius:9999px;font-size:.9rem;opacity:0;transition:opacity .2s;pointer-events:none}
- .toast.show{opacity:1}
- .hint{color:#787774;font-size:.8rem;margin-top:8px}
-</style>
-<body>
-<header><div class="shop" id="shop">&nbsp;</div><h1 id="hi">My parties</h1></header>
-<div class="stats"><div class="st"><b id="col">₹0</b><span>collected today</span></div>
- <div class="st"><b id="vis">0</b><span>visits today</span></div></div>
-<div class="search"><input id="q" type="search" placeholder="Search party" oninput="draw()" autocomplete="off"></div>
-<ul id="list"><li class="empty" style="display:block">Loading…</li></ul>
-<div class="sheet" id="sheet" onclick="if(event.target===this)closeS()"><div class="card" role="dialog" aria-modal="true" aria-labelledby="pt">
- <h2 id="pt"></h2><div class="sub" id="ps"></div>
- <div class="tabs"><button id="t1" class="on" onclick="tab('collect')">Got payment</button><button id="t2" onclick="tab('visit')">Visited</button></div>
- <div id="fc"><label for="amt">Amount (₹)</label><input id="amt" inputmode="decimal" placeholder="0">
-  <label>How</label><div class="modes"><button data-m="cash" class="on">Cash</button><button data-m="upi">UPI</button><button data-m="cheque">Cheque</button></div></div>
- <label for="pd">Will pay on (optional)</label><input id="pd" type="date">
- <label for="nt">Note (optional)</label><input id="nt" maxlength="300" placeholder="e.g. owner not in, come Monday">
- <div class="hint" id="lh"></div>
- <button class="go" id="go" onclick="save()">Save</button><button class="cancel" onclick="closeS()">Cancel</button>
-</div></div>
-<div class="toast" id="toast"></div>
-<script>
-const API = __API__;
-let D = {parties: [], today: []}, cur = null, kind = 'collect', mode = 'cash';
-const $ = id => document.getElementById(id);
-const inr = n => '₹' + Number(n || 0).toLocaleString('en-IN', {maximumFractionDigits: 0});
-const esc = s => String(s || '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
-async function load() {
-  const r = await fetch(API); if (!r.ok) { $('list').innerHTML = '<li class="empty" style="display:block">This link is not active.</li>'; return; }
-  D = await r.json(); $('shop').textContent = D.shop; $('hi').textContent = 'Hi ' + D.name;
-  $('col').textContent = inr(D.today.filter(a => a.kind === 'collect').reduce((s, a) => s + Number(a.amount || 0), 0));
-  $('vis').textContent = D.today.length; draw();
-}
-function draw() {
-  const q = $('q').value.trim().toLowerCase(), seen = new Set(D.today.map(a => a.party));
-  const l = D.parties.filter(p => !q || p.name.toLowerCase().includes(q));
-  $('list').innerHTML = l.map((p, i) => '<li onclick="openS(\\'' + p.id + '\\')"><div><div class="pn">' + esc(p.name) +
-    (seen.has(p.name) ? '<span class="done">done</span>' : '') + '</div><div class="pl' + (p.late_days > 30 ? ' late' : '') + '">' +
-    (p.due > 0 ? (p.late_days ? p.late_days + ' days late' : 'not due yet') : 'nothing due') + '</div></div><div class="amt">' + inr(p.due) + '</div></li>').join('')
-    || '<li class="empty" style="display:block">' + (D.parties.length ? 'No party by that name.' : 'The shop has not given you any parties yet.') + '</li>';
-}
-function openS(id) {
-  cur = D.parties.find(p => p.id === id); $('pt').textContent = cur.name;
-  const ph = (cur.phone || '').replace(/\\D/g, '').slice(-10);
-  $('ps').innerHTML = inr(cur.due) + ' due' + (ph.length === 10 ? ' · <a class="call" href="tel:+91' + ph + '">Call</a>' : '');
-  $('amt').value = ''; $('pd').value = ''; $('nt').value = ''; tab('collect');
-  $('pd').min = new Date().toISOString().slice(0, 10);
-  $('lh').textContent = D.location ? 'Your location is saved with this entry so the shop knows the visit happened.' : '';
-  $('sheet').style.display = 'flex'; setTimeout(() => $('amt').focus(), 50);
-}
-function closeS() { $('sheet').style.display = 'none'; }
-function tab(k) { kind = k; $('t1').classList.toggle('on', k === 'collect'); $('t2').classList.toggle('on', k === 'visit'); $('fc').style.display = k === 'collect' ? '' : 'none'; }
-document.querySelectorAll('.modes button').forEach(b => b.onclick = () => { mode = b.dataset.m; document.querySelectorAll('.modes button').forEach(x => x.classList.toggle('on', x === b)); });
-function where() {
-  return new Promise(ok => { if (!D.location || !navigator.geolocation) return ok({});
-    navigator.geolocation.getCurrentPosition(p => ok({lat: p.coords.latitude, lng: p.coords.longitude}), () => ok({}), {timeout: 6000, maximumAge: 120000}); });
-}
-async function save() {
-  const amt = kind === 'collect' ? Number(($('amt').value || '').replace(/[^0-9.]/g, '')) : null;
-  if (kind === 'collect' && !(amt > 0)) return $('amt').focus();
-  $('go').disabled = true; $('go').textContent = 'Saving…';
-  try {
-    const body = {client_id: cur.id, amount: amt, mode, promised_on: $('pd').value || null, note: $('nt').value, ...(await where())};
-    const r = await fetch(API + '/log', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)});
-    if (!r.ok) throw 0;
-    closeS(); toast(kind === 'collect' ? inr(amt) + ' saved. The shop will confirm it.' : 'Visit saved'); load();
-  } catch (e) { toast('Could not save. Check your internet and try again.'); }
-  $('go').disabled = false; $('go').textContent = 'Save';
-}
-function toast(t) { $('toast').textContent = t; $('toast').classList.add('show'); setTimeout(() => $('toast').classList.remove('show'), 2600); }
-document.addEventListener('keydown', e => { if (e.key === 'Escape') closeS(); });
-load();
-</script>"""
+        return HTMLResponse('<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
+                            '<title>ASVA</title><body style="font-family:system-ui;padding:40px 24px;color:#132019">'
+                            '<h2 style="margin:0 0 8px">This app is switched off</h2>'
+                            '<p style="color:#63746a">Ask the shop if you still need it.</p>', status_code=e.status_code)
+    home = f"/s/{quote(token, safe='')}"
+    return HTMLResponse(SALESMAN_HTML.replace("__API__", _js(home + "/api")).replace("__BASE__", home))

@@ -11,6 +11,7 @@ shortcut: sending from the shop's OWN Gmail (OAuth, gmail.send) needs Google's a
 from __future__ import annotations
 
 import asyncio
+import base64
 import logging
 import re
 import smtplib
@@ -21,6 +22,7 @@ from email.utils import formataddr
 from html import escape
 
 from app.config import settings
+from app.services import names
 
 log = logging.getLogger(__name__)
 _EMAIL = re.compile(r"^[A-Za-z0-9._%+'-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$")
@@ -106,7 +108,8 @@ def build(shop: str, customer: str, bills: list, total, oldest_days: int, pay_ur
     return subject, text, html
 
 
-def send(to: str, subject: str, text: str, html: str, from_name: str, reply_to: str = "") -> bool:
+def send(to: str, subject: str, text: str, html: str, from_name: str, reply_to: str = "",
+         pdf: tuple | None = None) -> bool:
     """One mail over SMTP (STARTTLS, or SSL on 465). False on any failure; never raises."""
     if not configured() or not valid(to):
         return False
@@ -118,6 +121,8 @@ def send(to: str, subject: str, text: str, html: str, from_name: str, reply_to: 
         msg["Reply-To"] = reply_to.strip()
     msg.set_content(text)
     msg.add_alternative(html, subtype="html")
+    if pdf:
+        msg.add_attachment(base64.b64decode(pdf[1]), maintype="application", subtype="pdf", filename=pdf[0])
     try:
         port = int(settings.mail_smtp_port or 587)
         ctx = ssl.create_default_context()
@@ -134,6 +139,29 @@ def send(to: str, subject: str, text: str, html: str, from_name: str, reply_to: 
     except Exception as e:
         log.warning("Email to customer failed (%s)", type(e).__name__)
         return False
+
+
+async def send_instead(db, business_id: str, client_id: str | None, message: str,
+                       pdf_base64: str | None = None, pdf_name: str | None = None) -> dict:
+    """A customer's WhatsApp message sent by e-mail, for a plan without WhatsApp. Same answer shape as send_message."""
+    to, cfg, shop = None, {}, "Your supplier"
+    if client_id and configured():
+        to = emails_for(db, [business_id]).get(client_id)
+        cfg = shops(db, [business_id]).get(business_id, {})
+        rows = db.table("businesses").select("business_name").eq("id", business_id).limit(1).execute().data or []
+        shop = names.clean_business((rows[0] if rows else {}).get("business_name") or "") or shop
+    if not to or cfg.get("email_reminders") is False:
+        return {"sent": False, "reason": "no_email"}
+    text = re.sub(r"(?<!\w)\*([^*\n]+)\*(?!\w)", r"\1", message)          # WhatsApp's *bold*
+    body = re.sub(r"(https://[^\s<]+)", r"<a href='\1'>\1</a>", escape(text, quote=True)).replace("\n", "<br>")
+    page = (f"<!doctype html><html><body style='font-family:Segoe UI,Helvetica,Arial,sans-serif;color:#222;"
+            f"line-height:1.55;max-width:560px;margin:0 auto;padding:24px'>{body}"
+            f"<p style='color:#777;font-size:13px'>Reply to this mail to reach {escape(shop)}.</p></body></html>")
+    subject = f"{'Bill' if pdf_base64 else 'Message'} from {shop}"
+    ok = await asyncio.to_thread(send, to, subject, text, page, shop, cfg.get("reply_email") or "",
+                                 (pdf_name or "bill.pdf", pdf_base64) if pdf_base64 else None)
+    return {"sent": ok, "by": "email", "message_id": None, "delivery_status": "sent" if ok else "failed",
+            "reason": None if ok else "send_failed", "db_id": None}
 
 
 async def send_reminder(biz: dict, shop_cfg: dict, client: dict, email: str, bills: list, total,

@@ -12,7 +12,7 @@ import secrets
 from decimal import Decimal
 
 from app.config import settings
-from app.services import promises, receipts_queue as rq
+from app.services import promises, receipts_queue as rq, upi
 
 log = logging.getLogger(__name__)
 IST = _dt.timezone(_dt.timedelta(hours=5, minutes=30))
@@ -29,7 +29,7 @@ def _day_start_utc(day: _dt.date) -> str:
 
 def salesmen(db, business_id: str) -> list[dict]:
     try:
-        return (db.table("salesmen").select("id, name, phone, token, created_at")
+        return (db.table("salesmen").select("*")
                 .eq("business_id", business_id).eq("active", True).order("created_at")
                 .execute().data or [])
     except Exception:
@@ -40,11 +40,40 @@ def by_token(db, token: str) -> dict | None:
     if not token or len(token) < 16:
         return None
     try:
-        rows = (db.table("salesmen").select("id, business_id, name, active")
+        rows = (db.table("salesmen").select("*")
                 .eq("token", token).limit(1).execute().data or [])
     except Exception:
         return None
     return rows[0] if rows and rows[0].get("active") else None
+
+
+def on_duty(s: dict) -> bool:
+    """The switch is on AND was turned on today: a forgotten switch ends by itself at midnight."""
+    return bool(s.get("on_duty")) and str(s.get("duty_at") or "") >= _day_start_utc(_today())
+
+
+def _place(lat, lng) -> dict:
+    """{lat, lng} rounded to about a metre, or {} when it is not a real position."""
+    try:
+        la, ln = float(lat), float(lng)
+    except (TypeError, ValueError):
+        return {}
+    return {"lat": round(la, 5), "lng": round(ln, 5)} if -90 <= la <= 90 and -180 <= ln <= 180 else {}
+
+
+def set_duty(db, s: dict, on: bool | None, lat=None, lng=None, keep_location: bool = False) -> None:
+    """on True/False = the switch moved; None = only "I am here now", ignored once they are off."""
+    now = _dt.datetime.now(_dt.timezone.utc).isoformat()
+    place = _place(lat, lng) if keep_location else {}
+    patch = {"last_lat": place["lat"], "last_lng": place["lng"], "last_seen_at": now} if place else {}
+    if on is not None:
+        patch.update(on_duty=on, duty_at=now)
+    if not patch:
+        return
+    q = db.table("salesmen").update(patch).eq("id", s["id"])
+    if on is None:
+        q = q.eq("on_duty", True)
+    q.execute()
 
 
 def add(db, business_id: str, name: str, phone: str | None) -> dict:
@@ -108,7 +137,106 @@ def parties_for(db, business_id: str, salesman_id: str, today: _dt.date | None =
     return sorted(out, key=lambda p: (-p["due"], p["name"]))
 
 
-def _owns(db, business_id: str, salesman_id: str, client_id: str) -> dict | None:
+def party(db, business_id: str, salesman_id: str, client_id: str) -> dict | None:
+    """One of the salesman's parties: open bills, what they last paid for each item, and a pay link to share."""
+    if not owns(db, business_id, salesman_id, client_id):
+        return None
+    bills = (db.table("bills").select("invoice_number, invoice_date, due_date, outstanding")
+             .eq("business_id", business_id).eq("client_id", client_id)
+             .in_("status", ["pending", "partial", "overdue"]).order("invoice_date").execute().data or [])
+    rates: dict[str, float] = {}
+    try:
+        for r in (db.table("bill_lines").select("item_name, rate, invoice_date").eq("business_id", business_id)
+                  .eq("client_id", client_id).order("invoice_date", desc=True).limit(300).execute().data or []):
+            if r.get("rate"):
+                rates.setdefault(r["item_name"], float(r["rate"]))
+    except Exception:                              # before migration 069
+        pass
+    owed = sum((Decimal(str(b.get("outstanding") or 0)) for b in bills), Decimal(0))
+    vpa = (db.table("businesses").select("upi_vpa").eq("id", business_id).limit(1).execute().data or [{}])[0].get("upi_vpa")
+    link = upi.pay_page_url(business_id, owed, f"{len(bills)} bills", client_id=client_id) if vpa and owed > 0 else None
+    return {"bills": bills, "rates": rates, "pay_link": link}
+
+
+def items(db, business_id: str) -> list[dict]:
+    """The shop's items for the bill screen: name, unit and list price. Never the stock value or cost."""
+    out: list[dict] = []
+    try:
+        while True:
+            rows = (db.table("stock_items").select("name, unit, rate").eq("business_id", business_id)
+                    .eq("active", True).order("name").range(len(out), len(out) + 999).execute().data or [])
+            out += rows
+            if len(rows) < 1000:
+                return out
+    except Exception:
+        return out
+
+
+def plans_ahead(db, business_id: str, salesman_id: str | None = None, back: int = 0) -> list[dict]:
+    """Visits the owner planned from `back` days ago to two weeks ahead: [{salesman_id, client_id, day, note}]."""
+    today = _today()
+    try:
+        q = (db.table("salesman_plans").select("salesman_id, client_id, day, note").eq("business_id", business_id)
+             .gte("day", (today - _dt.timedelta(days=back)).isoformat())
+             .lt("day", (today + _dt.timedelta(days=15)).isoformat()))
+        if salesman_id:
+            q = q.eq("salesman_id", salesman_id)
+        return q.order("day").execute().data or []
+    except Exception:
+        return []
+
+
+def set_plan(db, business_id: str, salesman_id: str, day: str, client_ids: list[str], note: str = "") -> None:
+    """The salesman's planned visits for one day become exactly these parties (their own ones only)."""
+    d = _dt.date.fromisoformat(day[:10])
+    if not (_today() <= d <= _today() + _dt.timedelta(days=14)):
+        raise ValueError("Pick a day in the next two weeks.")
+    mine = {c for c, s in assigned(db, business_id).items() if s == salesman_id}
+    want = [c for c in dict.fromkeys(client_ids) if c in mine][:100]
+    (db.table("salesman_plans").delete().eq("business_id", business_id).eq("salesman_id", salesman_id)
+       .eq("day", d.isoformat()).execute())
+    if want:
+        db.table("salesman_plans").insert([{"business_id": business_id, "salesman_id": salesman_id, "client_id": c,
+                                            "day": d.isoformat(), "note": (note or "").strip()[:200] or None}
+                                           for c in want]).execute()
+
+
+AGENDA_LATE = 10                                 # the oldest dues worth a visit, after plans and promises
+
+
+def agenda(db, business_id: str, salesman_id: str, parties: list[dict]) -> list[dict]:
+    """What to do, most useful first: visits the owner planned, money promised, then the oldest dues.
+
+    [{client_id, why: plan|promise|late, day, note}], one line per party; day is when it is for."""
+    today = _today().isoformat()
+    by_id = {p["id"]: p for p in parties}
+    out: dict[str, dict] = {}
+    visited: dict[str, str] = {}                 # party -> last IST day something was logged there
+    try:
+        since = _day_start_utc(_today() - _dt.timedelta(days=7))
+        for v in (db.table("salesman_visits").select("client_id, created_at").eq("business_id", business_id)
+                  .eq("salesman_id", salesman_id).gte("created_at", since).execute().data or []):
+            d = _dt.datetime.fromisoformat(v["created_at"].replace("Z", "+00:00")).astimezone(IST).date().isoformat()
+            visited[v["client_id"]] = max(d, visited.get(v["client_id"], ""))
+    except Exception:
+        pass
+    for pl in sorted(plans_ahead(db, business_id, salesman_id, back=7), key=lambda r: str(r["day"])):
+        cid, d = pl["client_id"], str(pl["day"])[:10]
+        if cid in by_id and cid not in out and visited.get(cid, "") < d:
+            out[cid] = {"client_id": cid, "why": "plan", "day": d, "note": pl.get("note")}
+    soon = (_today() + _dt.timedelta(days=7)).isoformat()
+    for pr in promises.open_for_business(db, business_id):
+        cid, d = pr.get("client_id"), str(pr.get("promise_date") or "")[:10]
+        if d and d <= soon and cid in by_id and cid not in out and by_id[cid]["due"] > 0 and visited.get(cid, "") < max(d, today):
+            out[cid] = {"client_id": cid, "why": "promise", "day": d, "note": None}
+    late = sorted((p for p in parties if p["due"] > 0 and p["late_days"] > 0 and p["id"] not in out
+                   and p["id"] not in visited), key=lambda p: -p["late_days"])
+    for p in late[:AGENDA_LATE]:
+        out[p["id"]] = {"client_id": p["id"], "why": "late", "day": today, "note": None}
+    return list(out.values())
+
+
+def owns(db, business_id: str, salesman_id: str, client_id: str) -> dict | None:
     rows = (db.table("clients").select("id, name, tally_ledger_name").eq("id", client_id)
             .eq("business_id", business_id).eq("salesman_id", salesman_id).limit(1).execute().data or [])
     return rows[0] if rows else None
@@ -125,7 +253,7 @@ def log_visit(db, salesman: dict, client_id: str, *, note: str = "", promised_on
               amount=None, mode: str = "cash", lat=None, lng=None, keep_location: bool = False) -> dict:
     """Record a visit, or money collected when amount is given. Returns {ok, error?}."""
     biz, sid = salesman["business_id"], salesman["id"]
-    client = _owns(db, biz, sid, client_id)
+    client = owns(db, biz, sid, client_id)
     if not client:
         return {"ok": False, "error": "not your party"}
     promise = None
@@ -146,13 +274,8 @@ def log_visit(db, salesman: dict, client_id: str, *, note: str = "", promised_on
            "kind": "collect" if amt else "visit", "amount": float(amt) if amt else None,
            "mode": mode if amt else None, "note": (note or "").strip()[:300] or None,
            "promised_on": promise.isoformat() if promise else None}
-    if keep_location and lat is not None and lng is not None:
-        try:
-            la, ln = float(lat), float(lng)
-            if -90 <= la <= 90 and -180 <= ln <= 180:
-                row.update(lat=round(la, 5), lng=round(ln, 5))
-        except (TypeError, ValueError):
-            pass
+    if keep_location:
+        row.update(_place(lat, lng))
     db.table("salesman_visits").insert(row).execute()
     if amt:
         who = f"{client['name']} (by {salesman['name']}, {mode})"
@@ -205,7 +328,7 @@ def summary(db, business_id: str, d: _dt.date | None = None) -> list[dict]:
     out = []
     for s in team:
         mine = [a for a in acts if a["salesman_id"] == s["id"]]
-        out.append({**s, "parties": sum(1 for v in owner.values() if v == s["id"]),
+        out.append({**s, "on": on_duty(s), "parties": sum(1 for v in owner.values() if v == s["id"]),
                     "visits": len(mine),
                     "collected": float(sum(Decimal(str(a.get("amount") or 0)) for a in mine if a["kind"] == "collect")),
                     "promises": sum(1 for a in mine if a.get("promised_on"))})

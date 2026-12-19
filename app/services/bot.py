@@ -296,6 +296,7 @@ def _send_fail_note(result: dict) -> str:
         "wa_not_connected": "WhatsApp is not connected. Open ASVA and scan the QR. Message NOT sent.",
         "wa_service_down": "ASVA is not running on the shop laptop. Start it first. Message NOT sent.",
         "not_on_whatsapp": "This number is not on WhatsApp. Message NOT sent.",
+        "no_email": "Your plan sends by e-mail and this customer has no e-mail address yet. Add it and send again.",
         "limit_reached": "This month's message limit is over. Message NOT sent.",
         "subscription_suspended": "Your subscription has expired. Renew to send. Message NOT sent.",
     }.get(reason, f"Message NOT sent ({reason}).")

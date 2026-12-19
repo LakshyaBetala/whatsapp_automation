@@ -141,7 +141,8 @@ async def _generate_and_deliver(
 
     # ── 2. Send WhatsApp ──────────────────────────────────────────────
     client_phone = client.get("whatsapp_number")
-    if not client_phone:
+    from app.services import plans
+    if not client_phone and client.get("id") not in plans.mail_reach(db, bill["business_id"]):
         log.info("No WhatsApp number for client %s - skipping delivery", client.get("name"))
         return
 

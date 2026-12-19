@@ -464,6 +464,20 @@ function severity(days, paused){
   if (days > 0)   return ['', days + ' day' + (days>1?'s':'') + ' late'];
   return ['', 'not due yet'];
 }
+// Salesmen: their bills wait here for the owner's yes (the page is /admin/team).
+async function loadTeam(){
+  try { var r = await fetch('/team/api/waiting?token=' + encodeURIComponent(TOKEN));
+        S.team = r.ok ? await r.json() : {}; } catch (e) { S.team = {}; }
+}
+function openTeam(){ location.href = '/admin/team?app=1&token=' + encodeURIComponent(TOKEN); }
+function teamCard(){
+  var n = (S.team || {}).waiting || 0;
+  if (!n) return '';
+  return '<div style="margin-top:14px"><div class="act fade"><h3>' + n + (n > 1 ? ' things' : ' thing')
+   + ' to approve</h3><p>Bills and money from your salesmen. Nothing goes into Tally without your yes.</p>'
+   + '<div style="margin-top:13px"><button class="btn btn-pri" onclick="openTeam()">Look at '
+   + (n > 1 ? 'them' : 'it') + '</button></div></div></div>';
+}
 function actCard(){
   var d = S.today || S.sum;
   if (!d) return '';
@@ -506,6 +520,7 @@ async function renderToday(){
                   shell(shopName(), shopSub(), errBox('renderToday()')); return; }
     try { S.cp = await api('checkpoint'); } catch (e) { S.cp = {}; }
     try { S.orders = await api('orders'); } catch (e) { S.orders = {}; }
+    await loadTeam();
   }
   var d = S.today;
   var act = actCard();
@@ -601,7 +616,7 @@ async function renderToday(){
   shell(shopName(), shopSub(),
     installBar() + waDown + hello + money
     + (act ? '<div style="margin-top:14px">' + act + '</div>' : '')
-    + orderCards() + dec + checkpoint
+    + teamCard() + orderCards() + dec + checkpoint
     + '<div class="sect">Chase today<span class="cnt">'
     + (d.chase_overdue_count || chase.length) + ' overdue</span></div>'
     + list
@@ -1023,6 +1038,9 @@ function paintParty(){
    + srow('WhatsApp number', d.whatsapp ? esc(prettyPhone(d.whatsapp)) : 'none saved, so ASVA cannot reach them',
           '<button class="btn" style="min-height:40px;padding:9px 13px" onclick="numberView()">'
           + (d.whatsapp ? 'Change' : 'Add') + '</button>')
+   + srow('E-mail', d.email ? esc(d.email) : 'none saved, so no e-mail reminders',
+          '<button class="btn" style="min-height:40px;padding:9px 13px" onclick="emailView()">'
+          + (d.email ? 'Change' : 'Add') + '</button>')
    + srow('Do not chase', d.excluded ? 'this party is on the do-not-chase list'
                                      : 'keep them out of every list and reminder',
           '<button class="sw ' + (d.excluded ? 'on' : '') + '" role="switch"'
@@ -1156,6 +1174,18 @@ function numberView(){
       var done = busy(btn, 'Saving...');
       try { await post('number', {client_id: CUR.id, number: n});
             toast('Number saved'); await refresh(); partyView(CUR.id); }
+      catch (e) { toast('Could not save: ' + e.message); done(); }
+    });
+}
+function emailView(){
+  formPage('E-mail', CUR.name,
+    '<div><label class="fl" for="em">Their e-mail address</label>'
+    + '<input id="em" type="email" inputmode="email" autocapitalize="off" placeholder="name@example.com" value="'
+    + esc(CUR.email || '') + '"></div>',
+    'Save e-mail', async function(btn){
+      var done = busy(btn, 'Saving...');
+      try { await post('email', {client_id: CUR.id, email: fval('em').trim()});
+            toast('E-mail saved'); await refresh(); partyView(CUR.id); }
       catch (e) { toast('Could not save: ' + e.message); done(); }
     });
 }
@@ -1452,6 +1482,9 @@ async function renderSetup(){
            '<span class="pill ' + waPill() + '">' + waTag() + '</span>') + '</div>'
     + orderRows
     + '<div class="sect">Help</div><div class="rows fade d1">'
+    + ((S.team || {}).allowed ? srow('Your salesmen', S.team.team
+             ? 'Who is on duty, where they are, and the bills they made' : 'Give each one an app with only their parties',
+           '<button class="btn" style="min-height:40px;padding:9px 13px" onclick="openTeam()">Open</button>') : '')
     + srow('Ask ASVA', 'Message the ASVA number on WhatsApp and someone answers',
            '<a class="btn" style="min-height:40px;padding:9px 13px" target="_blank" rel="noopener"'
            + ' href="https://wa.me/919344110272?text=' + encodeURIComponent('Hi, I need help with ASVA')

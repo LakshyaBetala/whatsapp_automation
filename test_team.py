@@ -52,6 +52,10 @@ class _Q:
         self.op, self.payload = "insert", row
         return self
 
+    def delete(self):
+        self.op = "delete"
+        return self
+
     def update(self, patch):
         self.op, self.payload = "update", patch
         return self
@@ -60,6 +64,9 @@ class _Q:
         rows = self.db.t.setdefault(self.name, [])
         if self.name in self.db.missing:
             raise RuntimeError(f'relation "{self.name}" does not exist')
+        if self.op == "insert" and isinstance(self.payload, list):
+            rows.extend(dict(x) for x in self.payload)
+            return _R(self.payload)
         if self.op == "insert":
             row = {"id": f"{self.name}{len(rows) + 1}",
                    "created_at": dt.datetime.now(dt.timezone.utc).isoformat(),
@@ -67,6 +74,8 @@ class _Q:
             rows.append(row)
             return _R([row])
         hit = [r for r in rows if all(f(r) for f in self.f)]
+        if self.op == "delete":
+            rows[:] = [r for r in rows if r not in hit]
         if self.op == "update":
             for r in hit:
                 r.update(self.payload)
@@ -103,7 +112,7 @@ def db(monkeypatch):
 
 def test_plans_add_salesmen_on_collect_and_location_on_recover():
     assert plans.FEATURES[plans.Plan.starter]["salesmen"] == 0
-    assert plans.FEATURES[plans.Plan.growth] == {"salesmen": 3, "visit_location": False}
+    assert plans.FEATURES[plans.Plan.growth] == {"salesmen": 1, "visit_location": False}
     assert plans.FEATURES[plans.Plan.pro]["visit_location"]
 
 
@@ -116,6 +125,10 @@ def test_a_salesman_sees_only_their_parties_and_logs_cash_for_the_owner(db):
     assert data["parties"][0]["due"] == 15500 and data["parties"][0]["late_days"] == 40
     assert data["location"] is False
 
+    with pytest.raises(HTTPException) as off:     # off duty: look, not touch
+        team_router.salesman_log(link, team_router.LogPayload(client_id="c1", amount=5000))
+    assert off.value.status_code == 409 and "pending_receipts" not in db.t
+    team_router.salesman_duty(link, team_router.DutyPayload(on=True, lat=13.1, lng=80.2))
     with pytest.raises(HTTPException):     # Arvind is not Ravi's party
         team_router.salesman_log(link, team_router.LogPayload(client_id="c2", amount=100))
     team_router.salesman_log(link, team_router.LogPayload(client_id="c1", amount=5000, mode="cash", lat=13.1, lng=80.2))
@@ -165,17 +178,133 @@ def test_lite_cannot_add_and_a_removed_link_stops_working(db):
         team_router.team_assign(team_router.AssignPayload(token="tok", salesman_id="nope", add=["c1"]))
 
 
-def test_collect_allows_three_salesmen(db):
-    for n in "ABC":
-        team_router.team_add(team_router.AddPayload(token="tok", name=n))
+def test_collect_allows_one_salesman(db):
+    team_router.team_add(team_router.AddPayload(token="tok", name="A"))
     with pytest.raises(HTTPException):
         team_router.team_add(team_router.AddPayload(token="tok", name="D"))
+
+
+def _ravi(db, plan="pro"):
+    db.t["businesses"][0]["plan"] = plan
+    s = team.add(db, "b1", "Ravi", None)
+    team.assign(db, "b1", s["id"], ["c1"])
+    return s
+
+
+def test_the_duty_switch_shares_location_and_keeps_the_last_place(db):
+    s, D = _ravi(db), team_router.DutyPayload
+    row = db.t["salesmen"][0]
+    team_router.salesman_duty(s["token"], D(lat=1, lng=1))                 # a late ping while off changes nothing
+    assert "last_lat" not in row
+    team_router.salesman_duty(s["token"], D(on=True, lat=13.08, lng=80.27))
+    team_router.salesman_duty(s["token"], D(lat=13.09, lng=80.28))
+    assert team_router.salesman_data(s["token"])["on"] and row["last_lat"] == 13.09
+    team_router.salesman_duty(s["token"], D(on=False, lat=13.10, lng=80.29))
+    team_router.salesman_duty(s["token"], D(lat=9, lng=9))
+    assert not team_router.salesman_data(s["token"])["on"] and (row["last_lat"], row["last_lng"]) == (13.10, 80.29)
+    row.update(on_duty=True, duty_at=(dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=1)).isoformat())
+    assert not team.on_duty(row)                                           # forgotten overnight: off
+
+
+def test_collect_never_stores_where_the_salesman_is(db):
+    s = _ravi(db, "growth")
+    team_router.salesman_duty(s["token"], team_router.DutyPayload(on=True, lat=13.08, lng=80.27))
+    assert db.t["salesmen"][0]["on_duty"] and "last_lat" not in db.t["salesmen"][0]
+
+
+def _bill(s, tasks=None, **kw):
+    kw = {"client_id": "c1", "lines": [{"item": "Holder", "qty": 10, "rate": 45}, {"item": "Tape", "qty": 2, "rate": None}], **kw}
+    return team_router.salesman_bill(s["token"], team_router.NewBillPayload(**kw), tasks or MagicMock())
+
+
+def test_a_bill_waits_for_the_owner_then_goes_to_tally_once(db):
+    s, tasks = _ravi(db), MagicMock()
+    with pytest.raises(HTTPException) as e:
+        _bill(s)
+    assert e.value.status_code == 409                                      # off duty
+    team_router.salesman_duty(s["token"], team_router.DutyPayload(on=True))
+    for bad in ({"client_id": "c2"}, {"lines": []}, {"lines": [{"item": "X", "qty": -1}]},
+                {"lines": [{"item": "X", "qty": float("nan")}]}):
+        with pytest.raises(HTTPException):
+            _bill(s, **bad)
+    bid = _bill(s, tasks, key="k1")["id"]
+    assert _bill(s, tasks, key="k1")["id"] == bid and len(db.t["salesman_bills"]) == 1     # a retry is the same bill
+    assert tasks.add_task.call_count == 1
+    assert team_router.team_approved(token="tok") == {"bills": []}
+    with pytest.raises(HTTPException) as e:                                # Tape has no rate
+        team_router.team_approve(team_router.ApprovePayload(token="tok", id=bid))
+    assert "Tape" in e.value.detail
+    team_router.team_approve(team_router.ApprovePayload(token="tok", id=bid, lines=[{"item": "Holder", "qty": 10, "rate": 40}]))
+    got = team_router.team_approved(token="tok")["bills"]
+    assert [(b["party"], b["total"], b["retry"]) for b in got] == [("Mataji Electrical", 400.0, False)]
+    take = team_router.BillPayload(token="tok", id=bid)
+    assert team_router.team_claim(take)["ok"] and not team_router.team_claim(take)["ok"]   # one PC only
+    assert team_router.team_approved(token="tok") == {"bills": []}
+    team_router.team_typed(team_router.TypedPayload(token="tok", id=bid, ok=False, error="Holder is not in Tally"))
+    assert team_router.team_approved(token="tok")["bills"][0]["id"] == bid
+    team_router.team_claim(take)
+    assert team_router.team_typed(team_router.TypedPayload(token="tok", id=bid, ok=True, number="284"))["ok"]
+    mine = team_router.salesman_data(s["token"])["bills"][0]
+    assert (mine["status"], mine["tally_number"]) == ("done", "284")
+    with pytest.raises(HTTPException):
+        team_router.team_reject(take)
+
+
+def test_a_bill_a_pc_never_finished_is_offered_again(db):
+    s = _ravi(db)
+    team_router.salesman_duty(s["token"], team_router.DutyPayload(on=True))
+    bid = _bill(s, lines=[{"item": "Holder", "qty": 1, "rate": 5}])["id"]
+    team_router.team_approve(team_router.ApprovePayload(token="tok", id=bid))
+    team_router.team_claim(team_router.BillPayload(token="tok", id=bid))
+    db.t["salesman_bills"][0]["typing_at"] = "2026-01-01T00:00:00+00:00"
+    assert team_router.team_approved(token="tok")["bills"][0]["retry"] is True
+    assert team_router.team_claim(team_router.BillPayload(token="tok", id=bid))["ok"]
+
+
+def test_the_salesman_sees_bills_rates_and_items_of_their_parties_only(db):
+    s = _ravi(db)
+    db.t["bill_lines"] = [{"business_id": "b1", "client_id": "c1", "item_name": "Holder", "rate": 42, "invoice_date": "2026-12-01"}]
+    db.t["stock_items"] = [{"business_id": "b1", "name": "Holder", "unit": "pcs", "rate": 45, "active": True}]
+    p = team_router.salesman_party(s["token"], id="c1")
+    assert len(p["bills"]) == 1 and p["rates"] == {"Holder": 42.0}
+    assert team_router.salesman_items(s["token"])["items"][0]["name"] == "Holder"
+    with pytest.raises(HTTPException):
+        team_router.salesman_party(s["token"], id="c2")
+
+
+def test_the_agenda_is_planned_visits_then_promises_then_the_oldest_dues(db):
+    s = _ravi(db)
+    for i, (due, late) in enumerate([(900, 5), (800, 70)]):
+        db.t["clients"].append({"id": f"d{i}", "business_id": "b1", "name": f"D{i}", "salesman_id": s["id"]})
+        db.t["bills"].append({"business_id": "b1", "client_id": f"d{i}", "outstanding": due, "status": "overdue",
+                              "due_date": (dt.date.today() - dt.timedelta(days=late)).isoformat()})
+    day = team._today()
+    plan = lambda **k: team_router.team_plan(team_router.PlanPayload(token="tok", salesman_id=s["id"], **k))  # noqa: E731
+    plan(day=day.isoformat(), client_ids=["d0", "c2"], note="Old bill")                                      # c2 is not Ravi's
+    team.promises.create(db, "b1", "c1", kind="promise", hold_until=dt.datetime.now(dt.timezone.utc), promise_date=day)
+    got = lambda: [(a["client_id"], a["why"]) for a in team_router.salesman_data(s["token"])["agenda"]]       # noqa: E731
+    assert got() == [("d0", "plan"), ("c1", "promise"), ("d1", "late")]
+    team.log_visit(db, {"id": s["id"], "business_id": "b1", "name": "Ravi"}, "d0")                            # visited: off the list
+    assert got() == [("c1", "promise"), ("d1", "late")]
+    plan(day=day.isoformat(), client_ids=[])
+    assert db.t["salesman_plans"] == []
+    with pytest.raises(HTTPException):
+        plan(day="2020-01-01", client_ids=["d0"])
+
+
+def test_collected_money_waits_for_the_owner_on_the_team_page(db):
+    s = _ravi(db)
+    team.log_visit(db, {"id": s["id"], "business_id": "b1", "name": "Ravi"}, "c1", amount=700)
+    assert team_router.team_waiting(token="tok") == {"allowed": 10, "team": 1, "waiting": 1}
+    assert "Received</button>" in team_router._cash_html(team_router._cash_waiting(db, "b1"))
 
 
 def test_before_migration_073_nothing_breaks(db):
     db.missing = {"salesmen", "salesman_visits"}
     assert team.salesmen(db, "b1") == [] and team.day(db, "b1") == [] and team.by_token(db, "x" * 20) is None
     assert team.summary(db, "b1") == []
+    db.missing = {"salesman_bills", "salesman_plans"}
+    assert team_router.team_approved(token="tok") == {"bills": []}
 
 
 _NODE = shutil.which("node")
@@ -193,21 +322,28 @@ def _parses(js):
         return r.returncode == 0, r.stderr[:400]
 
 
-@pytest.mark.parametrize("plan", ["starter", "growth"])
+@pytest.mark.parametrize("plan", ["starter", "growth", "pro"])
 @pytest.mark.parametrize("lang", ["english", "hinglish", "hindi"])
 def test_team_page_renders(db, monkeypatch, plan, lang):
     monkeypatch.setattr(admin, "_all_parties", lambda d, b: [c for c in d.t["clients"] if c["business_id"] == b])
     db.t["businesses"][0]["plan"] = plan
-    if plan == "growth":
+    if plan != "starter":
         sid = team.add(db, "b1", 'Ravi "R" <b>', "9840011111")["id"]
         team.assign(db, "b1", sid, ["c1"])
-        team.log_visit(db, {"id": sid, "business_id": "b1", "name": "Ravi"}, "c1", amount=100, note="<x>")
+        ravi = {"id": sid, "business_id": "b1", "name": "Ravi"}
+        team.log_visit(db, ravi, "c1", amount=100, note="<x>")
+        for status in ("waiting", "approved"):
+            team_router.team_bills.create(db, ravi, db.t["clients"][0], [{"item": '1" <pipe>', "qty": 2, "rate": 9.5}], "<note>")
+            db.t["salesman_bills"][-1]["status"] = status
+        team.set_duty(db, ravi, True, 13.1, 80.2, keep_location=True)
     r = team_router.team_page(token="tok", lang=lang)
     text = r.body.decode()
     assert r.status_code == 200
-    if plan == "growth":
+    if plan != "starter":
         html_part = re.sub(r"<script.*?</script>", "", text, flags=re.S)
         assert "R\" <b>" not in html_part and "R&quot; &lt;b&gt;" in html_part and "&lt;x&gt;" in html_part and "₹100" in html_part
+        assert "&lt;pipe&gt;" in html_part and "<pipe>" not in html_part and "Bills to approve" in html_part
+        assert ("Where now" in html_part) == (plan == "pro")
     else:
         assert "Collect" in text and "/team/api/add" in text  # script is shared; the add form is not shown
     if _NODE:

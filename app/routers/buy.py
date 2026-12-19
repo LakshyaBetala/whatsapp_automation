@@ -25,8 +25,9 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 
 from app.config import settings
 from app.db import get_client
-from app.models import (ADDON_MESSAGES, ADDON_PRICE, PLAN_LABELS, PRICE_LAUNCH_MONTHLY, PRICE_LAUNCH_YEARLY, Plan,
-                        is_yearly, plan_limits)
+from app.models import (ADDON_MESSAGES, ADDON_PRICE, PLAN_LABELS, PRICE_LAUNCH_MONTHLY, PRICE_LAUNCH_YEARLY,
+                        PRICE_MAIL_MONTHLY, PRICE_MAIL_YEARLY, Plan, is_yearly, plan_limits)
+from app.services import mailer
 
 log = logging.getLogger(__name__)
 router = APIRouter(tags=["buy"])
@@ -34,6 +35,13 @@ router = APIRouter(tags=["buy"])
 PLANS = (Plan.starter, Plan.growth, Plan.pro)            # Lite, Collect, Recover
 SITE_ORIGINS = {"https://tryasva.com", "https://www.tryasva.com"}
 REF = re.compile(r"^[A-F0-9]{6}$")
+
+
+def on_sale() -> tuple[str, str]:
+    """(monthly, yearly) price lists sold now. The list whose Lite is e-mail only goes on sale by itself when
+    the mail service is set up: a plan that could send nothing is never sold."""
+    return ((PRICE_MAIL_MONTHLY, PRICE_MAIL_YEARLY) if mailer.configured()
+            else (PRICE_LAUNCH_MONTHLY, PRICE_LAUNCH_YEARLY))
 
 
 def yearly_price(plan: Plan, version: str = PRICE_LAUNCH_YEARLY) -> tuple[int, int, int]:
@@ -46,13 +54,14 @@ def yearly_price(plan: Plan, version: str = PRICE_LAUNCH_YEARLY) -> tuple[int, i
 
 @router.get("/api/prices")
 def prices(request: Request):
+    monthly, yearly = on_sale()
     body = {"gst_rate_pct": settings.gst_rate_pct,
             "addon": {"messages": ADDON_MESSAGES, "price": ADDON_PRICE},
             "plans": []}
     for p in PLANS:
-        base, gst, total = yearly_price(p)
-        mb, mg, mt = yearly_price(p, PRICE_LAUNCH_MONTHLY)
-        lim = plan_limits(p, PRICE_LAUNCH_YEARLY)
+        base, gst, total = yearly_price(p, yearly)
+        mb, mg, mt = yearly_price(p, monthly)
+        lim = plan_limits(p, yearly)
         body["plans"].append({"plan": p.value, "label": PLAN_LABELS[p], "price": base,
                               "gst": gst, "total": total, "messages": lim["messages"],
                               "debtors": lim["debtors"],
@@ -101,7 +110,8 @@ async def buy(request: Request):
     owner = form.get("owner_name", "")[:60]
 
     ref = secrets.token_hex(3).upper()
-    version = PRICE_LAUNCH_MONTHLY if form.get("period") == "monthly" else PRICE_LAUNCH_YEARLY
+    monthly, yearly = on_sale()
+    version = monthly if form.get("period") == "monthly" else yearly
     base, gst, total = yearly_price(plan, version)
     label = PLAN_LABELS[plan]
     every = "yearly" if is_yearly(version) else "monthly"

@@ -140,3 +140,36 @@ def test_accounts_save_checks_the_reply_email(monkeypatch):
         admin.admin_accounts_save(admin.AccountsPayload(token="t", reply_email="nope"))
     admin.admin_accounts_save(admin.AccountsPayload(token="t", reply_email=" Shop@Gmail.com ", email_reminders=False))
     assert saved == [{"reply_email": "shop@gmail.com", "email_reminders": False}]
+
+
+def test_a_plan_without_whatsapp_sends_the_same_message_by_mail(mail_on, monkeypatch):
+    """Lite on 2026-12b: 0 WhatsApp messages. The bill still reaches a customer with an address, PDF attached."""
+    from unittest.mock import MagicMock
+    from app.models import Plan
+    from app.services import whatsapp
+    db = MagicMock()
+    db.table().select().eq().limit().execute.return_value.data = [{"business_name": "Rishab Trading"}]
+    monkeypatch.setattr(whatsapp, "require_db", lambda: db)
+    monkeypatch.setattr(whatsapp, "_quota_row", lambda d, b: {"price_version": "2026-12by", "subscription_status": "active"})
+    async def denied(biz, plan, limit):
+        assert limit == 0
+        return {"allowed": False, "source": "none"}
+    monkeypatch.setattr(whatsapp, "_check_usage_and_increment", denied)
+    from app.services import subscription
+    monkeypatch.setattr(subscription, "free_pilot_active", lambda *a: False)
+    monkeypatch.setattr(mailer, "emails_for", lambda d, b: {"c1": "buyer@example.com"})
+    monkeypatch.setattr(mailer, "shops", lambda d, b: {})
+    def go(cid):
+        return asyncio.run(whatsapp.send_message(business_id="b1", to_number="", message_text="*Bill 279* <b>", plan=Plan.starter,
+                                                 client_id=cid, pdf_base64="JVBERg==", pdf_filename="279.pdf"))
+    r = go("c1")
+    assert r["sent"] and r["by"] == "email"
+    m = mail_on[0]["msg"]
+    assert m["Subject"] == "Bill from Rishab Trading" and [a.get_filename() for a in m.iter_attachments()] == ["279.pdf"]
+    assert "Bill 279 <b>" in m.get_body(("plain",)).get_content() and "&lt;b&gt;" in m.get_body(("html",)).get_content()
+    assert go("c2") == {"sent": False, "reason": "no_email"} and len(mail_on) == 1
+
+
+def test_ai_reads_do_not_stop_on_the_email_plan():
+    from app.services import ai_budget
+    assert ai_budget.monthly_limit({"plan": "starter", "price_version": "2026-12by"}) >= 300

@@ -198,6 +198,10 @@ async def send_message(
         quota = await _check_usage_and_increment(business_id, plan_for_limit, limit)
         if quota.get("allowed"):
             await _maybe_quota_alert(business_id, quota, limit, version)
+    if not quota.get("allowed") and limit == 0 and quota.get("source") != "owner":
+        # Lite by e-mail (price list 2026-12b): the same words, with the bill attached, go by mail.
+        from app.services import mailer
+        return await mailer.send_instead(db, business_id, client_id, message_text, pdf_base64, pdf_filename)
     if not quota.get("allowed"):
         log.warning("Plan limit reached for business %s - skipping send", business_id)
         db.table("messages").insert({

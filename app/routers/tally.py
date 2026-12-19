@@ -454,7 +454,8 @@ def orders_claim(payload: ClaimPayload):
     bid = str(payload.business_id)
     f = orders.flags(db, bid)
     rows = orders.claim_confirmed(db, bid) if f["tally_write"] else []
-    return {"enabled": f["enabled"], "orders": [orders.for_agent(r) for r in rows]}
+    from app.services import team        # a salesman picks items from the same list
+    return {"enabled": f["enabled"] or bool(team.salesmen(db, bid)), "orders": [orders.for_agent(r) for r in rows]}
 
 
 class OrderReportPayload(BaseModel):
@@ -727,6 +728,8 @@ async def sync_daybook(payload: TallySyncPayload, background_tasks: BackgroundTa
     receipts_processed = 0
     unmatched_parties = []
     errors = []
+    from app.services import plans
+    by_mail = plans.mail_reach(db, biz)   # e-mail plan: an address is enough, no WhatsApp number needed
     delivered = []   # voucher numbers actually sent - the agent cleans these PDFs up
     pdf_skipped = []  # exported PDFs we did NOT send + the reason (owner feedback)
 
@@ -840,14 +843,14 @@ async def sync_daybook(payload: TallySyncPayload, background_tasks: BackgroundTa
                 fresh = invoice_date >= date.today() - timedelta(days=35)
                 if v.pdf_base64 and already_sent:
                     pass  # sent before - silent, not a problem to report
-                elif v.pdf_base64 and not client.get("whatsapp_number"):
+                elif v.pdf_base64 and not (client.get("whatsapp_number") or client_id in by_mail):
                     pdf_skipped.append({"voucher": v.voucher_number,
                                         "reason": "this customer has no WhatsApp number in Tally - "
                                                   "add their mobile in Tally, then re-export"})
                 elif v.pdf_base64 and not fresh:
                     pdf_skipped.append({"voucher": v.voucher_number,
                                         "reason": "bill is older than 35 days - not sent automatically"})
-                elif v.pdf_base64 and not already_sent and fresh and client.get("whatsapp_number"):
+                elif v.pdf_base64 and not already_sent and fresh:
                     # Upload to Storage for the dashboard link (best-effort), but
                     # DELIVER using the base64 we already hold - so a storage
                     # hiccup can never stop the send. Mark delivered BEFORE the
@@ -867,7 +870,7 @@ async def sync_daybook(payload: TallySyncPayload, background_tasks: BackgroundTa
                         _generate_and_deliver, bill_row["id"], v.pdf_base64,
                         f"Invoice_{v.voucher_number}.pdf")
                     delivered.append(v.voucher_number)
-                elif (not v.pdf_base64 and is_new_bill and client.get("whatsapp_number")
+                elif (not v.pdf_base64 and is_new_bill and (client.get("whatsapp_number") or client_id in by_mail)
                       and bill_notices.is_fresh(invoice_date, date.today())):
                     # No exported PDF (the usual case): the bill still reaches the
                     # customer as a short text 5-10 minutes after this sync, merged

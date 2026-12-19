@@ -115,12 +115,26 @@ PLAN_LIMITS_LAUNCH_YEARLY: dict[Plan, dict[str, int]] = {
 PLAN_LIMITS_LAUNCH_MONTHLY: dict[Plan, dict[str, int]] = {
     **{p: {**v, "price": round(v["price"] / 11)} for p, v in PLAN_LIMITS_YEARLY.items()},  # 12 months for 11
     Plan.starter: {**PLAN_LIMITS_YEARLY[Plan.starter], "messages": 300, "price": 549}}
+# 2026-12b = Lite by e-mail only (0 WhatsApp messages), Collect with WhatsApp, Recover for a team of
+# salesmen. On sale once the mail service is set up (routers/buy.py on_sale); older shops keep their list.
+PRICE_MAIL_MONTHLY = "2026-12b"
+PRICE_MAIL_YEARLY = "2026-12by"
+
+
+def _mail_list(lite: int, collect: int, recover: int) -> dict[Plan, dict[str, int]]:
+    return {Plan.starter: {**PLAN_LIMITS[Plan.starter], "messages": 0, "price": lite},
+            Plan.growth: {**PLAN_LIMITS[Plan.growth], "messages": 1000, "price": collect},
+            Plan.pro: {**PLAN_LIMITS[Plan.pro], "messages": 2000, "price": recover},
+            Plan.max: {**PLAN_LIMITS[Plan.max]}}
+
+
 _PRICE_LISTS = {PRICE_YEARLY: PLAN_LIMITS_YEARLY, PRICE_LAUNCH_YEARLY: PLAN_LIMITS_LAUNCH_YEARLY,
-                PRICE_LAUNCH_MONTHLY: PLAN_LIMITS_LAUNCH_MONTHLY}
+                PRICE_LAUNCH_MONTHLY: PLAN_LIMITS_LAUNCH_MONTHLY,
+                PRICE_MAIL_YEARLY: _mail_list(4999, 7999, 9999), PRICE_MAIL_MONTHLY: _mail_list(499, 799, 999)}
 
 
 def is_yearly(price_version: str | None) -> bool:
-    return price_version in (PRICE_YEARLY, PRICE_LAUNCH_YEARLY)
+    return price_version in (PRICE_YEARLY, PRICE_LAUNCH_YEARLY, PRICE_MAIL_YEARLY)
 
 
 def messages_included(price_version: str | None) -> bool:

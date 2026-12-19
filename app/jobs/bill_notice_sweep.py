@@ -22,7 +22,7 @@ from app.services.templates import inr
 
 log = logging.getLogger(__name__)
 
-_FINAL_REASONS = {"limit_reached", "subscription_suspended", "not_on_whatsapp"}
+_FINAL_REASONS = {"limit_reached", "no_email", "subscription_suspended", "not_on_whatsapp"}
 RETRY = _dt.timedelta(minutes=10)
 
 
@@ -56,7 +56,8 @@ async def _send_group(db, business_id: str, client_id: str) -> None:
                .eq("id", client_id).limit(1).execute()).data or [None])[0]
     if not biz or biz.get("bill_notices") is False:
         return mark({"status": "skipped", "note": "bill notices off"})
-    if not client or not client.get("whatsapp_number"):
+    from app.services import plans
+    if not client or not (client.get("whatsapp_number") or client_id in plans.mail_reach(db, business_id)):
         return mark({"status": "skipped", "note": "no WhatsApp number"})
 
     bills = (db.table("bills").select("id, invoice_number, invoice_date, due_date, amount")

@@ -29,6 +29,7 @@ from app.models import Plan, plan_limits
 log = logging.getLogger(__name__)
 
 PER_CUSTOMER_DAY = 10
+MIN_READS = 300
 VOICE_PER_CUSTOMER_DAY = 3
 VOICE_MAX_BYTES = 200_000       # about a minute of a WhatsApp voice note (Opus)
 _voice: dict = {}
@@ -71,7 +72,8 @@ def monthly_limit(biz: dict) -> int:
         plan = Plan.pro if subs.free_pilot_active() else Plan(biz.get("plan") or "starter")
     except ValueError:
         plan = Plan.starter
-    return int(plan_limits(plan, biz.get("price_version"))["messages"])
+    # an e-mail plan has 0 WhatsApp messages but still reads bills and speech
+    return max(MIN_READS, int(plan_limits(plan, biz.get("price_version"))["messages"]))
 
 
 async def allow(business_id: str, client_id: Optional[str] = None) -> bool:

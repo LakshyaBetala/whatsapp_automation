@@ -589,6 +589,8 @@ async def run() -> None:
     from app.services import mailer
     mail_to = mailer.emails_for(db, businesses.keys())          # {client_id: email}; {} until set up
     mail_shops = mailer.shops(db, businesses.keys())
+    from app.services import plans
+    by_mail = plans.mail_only(db, businesses.keys())             # shops whose plan has no WhatsApp messages
 
     # ── Group bills per PARTY: one party = ONE consolidated message ───
     # (Before this rework a party with 3 open bills received 3 separate
@@ -783,9 +785,9 @@ async def run() -> None:
                 email = mail_to.get(client_id)
                 mail = (lambda: mailer.send_reminder(biz, mail_shops.get(biz_id, {}), client, email,
                                                      entry_bills, total, oldest_days))
-                if not client.get("whatsapp_number"):
+                if not client.get("whatsapp_number") or biz_id in by_mail:
                     if not email:
-                        log.info("Skipping %s - no WhatsApp number", client_name)
+                        log.info("Skipping %s - no WhatsApp number or e-mail", client_name)
                         continue
                     ok = await mail()                    # email only: same cadence, same markers
                 else:
