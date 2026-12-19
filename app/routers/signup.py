@@ -43,6 +43,7 @@ _CSS = """
  .code{font-size:clamp(2rem,11vw,3rem);font-weight:750;letter-spacing:.06em;text-align:center;margin:14px 0 6px;font-variant-numeric:tabular-nums;user-select:all}
  .wrap h2{font-size:1.16rem;letter-spacing:-.02em;margin:28px 0 10px}.wrap h3{font-size:1.08rem;margin:0 0 4px}
  .wrap ul{margin:8px 0 0;padding-left:20px;line-height:1.6}.bad{background:var(--late-bg);color:var(--late);border-radius:14px;padding:13px 15px;margin:0 0 14px}
+ .sub a{color:var(--accent)}.wrap .card+.card{margin-top:12px}
  .trap{position:absolute;left:-9999px}
 """
 

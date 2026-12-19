@@ -471,8 +471,8 @@ def _nav(active: str) -> str:
         f'<a class="hidem{" on" if p == active else ""}" href="{p}">{label}</a>'
         for p, label in NAV)
     return f"""<a class="promo" href="/pricing">
-  <span class="wrap"><span class="tag">14-day free trial</span>
-  Try the full ASVA free for 14 days, then from <b>Rs 699 a month</b>.
+  <span class="wrap"><span class="tag">15-day free trial</span>
+  Try the full ASVA free for 15 days.
   <span class="go">See plans &rarr;</span></span></a>
 <header class="nav"><div class="wrap"><div class="row">
   <a class="logo" href="/"><img class="mark" src="/logo.png" alt="ASVA logo" width="30" height="30">ASVA</a>

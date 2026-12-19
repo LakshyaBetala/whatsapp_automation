@@ -194,10 +194,11 @@ def download_voice_page():
   </div>
  </section>
  <section>
+  <style>.vfree{{max-width:62ch;margin:0 0 16px}}.vfree ul{{padding-left:20px;margin:0 0 12px}}</style>
   <div class="sechead"><h2>Free, and what comes with ASVA</h2></div>
   <p class="lede">The trial has everything, with {trial} bills a day by voice. When it ends you keep these free:</p>
-  {after_trial()}
-  <p>What you say to Tally Voice, what it answered, and a picture of Tally's screen when a step fails go to your ASVA account, so we can fix
+  <div class="vfree">{after_trial()}</div>
+  <p class="vfree">What you say to Tally Voice, what it answered, and a picture of Tally's screen when a step fails go to your ASVA account, so we can fix
     mistakes and teach it names. You can switch this off: the installer shows how.
     <a href="https://tryasva.com/privacy">Privacy policy</a></p>
  </section>
