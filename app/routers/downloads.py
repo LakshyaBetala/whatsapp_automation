@@ -94,6 +94,17 @@ def _newest_installer() -> str | None:
 
 
 def _latest_version() -> str:
+    """The published installer's version (updates/latest.yml, what the button serves). The app_releases row
+    is only a fallback: it was left at 1.8.1 while the feed went on to 2.2.10 (seen 19 Dec 2026)."""
+    try:
+        with open(_updates_path("latest.yml"), encoding="utf-8") as f:
+            for line in f:
+                if line.startswith("version:"):
+                    v = line.split(":", 1)[1].strip().strip('"\'')
+                    if v:
+                        return v
+    except OSError:
+        pass
     db = get_client()
     if db is not None:
         try:
@@ -244,7 +255,7 @@ def update_feed_file(name: str):
 def download_page(token: str = Query("")):
     from app.site import WA_TRY, page_shell
     ver = _latest_version()
-    p = _path("ASVA-Setup.exe")
+    p = _newest_installer() or _path("ASVA-Setup.exe")       # the exe /download/latest serves (the feed's)
     ready = os.path.exists(p)
     size = f"{os.path.getsize(p) / 1e6:.0f} MB" if ready else ""
     # The installer is public and carries no secret, so the button always works.

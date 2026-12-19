@@ -26,3 +26,9 @@ def test_beta_files_are_public_and_apart_from_the_main_ones(tmp_path, monkeypatc
     assert c.get("/download/TallyVoice-beta-install.ps1").status_code == 200
     assert c.get("/download/TallyVoice.zip").status_code == 404          # the main zip is a different file
     assert c.get("/download/../.env").status_code == 404
+
+def test_download_page_shows_the_published_installer_version(tmp_path, monkeypatch):
+    (tmp_path / "updates").mkdir()
+    (tmp_path / "updates" / "latest.yml").write_text("version: 2.2.10\nfiles:\n  - url: ASVA-Setup-2.2.10-b2.exe\n")
+    monkeypatch.setattr(downloads, "_updates_path", lambda name: str(tmp_path / "updates" / name))
+    assert downloads._latest_version() == "2.2.10"
