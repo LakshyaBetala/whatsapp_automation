@@ -22,8 +22,7 @@ from app.services import checkpoint, promises, whatsapp
 from app.services import subscription as subs
 from app.services import license as lic
 from app.services.templates import inr
-from app.jobs.reminder_sweep import (DEFAULT_CADENCE, IST, _already_sent,
-                                     _biz_hour, cadence_points, latest_reached_point)
+from app.jobs.reminder_sweep import IST, _biz_hour
 
 log = logging.getLogger(__name__)
 
@@ -31,64 +30,72 @@ MAX_LIST = 15   # keep the message readable; parties past this still get reminde
 
 
 async def _due_parties(db, biz: dict, today: date) -> list[dict]:
-    """Parties with a reminder due today for this business, ranked by amount x
-    days-overdue. Returns [{id, name, amount, days}]. Mirrors the sweep's
-    selection (a cadence point is reached and not already sent), minus the
-    send-hour/cap gating - so the preview is 'who is due today'."""
+    """Parties the sweep will remind today for this business, ranked as the sweep ranks them (biggest x oldest).
+    Returns [{id, name, amount, days}]. Uses the sweep's own per-party decision (party_due: one driving bill)
+    and the same skips: no number, off/excluded, a promise hold, the plan's debtor cap, the gap since the last
+    reminder, pay-day timing, the weekly off day / holidays, stale Tally, and the daily cap. Only the send hour
+    and the owner's own holds are not applied: this IS the list the owner holds from.
+    20 Dec 2026: it said "I plan to remind" far more parties than were then sent."""
+    from app.services import rhythm
+    from app.services import tally_freshness as fresh
+    from app.models import PLAN_LIMITS
+    from app.jobs.reminder_sweep import (_covered_parties, _daily_cap, _last_real_send, _party_priority,
+                                         party_due, party_repeat_days)
+    bid = biz["id"]
+    if not biz.get("send_on_holidays"):
+        off = biz.get("weekly_off_day")
+        if off is not None and today.weekday() == int(off):
+            return []
+        if today.isoformat() in [str(d) for d in (biz.get("blackout_dates") or [])]:
+            return []
+    try:
+        if bid in fresh.stale_ids(db, [bid]):
+            return []                                  # the sweep holds a shop on stale Tally figures
+    except Exception:
+        log.debug("freshness check failed - checkpoint goes on", exc_info=True)
     bills = (db.table("bills")
              .select("id, outstanding, status, due_date, invoice_date, client_id, "
                      "clients(id, name, whatsapp_number, reminders_enabled, excluded, credit_days, "
                      "reminder_anchor, created_at)")
              .in_("status", ["pending", "partial", "overdue"])
-             .eq("business_id", biz["id"]).execute()).data or []
-
+             .eq("business_id", bid).execute()).data or []
     parties: dict = {}
     for b in bills:
         parties.setdefault(b["client_id"],
                            {"client": b.get("clients") or {}, "bills": []})["bills"].append(b)
+    ordered = sorted(parties.items(), key=lambda kv: -_party_priority(kv[1]["bills"], today))
+    try:
+        dcap = int(PLAN_LIMITS[Plan(biz.get("plan") or "starter")]["debtors"])
+    except (ValueError, KeyError):
+        dcap = int(PLAN_LIMITS[Plan.starter]["debtors"])
+    covered = _covered_parties([((bid, cid), p) for cid, p in ordered], {bid: dcap})
+    promised = (promises.held_now(db, [bid]).get(bid, set()) if settings.enable_promise_capture else set())
+    pay_days = (rhythm.for_businesses(db, [bid], today) if settings.pay_day_timing else {})
+    last_send = _last_real_send(db, [bid], today)
+    cap = _daily_cap(biz, today)
 
     out: list[dict] = []
-    for cid, p in parties.items():
+    for cid, p in ordered:
         c = p["client"]
         if (not c.get("reminders_enabled", True) or c.get("excluded")
-                or not c.get("whatsapp_number")):
+                or not c.get("whatsapp_number") or cid in promised or (bid, cid) not in covered):
             continue
-        anchor = None
-        araw = c.get("reminder_anchor") or c.get("created_at")
-        if araw:
-            try:
-                anchor = date.fromisoformat(str(araw)[:10])
-            except (TypeError, ValueError):
-                anchor = None
-
-        total = Decimal(0)
-        oldest = 0
-        due_today = False
-        for bill in p["bills"]:
-            try:
-                inv = date.fromisoformat(str(bill["invoice_date"]))
-            except (TypeError, ValueError):
+        due = await party_due(biz, c, p["bills"], today)
+        if not due or not due["triggers"]:
+            continue
+        kinds = {k for _, _, k in due["triggers"]}
+        if "escalate" in kinds:
+            continue                                   # goes to the owner, not the customer
+        if "overdue" in kinds:
+            prev = last_send.get(cid)
+            if prev is not None and (today - prev).days < party_repeat_days(biz, c.get("credit_days")):
                 continue
-            due = date.fromisoformat(str(bill["due_date"])) if bill.get("due_date") else inv
-            total += Decimal(str(bill["outstanding"]))
-            oldest = max(oldest, (today - inv).days)
-            overdue_from = (anchor - inv).days if (anchor and anchor > due) else None
-            points = cadence_points(
-                cadence=biz.get("reminder_cadence") or DEFAULT_CADENCE,
-                repeat_days=biz.get("overdue_repeat_days") or 7,
-                max_repeats=biz.get("overdue_max_repeats") or 3,
-                credit_days=c.get("credit_days") or 30,
-                due_offset=(due - inv).days,
-                overdue_from=overdue_from,
-            )
-            ap = latest_reached_point(points, (today - inv).days)
-            if ap and not await _already_sent(bill["id"], ap[0]):
-                due_today = True
-        if due_today and total > 0 and total >= settings.min_reminder_amount:   # as the sweep
-            out.append({"id": cid, "name": c.get("name") or "Customer",
-                        "amount": float(total), "days": oldest})
-
-    out.sort(key=lambda x: x["amount"] * (x["days"] + 1), reverse=True)
+        if cid in pay_days and rhythm.should_wait(pay_days[cid], today):
+            continue
+        out.append({"id": cid, "name": c.get("name") or "Customer",
+                    "amount": float(due["total"]), "days": due["oldest_days"]})
+        if cap > 0 and len(out) >= cap:
+            break                                      # the rest carry to the next days, as the sweep drips them
     return out
 
 
@@ -149,7 +156,8 @@ async def run() -> None:
     biz_rows = (db.table("businesses")
                 .select("id, business_name, whatsapp_number, plan, reminders_enabled, "
                         "reminder_cadence, reminder_hour, overdue_repeat_days, "
-                        "overdue_max_repeats, plan_expires_on, checkpoint_date, last_seen")
+                        "overdue_max_repeats, plan_expires_on, checkpoint_date, last_seen, "
+                        "weekly_off_day, send_on_holidays, blackout_dates, created_at")
                 .eq("reminders_enabled", True).execute()).data or []
 
     for biz in biz_rows:

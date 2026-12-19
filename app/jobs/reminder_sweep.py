@@ -422,6 +422,79 @@ def _mark_overdue(db, today: date) -> None:
         log.exception("Overdue flip failed - sweep continues")
 
 
+async def party_due(biz: dict, client: dict, bills: list, today: date) -> dict | None:
+    """The sweep's own decision for one party, before any hold or cap: its open bills, total, oldest age and the
+    cadence points due today ({triggers, bills, total, oldest_days}); None under the reminder floor. The morning
+    checkpoint asks this same function, so "today I plan to remind" lists exactly who the sweep would send
+    (20 Dec 2026: it listed parties by ANY bill's point while the sweep follows one driving bill)."""
+    # Anchor: "the day you select a party, counting starts that day".
+    anchor = None
+    anchor_raw = client.get("reminder_anchor") or client.get("created_at")
+    if anchor_raw:
+        try:
+            anchor = date.fromisoformat(str(anchor_raw)[:10])
+        except (TypeError, ValueError):
+            anchor = None
+
+    # The party's schedule comes from ONE bill: the earliest due of its
+    # open bills. Every bill used to run its own curve, which for a
+    # party with ten bills meant ten overlapping tracks - PINEMA was
+    # queued for 27, 29 and 30 Oct, and a party still inside its credit
+    # period was worse (Omsakthi: 26, 27, 31 Oct, 3, 4 Nov).
+    #
+    # Thinning that with a party-level minimum gap looked right and was
+    # not: it also ate a single bill's own designed curve, cutting the
+    # five pre-due nudges to three (a 60-day term kept days 6, 30, 60
+    # and dropped 14 and 42). One driving bill keeps all five AND makes
+    # a collision impossible, because there is only ever one curve.
+    #
+    # Nothing is hidden by this. The message itemises every open bill
+    # under one total whichever bill triggered it, and a new bill still
+    # gets its own bill_notice when it is created.
+    entry_bills: list[dict] = []
+    total = Decimal(0)
+    oldest_days = 0
+    driver: tuple | None = None       # (due_date, invoice_date, bill)
+    for bill in sorted(bills, key=lambda b: str(b.get("invoice_date"))):
+        try:
+            invoice_date = date.fromisoformat(str(bill["invoice_date"]))
+        except (TypeError, ValueError):
+            continue
+        due_str = bill.get("due_date")
+        due_date = date.fromisoformat(str(due_str)) if due_str else invoice_date
+        entry_bills.append(bill)
+        total += Decimal(str(bill["outstanding"]))
+        oldest_days = max(oldest_days, (today - invoice_date).days)
+        if driver is None or due_date < driver[0]:
+            driver = (due_date, invoice_date, bill)
+
+    # Rounding and TDS leftovers are not worth a message to the customer.
+    if total < settings.min_reminder_amount:
+        return None
+
+    # Does the driving bill have a point due today that never went out?
+    triggers: list[tuple[dict, int, str]] = []   # (bill, day, kind)
+    if driver is not None:
+        due_date, invoice_date, bill = driver
+        overdue_from = None
+        if anchor and anchor > due_date:
+            overdue_from = (anchor - invoice_date).days
+        points = cadence_points(
+            cadence=biz.get("reminder_cadence") or DEFAULT_CADENCE,
+            repeat_days=biz.get("overdue_repeat_days") or 7,
+            max_repeats=biz.get("overdue_max_repeats") or 3,
+            credit_days=client.get("credit_days") or 30,
+            due_offset=(due_date - invoice_date).days,
+            overdue_from=overdue_from,
+        )
+        applicable = latest_reached_point(points, (today - invoice_date).days)
+        if applicable is not None:
+            day, kind = applicable
+            if not await _already_sent(bill["id"], day):
+                triggers.append((bill, day, kind))
+    return {"triggers": triggers, "bills": entry_bills, "total": total, "oldest_days": oldest_days}
+
+
 async def run() -> None:
     """Scheduled at 10 AM IST daily. Sweep all open bills and send reminders."""
     db = require_db()
@@ -616,73 +689,12 @@ async def run() -> None:
             if now_hour < bh:
                 continue
 
-            # Anchor: "the day you select a party, counting starts that day".
-            anchor = None
-            anchor_raw = client.get("reminder_anchor") or client.get("created_at")
-            if anchor_raw:
-                try:
-                    anchor = date.fromisoformat(str(anchor_raw)[:10])
-                except (TypeError, ValueError):
-                    anchor = None
-
-            # The party's schedule comes from ONE bill: the earliest due of its
-            # open bills. Every bill used to run its own curve, which for a
-            # party with ten bills meant ten overlapping tracks - PINEMA was
-            # queued for 27, 29 and 30 Oct, and a party still inside its credit
-            # period was worse (Omsakthi: 26, 27, 31 Oct, 3, 4 Nov).
-            #
-            # Thinning that with a party-level minimum gap looked right and was
-            # not: it also ate a single bill's own designed curve, cutting the
-            # five pre-due nudges to three (a 60-day term kept days 6, 30, 60
-            # and dropped 14 and 42). One driving bill keeps all five AND makes
-            # a collision impossible, because there is only ever one curve.
-            #
-            # Nothing is hidden by this. The message itemises every open bill
-            # under one total whichever bill triggered it, and a new bill still
-            # gets its own bill_notice when it is created.
-            entry_bills: list[dict] = []
-            total = Decimal(0)
-            oldest_days = 0
-            driver: tuple | None = None       # (due_date, invoice_date, bill)
-            for bill in sorted(p["bills"], key=lambda b: str(b.get("invoice_date"))):
-                try:
-                    invoice_date = date.fromisoformat(str(bill["invoice_date"]))
-                except (TypeError, ValueError):
-                    continue
-                due_str = bill.get("due_date")
-                due_date = date.fromisoformat(str(due_str)) if due_str else invoice_date
-                entry_bills.append(bill)
-                total += Decimal(str(bill["outstanding"]))
-                oldest_days = max(oldest_days, (today - invoice_date).days)
-                if driver is None or due_date < driver[0]:
-                    driver = (due_date, invoice_date, bill)
-
-            # Rounding and TDS leftovers are not worth a message to the customer.
-            if total < settings.min_reminder_amount:
-                skipped += 1
+            due = await party_due(biz, client, p["bills"], today)
+            if due is None:
+                skipped += 1               # under the reminder floor
                 continue
-
-            # Does the driving bill have a point due today that never went out?
-            triggers: list[tuple[dict, int, str]] = []   # (bill, day, kind)
-            if driver is not None:
-                due_date, invoice_date, bill = driver
-                overdue_from = None
-                if anchor and anchor > due_date:
-                    overdue_from = (anchor - invoice_date).days
-                points = cadence_points(
-                    cadence=biz.get("reminder_cadence") or DEFAULT_CADENCE,
-                    repeat_days=biz.get("overdue_repeat_days") or 7,
-                    max_repeats=biz.get("overdue_max_repeats") or 3,
-                    credit_days=client.get("credit_days") or 30,
-                    due_offset=(due_date - invoice_date).days,
-                    overdue_from=overdue_from,
-                )
-                applicable = latest_reached_point(points, (today - invoice_date).days)
-                if applicable is not None:
-                    day, kind = applicable
-                    if not await _already_sent(bill["id"], day):
-                        triggers.append((bill, day, kind))
-
+            triggers, entry_bills, total, oldest_days = (due["triggers"], due["bills"], due["total"],
+                                                         due["oldest_days"])
             if not triggers or not entry_bills:
                 continue
 

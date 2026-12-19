@@ -90,7 +90,7 @@ _MOBILE_WRITE_ALLOWED = {
     "/m/api/pick", "/m/api/bill", "/m/api/letter", "/m/api/letter/send",
     "/m/api/pending/confirm", "/m/api/pending/cancel", "/m/api/signal/dismiss",
     # The voice agent typed a claimed payment into Tally's own Receipt screen: mark it posted, never post again.
-    "/m/api/pending/booked", "/m/api/voice/ai", "/m/api/voice/log",
+    "/m/api/pending/booked", "/m/api/voice/ai", "/m/api/voice/log", "/m/api/voice/memory",
     # The voice agent's "bhej do": send a synced Tally bill to its customer now (the owner said yes first).
     "/m/api/bill/send",
     "/m/api/hold", "/m/api/photo-bill", "/m/api/photo-bill/save",
@@ -318,7 +318,8 @@ def test_phone_app_javascript_parses():
 
 
 # Routes whose caller is the Tally Voice agent on the shop PC (voicedesk/asva.py), not a phone screen.
-_CALLED_BY_VOICE_AGENT = {"/m/api/pending/booked", "/m/api/bill/send", "/m/api/voice/ai", "/m/api/voice/log"}
+_CALLED_BY_VOICE_AGENT = {"/m/api/pending/booked", "/m/api/bill/send", "/m/api/voice/ai", "/m/api/voice/log",
+                          "/m/api/voice/memory"}
 
 
 def test_every_write_action_has_a_screen_that_calls_it():

@@ -82,6 +82,28 @@ def small_balance_note(db, business_id: str) -> str:
             f"{shown}{more}. If it is rounding or TDS, clear it in Tally.")
 
 
+def todays_bills(rows: list[dict]) -> list[dict]:
+    """One row per real bill. A bill arrives twice: from the voucher sync (keyed by its voucher number) and from
+    the outstanding snapshot (keyed "TB-<client>-<bill ref>"), both dated the day it was made, so counting rows
+    said 10 bills on a day Tally had 5 (RISHAB TRADING, 19 Dec 2026). A snapshot row is kept only when no voucher
+    row of the same party carries its bill ref or its amount; carried-forward lumps (LB-/OB-) are no new bills."""
+    real = [r for r in rows if not str(r.get("tally_voucher_number") or "").startswith(("TB-", "LB-", "OB-"))]
+    spare = list(real)
+    out = list(real)
+    for r in rows:
+        key = str(r.get("tally_voucher_number") or "")
+        if not key.startswith("TB-"):
+            continue
+        twin = next((v for v in spare if v.get("client_id") == r.get("client_id") and (
+            str(v.get("invoice_number") or "").strip().lower() == str(r.get("invoice_number") or "").strip().lower()
+            or abs(float(v.get("amount") or 0) - float(r.get("amount") or 0)) <= 1.0)), None)
+        if twin is not None:
+            spare.remove(twin)                 # the same bill, already counted
+        else:
+            out.append(r)                      # only the snapshot knows this one
+    return out
+
+
 async def _build_digest(business_id: str, business: dict) -> dict | None:
     """Build the 5 EOD metrics for one business.
 
@@ -96,12 +118,12 @@ async def _build_digest(business_id: str, business: dict) -> dict | None:
     # ── 1. Today's bills: COUNT + SUM(amount) ─────────────────────────
     bills_resp = (
         db.table("bills")
-        .select("amount")
+        .select("amount, client_id, invoice_number, tally_voucher_number")
         .eq("business_id", business_id)
         .eq("invoice_date", today_iso)
         .execute()
     )
-    bills_rows = bills_resp.data or []
+    bills_rows = todays_bills(bills_resp.data or [])
     bills_count = len(bills_rows)
     bills_total = sum(Decimal(str(b["amount"])) for b in bills_rows)
 
