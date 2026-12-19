@@ -944,8 +944,6 @@ async def _voice_hedged(body: dict, models: list):
 
 
 # ── Tally Voice plans (20 Dec 2026): a trial, then free (look-ups only) or with ASVA ────────
-from app.config import settings  # noqa: E402
-VOICE_TRIAL_DAYS = settings.trial_days
 VOICE_BILLS_A_DAY = {"trial": 10, "free": 0}         # bills made by voice; a paying shop has no cap
 VOICE_AI_FREE_PER_DAY = 30                         # a free shop's hearing calls; keeps its cost bounded
 _VOICE_FREE_INTENTS = "look-ups"                    # the agent decides what free means; the bill cap is counted here
@@ -968,34 +966,27 @@ def _voice_plan_data(biz_id) -> dict:
 
 def _voice_plan(biz_id, today=None) -> dict:
     """{"plan": paid | trial | free, "days_left", "bills_cap", "bills_left"}. A shop paying for ASVA has the voice
-    too. A shop in ASVA's own trial is in the voice trial. Otherwise the voice trial runs as long, from its first use.
+    too, a shop in its ASVA trial is in the voice trial, and everyone else is on the free plan: one trial per shop.
     plan.json {"override": "paid"} is set by hand (the founders' own shops)."""
-    import json
-    import os
     from app.services import subscription
     today = today or _dt.date.today()
     with _voice_plan_lock:
         d = _voice_plan_data(biz_id)
-        if not d.get("started"):
-            d["started"] = today.isoformat()
-            os.makedirs(_voice_log_dir(biz_id), exist_ok=True)
-            with open(_voice_plan_file(biz_id), "w", encoding="utf-8") as f:
-                json.dump(d, f)
     used = int((d.get("bills") or {}).get(today.isoformat(), 0))
     if d.get("override") == "paid":
         return {"plan": "paid", "days_left": None, "bills_cap": None, "bills_left": None}
     try:
         row = (require_db().table("businesses").select("plan_expires_on, subscription_status")
                .eq("id", biz_id).limit(1).execute().data or [{}])[0]
-    except Exception:
-        row = {}
+    except Exception:                                # could not look: never lock a paying shop over our own hiccup
+        return {"plan": "paid", "days_left": None, "bills_cap": None, "bills_left": None}
     status = subscription.live_status(row.get("plan_expires_on")) if row else "suspended"
     if row and status in ("active", "grace") and row.get("subscription_status") != "trial":
         return {"plan": "paid", "days_left": None, "bills_cap": None, "bills_left": None}
     if row and status in ("active", "grace"):
         left = subscription.days_left(row.get("plan_expires_on"), today)
     else:
-        left = VOICE_TRIAL_DAYS - (today - _dt.date.fromisoformat(d["started"])).days
+        left = 0
     plan = "trial" if left is None or left > 0 else "free"
     cap = VOICE_BILLS_A_DAY[plan]
     return {"plan": plan, "days_left": max(0, left) if left is not None else None,
@@ -1028,7 +1019,6 @@ async def api_voice_bill(p: _MVoiceBill):
         with _voice_plan_lock:
             d = _voice_plan_data(biz["id"])
             d["bills"] = {day: int((d.get("bills") or {}).get(day, 0)) + 1}     # today's count only
-            d.setdefault("started", day)
             os.makedirs(_voice_log_dir(biz["id"]), exist_ok=True)
             with open(_voice_plan_file(biz["id"]), "w", encoding="utf-8") as f:
                 json.dump(d, f)

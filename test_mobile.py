@@ -656,7 +656,7 @@ def test_voice_hedge_asks_the_second_model_when_the_first_is_slow_or_down(monkey
     assert asyncio.run(mobile._voice_hedged({}, ["down", "down"])) is None
 
 
-def test_voice_plan_paid_asva_trial_own_trial_then_free(monkeypatch, tmp_path):
+def test_voice_plan_paid_then_one_trial_then_free(monkeypatch, tmp_path):
     import datetime as dt
     from app.routers import mobile
     monkeypatch.setenv("ASVA_VOICE_LOGS", str(tmp_path))
@@ -667,11 +667,13 @@ def test_voice_plan_paid_asva_trial_own_trial_then_free(monkeypatch, tmp_path):
     assert plan({"plan_expires_on": ahead, "subscription_status": "active"})["plan"] == "paid"
     t = plan({"plan_expires_on": "2026-12-27", "subscription_status": "trial"})     # ASVA's own trial: its days
     assert t == {"plan": "trial", "days_left": 7, "bills_cap": 10, "bills_left": 10}
-    lapsed = {"plan_expires_on": behind, "subscription_status": "active"}           # no ASVA: 14 days from first use
-    assert plan(lapsed)["plan"] == "trial" and plan(lapsed, today + dt.timedelta(days=13))["days_left"] == 1
-    assert plan(lapsed, today + dt.timedelta(days=14)) == {"plan": "free", "days_left": 0, "bills_cap": 0,
+    lapsed = {"plan_expires_on": behind, "subscription_status": "suspended"}        # over: no second trial for voice
+    assert plan(lapsed) == {"plan": "free", "days_left": 0, "bills_cap": 0,
                                                            "bills_left": 0}
-    (tmp_path / "biz1" / "plan.json").write_text('{"started": "2026-01-01", "override": "paid"}')
+    monkeypatch.setattr(mobile, "require_db", lambda: None)                         # the database is down
+    assert mobile._voice_plan("biz1", today)["plan"] == "paid"
+    (tmp_path / "biz1").mkdir()
+    (tmp_path / "biz1" / "plan.json").write_text('{"override": "paid"}')
     assert plan(lapsed)["plan"] == "paid"                                           # set by hand
 
 
