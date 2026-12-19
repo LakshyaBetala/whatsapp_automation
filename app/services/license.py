@@ -52,7 +52,8 @@ def normalize_wa_number(raw: str) -> str:
 
 def create_business(db, *, owner_name: str, whatsapp_number: str,
                     business_name: Optional[str] = None, plan: str = "starter",
-                    months: float = 1, today: Optional[_dt.date] = None) -> dict:
+                    months: float = 1, today: Optional[_dt.date] = None,
+                    reserve_wa: bool = True) -> dict:
     """Onboard a new shop from the Command Center: insert the business row and
     mint its agent_token + licence key + first cycle. months=0 is the free
     trial: full features (Recover) for settings.trial_days; the trial-end
@@ -99,8 +100,10 @@ def create_business(db, *, owner_name: str, whatsapp_number: str,
     # starts. Sending still goes to the laptop until the owner actually scans -
     # mark_connected flips wa_transport - so this is additive and cannot
     # double-send.
+    # reserve_wa=False (public sign-up): each port is a running process on the
+    # server, so a stranger's form gets none until the owner asks to connect.
     bid = created.get("id")
-    if bid:
+    if bid and reserve_wa:
         try:
             from app.services import wa_server
             created["wa_port"] = wa_server.request_server(db, bid)

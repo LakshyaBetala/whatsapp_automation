@@ -157,7 +157,10 @@ def download_latest():
 def download_voice_page():
     """Tally Voice (beta), separate from ASVA: one command installs it (no admin) and it starts with Windows.
     Declared before /download/{name} so 'voice' is this page, not a file."""
+    from app.routers.mobile import VOICE_BILLS_A_DAY
+    from app.routers.signup import after_trial
     from app.site import WA_TRY, page_shell
+    trial = VOICE_BILLS_A_DAY["trial"]
     ready = os.path.exists(_path("TallyVoice-beta.zip"))
     cmd = 'powershell -ep bypass -c "irm https://app.tryasva.com/download/TallyVoice-beta-install.ps1 | iex"'
     if ready:
@@ -183,11 +186,20 @@ def download_voice_page():
    <div class="row"><div class="idx">1</div><div><h3>Run the command</h3>
      <p>Press Win+R, paste the command, press Enter. It installs for this Windows user only; no admin needed.</p></div></div>
    <div class="row"><div class="idx">2</div><div><h3>Link it to your shop</h3>
-     <p>If ASVA is on this PC it links itself; otherwise type your ASVA pairing code when asked.</p></div></div>
+     <p>If ASVA is on this PC it links itself; otherwise type your ASVA setup code when asked.
+       No code yet? <a href="/start">Start free and get one</a>.</p></div></div>
    <div class="row"><div class="idx">3</div><div><h3>Turn on Tally's connection</h3>
      <p>In TallyPrime: F1 Help &gt; Settings &gt; Connectivity: TallyPrime acts as Both, port 9000.
        Then hold Ctrl+Space and speak.</p></div></div>
   </div>
+ </section>
+ <section>
+  <div class="sechead"><h2>Free, and what comes with ASVA</h2></div>
+  <p class="lede">The trial has everything, with {trial} bills a day by voice. When it ends you keep these free:</p>
+  {after_trial()}
+  <p>What you say to Tally Voice, what it answered, and a picture of Tally's screen when a step fails go to your ASVA account, so we can fix
+    mistakes and teach it names. You can switch this off: the installer shows how.
+    <a href="https://tryasva.com/privacy">Privacy policy</a></p>
  </section>
 </div>"""
     return HTMLResponse(page_shell(

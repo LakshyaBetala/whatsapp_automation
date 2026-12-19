@@ -33,6 +33,8 @@ def plan_of(biz: dict) -> Plan:
 
 
 def feature(biz: dict, name: str):
+    if subs.live_status(biz.get("plan_expires_on")) == "suspended":      # the free tier after a trial or a lapsed plan
+        return type(FEATURES[Plan.starter][name])()
     return FEATURES[plan_of(biz)][name]
 
 

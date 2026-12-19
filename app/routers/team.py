@@ -528,7 +528,7 @@ def _salesman(token: str, work: bool = False):
     s = team.by_token(db, token)
     if not s:
         raise HTTPException(status_code=404, detail="gone")
-    biz = (db.table("businesses").select("id, business_name, plan").eq("id", s["business_id"])
+    biz = (db.table("businesses").select("id, business_name, plan, plan_expires_on").eq("id", s["business_id"])
            .limit(1).execute().data or [{}])[0]
     if not plans.feature(biz, "salesmen"):
         raise HTTPException(status_code=402, detail="The shop's plan no longer includes salesmen.")
