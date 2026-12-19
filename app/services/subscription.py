@@ -18,7 +18,7 @@ from typing import Optional
 from urllib.parse import quote
 
 from app.config import settings
-from app.models import PLAN_LABELS, PLAN_LIMITS, PRICE_YEARLY, Plan, plan_limits
+from app.models import PLAN_LABELS, PLAN_LIMITS, Plan, messages_included, plan_limits
 
 # Days of grace after expiry before suspension. Set once at startup from
 # ADMIN/config; "pay -> keep access, lapse -> short grace, then cut off".
@@ -78,7 +78,7 @@ def _plan_price(plan_value: Optional[str], price_version: Optional[str] = None) 
     except ValueError:
         plan = Plan.starter
     price = int(plan_limits(plan, price_version).get("price", 0))
-    if price_version == PRICE_YEARLY:
+    if messages_included(price_version):
         price = round(price * (100 + max(0, settings.gst_rate_pct)) / 100)
     return plan, price
 
@@ -96,7 +96,7 @@ def renewal_payment_line(plan_value: Optional[str], price_version: Optional[str]
     team = "".join(ch for ch in (settings.product_team_number or "") if ch.isdigit())
     base = (settings.public_base_url or "").rstrip("/")
     plan, price = _plan_price(plan_value, price_version)
-    v = f"&v={price_version}" if price_version == PRICE_YEARLY else ""
+    v = f"&v={price_version}" if messages_included(price_version) else ""
     lines: list[str] = []
     if upi and base:
         # Tappable https -> opens the UPI app with Rs <price> prefilled.

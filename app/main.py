@@ -157,31 +157,32 @@ def pay_page(plan: str = "pro", v: str = "", ref: str = ""):
     from urllib.parse import quote
     from fastapi.responses import HTMLResponse
     from app.config import settings
-    from app.models import PLAN_LABELS, PRICE_YEARLY
+    from app.models import PLAN_LABELS, is_yearly, messages_included
     from app.services.subscription import _plan_price
 
     from app.routers.buy import REF, yearly_price
     from app.services import upi as upi_svc
 
     _plan, price = _plan_price(plan, v)          # v = price list; yearly if "2026-11"
-    yearly = v == PRICE_YEARLY
+    yearly = is_yearly(v)
     label = PLAN_LABELS.get(_plan, _plan.value)
-    what = f"{label} plan, {'1 year' if yearly else '1 month'}"
+    period = '1 year' if yearly else '1 month'
+    what = f"{label} plan, {period}"
     ref = ref.strip().upper() if REF.match(ref.strip().upper()) else ""
     upi = (settings.operator_upi_id or "").strip()
     payee = (settings.operator_upi_name or "ASVA").strip()
     if not upi:
         return HTMLResponse("<p style='font-family:sans-serif;padding:24px'>"
                             "Payment is not set up yet. Please reply to us on WhatsApp to renew.</p>")
-    # Price, GST and total for a yearly plan: the same numbers the pricing page shows.
+    # Price, GST and total for a + GST list: the same numbers the pricing page shows.
     lines = ""
-    if yearly:
-        base, gst, total = yearly_price(_plan)
+    if messages_included(v):
+        base, gst, total = yearly_price(_plan, v)
         price = total
         gst_row = (f"<tr><td>GST {settings.gst_rate_pct}%</td><td>&#8377;{gst:,}</td></tr>" if gst else
                    "<tr><td colspan=2 class='n'>No GST is charged yet: Almmatix's GST "
                    "registration is in progress.</td></tr>")
-        lines = (f"<table class='sum'><tr><td>{escape(label)}, 1 year</td><td>&#8377;{base:,}</td></tr>"
+        lines = (f"<table class='sum'><tr><td>{escape(label)}, {period}</td><td>&#8377;{base:,}</td></tr>"
                  f"{gst_row}<tr class='t'><td>Total</td><td>&#8377;{total:,}</td></tr></table>")
     note = f"ASVA {label} {ref}" if ref else f"ASVA renewal ({_plan.value})"
     # Keep the VPA's @ and . raw - UPI apps expect the literal id in pa=.

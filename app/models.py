@@ -105,6 +105,29 @@ PLAN_LIMITS_YEARLY: dict[Plan, dict[str, int]] = {
     Plan.pro: {**PLAN_LIMITS[Plan.pro], "messages": 3000, "price": 14999},
     Plan.max: {**PLAN_LIMITS[Plan.max]},
 }
+# 2026-12 = the launch prices (20 Dec 2026): Lite Rs 549 a month or Rs 5,999 a year, + GST, 300 WhatsApp
+# messages a month included (with email reminders). New purchases only: every shop already on 2026-10 or
+# 2026-11 renews at its own price. Collect and Recover stay as on the yearly list.
+PRICE_LAUNCH_MONTHLY = "2026-12"
+PRICE_LAUNCH_YEARLY = "2026-12y"
+PLAN_LIMITS_LAUNCH_YEARLY: dict[Plan, dict[str, int]] = {
+    **PLAN_LIMITS_YEARLY, Plan.starter: {**PLAN_LIMITS_YEARLY[Plan.starter], "messages": 300, "price": 5999}}
+PLAN_LIMITS_LAUNCH_MONTHLY: dict[Plan, dict[str, int]] = {
+    **{p: {**v, "price": round(v["price"] / 11)} for p, v in PLAN_LIMITS_YEARLY.items()},  # 12 months for 11
+    Plan.starter: {**PLAN_LIMITS_YEARLY[Plan.starter], "messages": 300, "price": 549}}
+_PRICE_LISTS = {PRICE_YEARLY: PLAN_LIMITS_YEARLY, PRICE_LAUNCH_YEARLY: PLAN_LIMITS_LAUNCH_YEARLY,
+                PRICE_LAUNCH_MONTHLY: PLAN_LIMITS_LAUNCH_MONTHLY}
+
+
+def is_yearly(price_version: str | None) -> bool:
+    return price_version in (PRICE_YEARLY, PRICE_LAUNCH_YEARLY)
+
+
+def messages_included(price_version: str | None) -> bool:
+    """Lists that include a month's messages + GST + add-ons (everything after the 2026-10 monthly list)."""
+    return price_version in _PRICE_LISTS
+
+
 ADDON_MESSAGES = 1000
 ADDON_PRICE = 399             # + GST
 TRIAL_MESSAGE_CAP = 500       # the whole trial, on the yearly price list
@@ -115,7 +138,7 @@ OWNER_MESSAGE_TYPES = frozenset({MessageType.eod_digest, MessageType.owner_alert
 
 def plan_limits(plan: Plan, price_version: str | None = None) -> dict[str, int]:
     """A shop's limits and price. Unknown or missing version = the monthly list."""
-    return (PLAN_LIMITS_YEARLY if price_version == PRICE_YEARLY else PLAN_LIMITS)[plan]
+    return _PRICE_LISTS.get(price_version, PLAN_LIMITS)[plan]
 
 
 def price_text(plan: Plan, price_version: str | None = None) -> str:
@@ -123,7 +146,9 @@ def price_text(plan: Plan, price_version: str | None = None) -> str:
     price = int(plan_limits(plan, price_version).get("price", 0))
     if not price:
         return ""
-    return f"Rs {price:,} a year + GST" if price_version == PRICE_YEARLY else f"Rs {price:,} a month"
+    if is_yearly(price_version):
+        return f"Rs {price:,} a year + GST"
+    return f"Rs {price:,} a month + GST" if messages_included(price_version) else f"Rs {price:,} a month"
 
 # ── Trade categories -> default credit period ─────────────────────────────
 # Tally rarely carries a per-ledger credit period, so when it is missing ASVA

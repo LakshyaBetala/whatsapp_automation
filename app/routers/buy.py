@@ -25,7 +25,8 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 
 from app.config import settings
 from app.db import get_client
-from app.models import ADDON_MESSAGES, ADDON_PRICE, PLAN_LABELS, PRICE_YEARLY, Plan, plan_limits
+from app.models import (ADDON_MESSAGES, ADDON_PRICE, PLAN_LABELS, PRICE_LAUNCH_MONTHLY, PRICE_LAUNCH_YEARLY, Plan,
+                        is_yearly, plan_limits)
 
 log = logging.getLogger(__name__)
 router = APIRouter(tags=["buy"])
@@ -35,10 +36,10 @@ SITE_ORIGINS = {"https://tryasva.com", "https://www.tryasva.com"}
 REF = re.compile(r"^[A-F0-9]{6}$")
 
 
-def yearly_price(plan: Plan) -> tuple[int, int, int]:
-    """(price, GST, total) for a yearly plan. GST is 0 until GST_RATE_PCT is set,
-    which may only happen once Almmatix has its GSTIN."""
-    base = int(plan_limits(plan, PRICE_YEARLY)["price"])
+def yearly_price(plan: Plan, version: str = PRICE_LAUNCH_YEARLY) -> tuple[int, int, int]:
+    """(price, GST, total) on a + GST list (a year, or a month on the monthly one). GST is 0 until
+    GST_RATE_PCT is set, which may only happen once Almmatix has its GSTIN."""
+    base = int(plan_limits(plan, version)["price"])
     gst = round(base * settings.gst_rate_pct / 100)
     return base, gst, base + gst
 
@@ -50,10 +51,12 @@ def prices(request: Request):
             "plans": []}
     for p in PLANS:
         base, gst, total = yearly_price(p)
-        lim = plan_limits(p, PRICE_YEARLY)
+        mb, mg, mt = yearly_price(p, PRICE_LAUNCH_MONTHLY)
+        lim = plan_limits(p, PRICE_LAUNCH_YEARLY)
         body["plans"].append({"plan": p.value, "label": PLAN_LABELS[p], "price": base,
                               "gst": gst, "total": total, "messages": lim["messages"],
-                              "debtors": lim["debtors"]})
+                              "debtors": lim["debtors"],
+                              "monthly": {"price": mb, "gst": mg, "total": mt}})
     resp = JSONResponse(body)
     origin = request.headers.get("origin", "")
     if origin in SITE_ORIGINS:                       # a plain GET: no preflight needed
@@ -98,13 +101,16 @@ async def buy(request: Request):
     owner = form.get("owner_name", "")[:60]
 
     ref = secrets.token_hex(3).upper()
-    base, gst, total = yearly_price(plan)
+    version = PRICE_LAUNCH_MONTHLY if form.get("period") == "monthly" else PRICE_LAUNCH_YEARLY
+    base, gst, total = yearly_price(plan, version)
     label = PLAN_LABELS[plan]
-    title = f"New order {ref}: {label} Rs {total:,} - {business}"
-    body = (f"Plan: {label} ({plan.value}), yearly. Rs {base:,} + GST Rs {gst:,} = Rs {total:,}.\n"
+    every = "yearly" if is_yearly(version) else "monthly"
+    title = f"New order {ref}: {label} {every} Rs {total:,} - {business}"
+    body = (f"Plan: {label} ({plan.value}), {every}, price list {version}. "
+            f"Rs {base:,} + GST Rs {gst:,} = Rs {total:,}.\n"
             f"Business: {business}\nOwner: {owner or '-'}\nWhatsApp: +{phone}\n"
             f"They pay by UPI with the note 'ASVA {label} {ref}'. When it lands: create the shop, "
-            f"or POST /license/renew with plan={plan.value} for an existing one.")
+            f"or POST /license/renew with plan={plan.value} for an existing one; set price_version={version}.")
     db = get_client()
     try:
         if db is not None:
@@ -120,4 +126,4 @@ async def buy(request: Request):
     except Exception:
         log.exception("Order email failed for %s", ref)
     log.info("Order %s: %s Rs %s", ref, plan.value, total)
-    return RedirectResponse(f"/pay?plan={plan.value}&v={PRICE_YEARLY}&ref={ref}", status_code=303)
+    return RedirectResponse(f"/pay?plan={plan.value}&v={version}&ref={ref}", status_code=303)

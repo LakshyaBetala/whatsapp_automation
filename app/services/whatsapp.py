@@ -18,7 +18,7 @@ from app.config import settings
 from app.db import require_db
 from app.services import cloud_api
 from app.models import (ADDON_MESSAGES, ADDON_PRICE, OWNER_MESSAGE_TYPES, PLAN_LIMITS,
-                        PRICE_YEARLY, TRIAL_MESSAGE_CAP, Lang, MessageType, Plan, plan_limits)
+                        TRIAL_MESSAGE_CAP, Lang, MessageType, Plan, messages_included, plan_limits)
 
 log = logging.getLogger(__name__)
 
@@ -90,7 +90,7 @@ async def _maybe_quota_alert(business_id: str, quota: dict, limit: int,
                              price_version: Optional[str]) -> None:
     """Tell a yearly-list owner once at 80% and once at 100% of the month's
     messages. The counter moves by one under a row lock, so each mark is hit once."""
-    if price_version != PRICE_YEARLY or quota.get("source") != "plan" or limit <= 0:
+    if not messages_included(price_version) or quota.get("source") != "plan" or limit <= 0:
         return
     count = int(quota.get("count") or 0)
     if count not in (math.ceil(limit * 0.8), limit):
@@ -193,7 +193,7 @@ async def send_message(
         version = biz.get("price_version") if biz else None
         plan_for_limit = Plan.pro if subs.free_pilot_active() else plan
         limit = int(plan_limits(plan_for_limit, version)["messages"])
-        if version == PRICE_YEARLY and (biz or {}).get("subscription_status") == "trial":
+        if messages_included(version) and (biz or {}).get("subscription_status") == "trial":
             limit = _trial_limit(db, business_id, biz)
         quota = await _check_usage_and_increment(business_id, plan_for_limit, limit)
         if quota.get("allowed"):

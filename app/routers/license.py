@@ -19,7 +19,7 @@ from pydantic import BaseModel
 
 from app.config import settings
 from app.db import require_db
-from app.models import PRICE_YEARLY, Plan
+from app.models import Plan, is_yearly
 from app.services import i18n
 from app.services import license as lic
 from app.services import outbox
@@ -343,7 +343,7 @@ def renew(payload: RenewPayload):
     months = payload.months
     if months is None:
         months = (365 / settings.subscription_cycle_days
-                  if biz.get("price_version") == PRICE_YEARLY else 1)
+                  if is_yearly(biz.get("price_version")) else 1)
     if months <= 0 or months > 60:
         raise HTTPException(status_code=400, detail="months must be between 0 and 60")
 
