@@ -1489,6 +1489,9 @@ async function renderSetup(){
     + ((S.team || {}).allowed ? srow('Your salesmen', S.team.team
              ? 'Who is on duty, where they are, and the bills they made' : 'Give each one an app with only their parties',
            '<button class="btn" style="min-height:40px;padding:9px 13px" onclick="openTeam()">Open</button>') : '')
+    + srow('Your plan', 'What is used this month, and refills',
+           '<a class="btn" style="min-height:40px;padding:9px 13px" href="/admin/plan?app=1&token='
+           + encodeURIComponent(TOKEN) + '">Open</a>')
     + srow('Ask ASVA', 'Message the ASVA number on WhatsApp and someone answers',
            '<a class="btn" style="min-height:40px;padding:9px 13px" target="_blank" rel="noopener"'
            + ' href="https://wa.me/919344110272?text=' + encodeURIComponent('Hi, I need help with ASVA')

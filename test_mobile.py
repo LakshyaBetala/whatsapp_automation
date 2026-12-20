@@ -666,9 +666,11 @@ def test_voice_plan_paid_then_one_trial_then_free(monkeypatch, tmp_path):
         {"businesses": [dict(BIZ, **row)]})), mobile._voice_plan("biz1", day))[1]
     assert plan({"plan_expires_on": ahead, "subscription_status": "active"})["plan"] == "paid"
     t = plan({"plan_expires_on": "2026-12-27", "subscription_status": "trial"})     # ASVA's own trial: its days
+    talk = t.pop("talk")
+    assert talk["limit"] == 200 and talk["per"] == "day"
     assert t == {"plan": "trial", "days_left": 7, "bills_cap": 10, "bills_left": 10}
     lapsed = {"plan_expires_on": behind, "subscription_status": "suspended"}        # over: no second trial for voice
-    assert plan(lapsed) == {"plan": "free", "days_left": 0, "bills_cap": 0,
+    assert {k: v for k, v in plan(lapsed).items() if k != "talk"} == {"plan": "free", "days_left": 0, "bills_cap": 0,
                                                            "bills_left": 0}
     monkeypatch.setattr(mobile, "require_db", lambda: None)                         # the database is down
     assert mobile._voice_plan("biz1", today)["plan"] == "paid"
@@ -699,8 +701,7 @@ def test_voice_bills_are_counted_per_day_and_the_free_plan_hears_less(monkeypatc
         return {"candidates": []}
     monkeypatch.setattr(llm, "generate", fake_generate)
     monkeypatch.setattr(mobile, "_voice_ai_used", {})
-    monkeypatch.setattr(mobile, "_voice_free", {})
-    monkeypatch.setattr(mobile, "VOICE_AI_FREE_PER_DAY", 1)
+    monkeypatch.setattr(mobile, "VOICE_AI_PER_DAY", 1)
     body = {"contents": []}
     assert c.post("/m/api/voice/ai", json={"token": "tok-good", "body": body}).status_code == 200
     assert c.post("/m/api/voice/ai", json={"token": "tok-good", "body": body}).status_code == 429

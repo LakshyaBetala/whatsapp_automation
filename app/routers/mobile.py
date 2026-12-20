@@ -58,7 +58,7 @@ from __future__ import annotations
 import datetime as _dt
 from decimal import Decimal
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, BackgroundTasks, HTTPException, Query
 from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse
 from pydantic import BaseModel, Field
 
@@ -900,7 +900,36 @@ class _MVoicePart(BaseModel):
 VOICE_HEDGE_S = 2.0
 # shortcut: parts live in this process's memory (one uvicorn worker); move them to Redis if it ever runs more than one.
 _voice_clips: dict = {}
-_voice_free: dict = {}
+_voice_talk: dict = {}       # business -> (its spoken commands, read when)
+
+
+def _voice_talk_of(biz_id) -> dict | None:
+    """This shop's spoken commands, read again every 5 minutes (a refill or a newly paid plan shows by then)."""
+    import time
+    hit = _voice_talk.get(biz_id)
+    if not hit or time.monotonic() - hit[1] > 300:
+        hit = _voice_talk[biz_id] = (_voice_plan(biz_id).get("talk"), time.monotonic())
+    return hit[0]
+
+
+def _voice_spend(biz_id, talk: dict) -> str | None:
+    """Count one spoken command; gives what the owner should be told when this one crossed a mark."""
+    import time
+    from app.services import voice_quota
+    now = voice_quota.spend(require_db() if talk["per"] == "month" else None, biz_id, talk)
+    _voice_talk[biz_id] = (now, time.monotonic())
+    return voice_quota.notice(now) if now["used"] != talk["used"] else None
+
+
+async def _voice_count(biz_id, talk: dict) -> None:
+    import asyncio
+    from app.services import whatsapp
+    try:
+        said = await asyncio.to_thread(_voice_spend, biz_id, talk)
+        if said:
+            await whatsapp.notify_owner(biz_id, said, template_name="quota_alert")
+    except Exception:
+        log.exception("voice count or notice failed for %s", biz_id)
 
 
 def _voice_clip_take(biz_id, clip: str, n: int) -> bytes | None:
@@ -947,8 +976,8 @@ async def _voice_hedged(body: dict, models: list):
 
 
 # ── Tally Voice plans (20 Dec 2026): a trial, then free (look-ups only) or with ASVA ────────
-VOICE_BILLS_A_DAY = {"trial": 10, "free": 0}         # bills made by voice; a paying shop has no cap
-VOICE_AI_FREE_PER_DAY = 30                         # a free shop's hearing calls; keeps its cost bounded
+# Bills made by voice. A paying shop's bills are never capped, only how much it speaks (services/voice_quota.py).
+VOICE_BILLS_A_DAY = {"trial": 10, "free": 0}
 _VOICE_FREE_INTENTS = "look-ups"                    # the agent decides what free means; the bill cap is counted here
 _voice_plan_lock = __import__("threading").Lock()
 
@@ -968,10 +997,11 @@ def _voice_plan_data(biz_id) -> dict:
 
 
 def _voice_plan(biz_id, today=None) -> dict:
-    """{"plan": paid | trial | free, "days_left", "bills_cap", "bills_left"}. A shop paying for ASVA has the voice
+    """{"plan": paid | trial | free, "days_left", "bills_cap", "bills_left", "talk"}; talk = the spoken commands
+    (services/voice_quota.py), None = no limit. A shop paying for ASVA has the voice
     too, a shop in its ASVA trial is in the voice trial, and everyone else is on the free plan: one trial per shop.
     plan.json {"override": "paid"} is set by hand (the founders' own shops)."""
-    from app.services import subscription
+    from app.services import subscription, voice_quota
     today = today or _dt.date.today()
     with _voice_plan_lock:
         d = _voice_plan_data(biz_id)
@@ -985,7 +1015,8 @@ def _voice_plan(biz_id, today=None) -> dict:
         return {"plan": "paid", "days_left": None, "bills_cap": None, "bills_left": None}
     status = subscription.live_status(row.get("plan_expires_on")) if row else "suspended"
     if row and status in ("active", "grace") and row.get("subscription_status") != "trial":
-        return {"plan": "paid", "days_left": None, "bills_cap": None, "bills_left": None}
+        return {"plan": "paid", "days_left": None, "bills_cap": None, "bills_left": None,
+                "talk": voice_quota.monthly(require_db(), biz_id)}
     if row and status in ("active", "grace"):
         left = subscription.days_left(row.get("plan_expires_on"), today)
     else:
@@ -993,7 +1024,7 @@ def _voice_plan(biz_id, today=None) -> dict:
     plan = "trial" if left is None or left > 0 else "free"
     cap = VOICE_BILLS_A_DAY[plan]
     return {"plan": plan, "days_left": max(0, left) if left is not None else None,
-            "bills_cap": cap, "bills_left": max(0, cap - used)}
+            "bills_cap": cap, "bills_left": max(0, cap - used), "talk": voice_quota.daily(biz_id, plan)}
 
 
 @router.get("/api/voice/plan")
@@ -1058,12 +1089,12 @@ async def api_voice_part(p: _MVoicePart):
 
 
 @router.post("/api/voice/ai")
-async def api_voice_ai(p: _MVoiceAI):
+async def api_voice_ai(p: _MVoiceAI, later: BackgroundTasks):
     """One Gemini generateContent call for the voice agent (speech to text, a sentence it could not read, the screen),
     made with ASVA's own Google Cloud access. Not charged to the shop's WhatsApp AI allowance (that one messages the
     owner at 80%); the voice has its own daily cap."""
     import asyncio
-    from app.services import llm
+    from app.services import llm, voice_quota
     biz = await asyncio.to_thread(_voice_shop, p.token)
     if any(m not in _VOICE_MODELS for m in p.models or [p.model]):
         raise HTTPException(status_code=400, detail="unknown model")
@@ -1081,14 +1112,19 @@ async def api_voice_ai(p: _MVoiceAI):
         for part in slots:
             part["inline_data"]["data"] = audio
     key = (biz["id"], _dt.date.today())
-    if key not in _voice_free:                       # once a day per shop: is it on the free plan?
-        _voice_free[key] = (await asyncio.to_thread(_voice_plan, biz["id"]))["plan"] == "free"
-    if _voice_ai_used.get(key, 0) >= (VOICE_AI_FREE_PER_DAY if _voice_free[key] else VOICE_AI_PER_DAY):
+    talk = await asyncio.to_thread(_voice_talk_of, biz["id"])
+    voiced = any("audio" in str((part.get("inline_data") or {}).get("mime_type")) for c in body.get("contents", [])
+                 for part in c.get("parts", []))
+    if voiced and talk and talk["left"] <= 0:
+        raise HTTPException(status_code=429, detail="spoken commands used up")
+    if _voice_ai_used.get(key, 0) >= VOICE_AI_PER_DAY:
         raise HTTPException(status_code=429, detail="voice AI limit for today reached")
     _voice_ai_used[key] = _voice_ai_used.get(key, 0) + 1
     data = await _voice_hedged(body, _VOICE_ASK)
     if data is None:
         raise HTTPException(status_code=503, detail="AI not reachable")
+    if voiced and talk and voice_quota.spoke(data):
+        later.add_task(_voice_count, biz["id"], talk)        # after the answer has gone: nobody waits for the count
     return data
 
 

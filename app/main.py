@@ -18,7 +18,7 @@ from app import scheduler
 from app.config import settings
 from app import site
 from app.routers import (admin, buy, internal, bills, businesses, clients, downloads, eod,
-                         health, license, mobile, ops, pay, tally, signup, start, team, wa_connect, webhooks)
+                         health, license, mobile, ops, pay, plan, tally, signup, start, team, wa_connect, webhooks)
 
 logging.basicConfig(
     level=logging.INFO,
@@ -79,6 +79,7 @@ app.include_router(license.router)            # /license/heartbeat - server-auth
 app.include_router(ops.router)                # /ops - operator command center (health + subscriptions)
 app.include_router(mobile.router)             # /m - read-only mobile companion (PWA)
 app.include_router(pay.router)                # /pay/<token> - the customer's payment page
+app.include_router(plan.router)               # /admin/plan - what is used this month, and refills
 app.include_router(buy.router)                # /api/prices + /buy - buying a plan from tryasva.com/pricing
 app.include_router(wa_connect.router)         # /connect/whatsapp/<token> - Meta Embedded Signup v4
 app.include_router(downloads.router)          # /download - public software download page
@@ -160,10 +161,10 @@ def pay_page(plan: str = "pro", v: str = "", ref: str = ""):
     from urllib.parse import quote
     from fastapi.responses import HTMLResponse
     from app.config import settings
-    from app.models import PLAN_LABELS, is_yearly, messages_included
+    from app.models import PLAN_LABELS, REFILLS, is_yearly, messages_included
     from app.services.subscription import _plan_price
 
-    from app.routers.buy import REF, yearly_price
+    from app.routers.buy import REF, plus_gst, yearly_price
     from app.services import upi as upi_svc
 
     _plan, price = _plan_price(plan, v)          # v = price list; yearly if "2026-11"
@@ -171,6 +172,9 @@ def pay_page(plan: str = "pro", v: str = "", ref: str = ""):
     label = PLAN_LABELS.get(_plan, _plan.value)
     period = '1 year' if yearly else '1 month'
     what = f"{label} plan, {period}"
+    refill = REFILLS.get(plan)                   # from /admin/plan: its own price, bought once
+    if refill:
+        label, period, what = refill["label"], "once", refill["label"]
     ref = ref.strip().upper() if REF.match(ref.strip().upper()) else ""
     upi = (settings.operator_upi_id or "").strip()
     payee = (settings.operator_upi_name or "ASVA").strip()
@@ -179,15 +183,15 @@ def pay_page(plan: str = "pro", v: str = "", ref: str = ""):
                             "Payment is not set up yet. Please reply to us on WhatsApp to renew.</p>")
     # Price, GST and total for a + GST list: the same numbers the pricing page shows.
     lines = ""
-    if messages_included(v):
-        base, gst, total = yearly_price(_plan, v)
+    if refill or messages_included(v):
+        base, gst, total = plus_gst(refill["price"]) if refill else yearly_price(_plan, v)
         price = total
         gst_row = (f"<tr><td>GST {settings.gst_rate_pct}%</td><td>&#8377;{gst:,}</td></tr>" if gst else
                    "<tr><td colspan=2 class='n'>No GST is charged yet: Almmatix's GST "
                    "registration is in progress.</td></tr>")
         lines = (f"<table class='sum'><tr><td>{escape(label)}, {period}</td><td>&#8377;{base:,}</td></tr>"
                  f"{gst_row}<tr class='t'><td>Total</td><td>&#8377;{total:,}</td></tr></table>")
-    note = f"ASVA {label} {ref}" if ref else f"ASVA renewal ({_plan.value})"
+    note = f"ASVA {'refill' if refill else label} {ref}" if ref else f"ASVA renewal ({_plan.value})"
     # Keep the VPA's @ and . raw - UPI apps expect the literal id in pa=.
     link = (f"upi://pay?pa={quote(upi, safe='@._-')}&pn={quote(payee)}"
             f"&am={price}&cu=INR&tn={quote(note)}")
@@ -199,7 +203,7 @@ def pay_page(plan: str = "pro", v: str = "", ref: str = ""):
     if ref:
         wa = quote(f"Paid for ASVA {label}, order {ref}")
         after = (f"<div class='after'><b>Order {ref}</b><br>Paid? Send the screenshot on WhatsApp with "
-                 f"this order number and we switch your plan on the same working day.<br>"
+                 f"this order number and we {'add it' if refill else 'switch your plan on'} the same working day.<br>"
                  f"<a href='https://wa.me/919344110272?text={wa}'>Send it on WhatsApp</a></div>")
     html = f"""<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">

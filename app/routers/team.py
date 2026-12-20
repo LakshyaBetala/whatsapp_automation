@@ -213,7 +213,7 @@ function map(btn, la, ln) { const m = btn.closest('.sm').querySelector('.map'), 
 def team_page(token: str = Query(...), lang: str = Query("english"), app: int = Query(0)):
     biz = admin._biz_by_token(token)
     db = require_db()
-    limit = plans.feature(biz, "salesmen")
+    limit = plans.salesmen_allowed(db, biz)
     rows = team.summary(db, biz["id"])
     feed = team.day(db, biz["id"])
     who = {s["id"]: s["name"] for s in rows}
@@ -389,7 +389,7 @@ def team_add(p: AddPayload):
     db = require_db()
     if not p.name.strip():
         raise HTTPException(status_code=400, detail="name needed")
-    if len(team.salesmen(db, biz["id"])) >= plans.feature(biz, "salesmen"):
+    if len(team.salesmen(db, biz["id"])) >= plans.salesmen_allowed(db, biz):
         raise HTTPException(status_code=402, detail=f"upgrade to {plans.UPGRADE_FOR['salesmen']} for more salesmen")
     s = team.add(db, biz["id"], p.name, p.phone)
     return {"ok": True, "id": s.get("id"), "link": settings.public_base_url.rstrip("/") + "/s/" + s["token"]}

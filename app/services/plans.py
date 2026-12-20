@@ -47,6 +47,18 @@ def feature(biz: dict, name: str):
     return FEATURES[plan_of(biz)][name]
 
 
+def salesmen_allowed(db, biz: dict) -> int:
+    """The plan's salesmen plus the ones bought one by one (businesses.extra_salesmen, migration 075)."""
+    n = feature(biz, "salesmen")
+    if not n:
+        return 0
+    try:
+        row = (db.table("businesses").select("extra_salesmen").eq("id", biz["id"]).limit(1).execute().data or [{}])[0]
+    except Exception:                                    # before migration 075
+        return n
+    return n + int(row.get("extra_salesmen") or 0)
+
+
 def mail_only(db, business_ids) -> set:
     """Shops whose plan has no WhatsApp messages (Lite on 2026-12b) and no bought pack left."""
     if subs.free_pilot_active() or not business_ids:

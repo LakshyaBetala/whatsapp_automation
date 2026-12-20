@@ -26,7 +26,7 @@ from pydantic import BaseModel
 
 from app.config import settings
 from app.db import require_db
-from app.models import ADDON_MESSAGES, PLAN_LABELS, PLAN_LIMITS, Plan
+from app.models import REFILLS, PLAN_LABELS, PLAN_LIMITS, Plan
 from app.services import alerts, monitoring, whatsapp
 from app.services import subscription as subs
 
@@ -402,24 +402,35 @@ def ops_assistant_resume(payload: LeadResumePayload):
 class AddonPayload(BaseModel):
     admin_key: str
     business_id: str
-    packs: int = 1                   # each pack = ADDON_MESSAGES messages, Rs 399 + GST
+    packs: int = 1
+    item: str = "messages"           # a refill (models.REFILLS), or "salesman": packs = how many extra in all
 
 
 @router.post("/addon")
 def ops_addon(payload: AddonPayload):
-    """After an owner pays for add-on packs: add the messages. They are spent only
-    after the month's allowance and expire at the shop's renewal date."""
+    """After an owner pays: add a refill (spent only after the month's own number, good for a year), or set how
+    many salesmen they bought beyond the plan's."""
     if not _key_ok(payload.admin_key):
         raise HTTPException(status_code=401, detail="Invalid admin key")
-    if not 1 <= payload.packs <= 20:
+    if not (0 if payload.item == "salesman" else 1) <= payload.packs <= 20:
         raise HTTPException(status_code=400, detail="packs must be between 1 and 20")
     try:
         import uuid as _uuid
         business_id = str(_uuid.UUID(payload.business_id))
     except ValueError:
         raise HTTPException(status_code=400, detail="business_id must be a UUID")
-    data = require_db().rpc("add_message_addon", {
-        "p_business_id": business_id, "p_messages": payload.packs * ADDON_MESSAGES}).execute().data
+    db = require_db()
+    if payload.item == "salesman":
+        if not db.table("businesses").update({"extra_salesmen": payload.packs}).eq("id", business_id).execute().data:
+            raise HTTPException(status_code=404, detail="Business not found")
+        return {"ok": True, "extra_salesmen": payload.packs}
+    if payload.item not in REFILLS:
+        raise HTTPException(status_code=400, detail="unknown item")
+    n = payload.packs * REFILLS[payload.item]["count"]
+    data = (db.rpc("add_voice_addon", {"p_business_id": business_id, "p_count": n}) if payload.item == "voice" else
+            db.rpc("add_message_addon", {"p_business_id": business_id, "p_messages": n})).execute().data
+    from app.routers import mobile
+    mobile._voice_talk.pop(business_id, None)                # the shop can speak again at once
     row = (data[0] if isinstance(data, list) and data else data) or {}
     if not row:
         raise HTTPException(status_code=404, detail="Business not found")
@@ -1063,7 +1074,8 @@ function rowHtml(b){
       '<button class="btn" onclick="startTrial(\''+b.id+'\',\''+esc(b.name).replace(/\\/g,'')+'\')" title="Free trial on the full product, from today">Trial</button>'+
       '<button class="btn" onclick="renew(\''+b.id+'\',1)" title="Paid: add one month">+1 mo</button>'+
       '<button class="btn yr" onclick="renewYear(\''+b.id+'\',\''+esc(b.name).replace(/\\/g,'')+'\')" title="Paid: add twelve months">+1 yr</button>'+
-      '<button class="btn" onclick="renewUntil(\''+b.id+'\')" title="Access until an exact date">Date</button></td>'+
+      '<button class="btn" onclick="renewUntil(\''+b.id+'\')" title="Access until an exact date">Date</button>'+
+      '<button class="btn" onclick="refill(\''+b.id+'\',\''+esc(b.name).replace(/\\/g,'')+'\')" title="Paid: voice commands, messages or extra salesmen">Refill</button></td>'+
     '<td><button class="btn sus" onclick="suspend(\''+b.id+'\',\''+esc(b.name).replace(/\\/g,'')+'\')">Suspend</button></td>'+
     '<td><button class="btn" onclick="pairCode(\''+b.id+'\',\''+esc(b.name).replace(/\\/g,'')+'\')">Get code</button></td>'+
     '<td><button class="btn del" onclick="delBiz(\''+b.id+'\',\''+esc(b.name).replace(/\\/g,'')+'\')" title="Erase this shop and ALL its data - irreversible">Delete</button></td>'+
@@ -1083,6 +1095,14 @@ async function startTrial(id,name){
   if(!confirm('Start the free trial for "'+name+'" from today?\\n\\nThey get the full product (Recover) for 14 days, and the trial-end notice goes out on day 12 and day 14.'))return;
   const x=await post('/license/trial',{admin_key:KEY,business_id:id});
   flash(x.ok?('Trial running until '+x.j.until):(x.j.detail||'Could not start the trial')); load();
+}
+async function refill(id,name){
+  const w=(prompt('What did "'+name+'" pay for?\\n\\nvoice = 2,500 voice commands\\nmessages = 1,000 WhatsApp messages\\nsalesman = salesmen beyond the plan','voice')||'').trim().toLowerCase();
+  if(!w)return;
+  const n=parseInt(prompt(w==='salesman'?'How many extra salesmen in all? (0 takes them away)':'How many packs?','1'),10);
+  if(isNaN(n))return;
+  const x=await post('/ops/addon',{admin_key:KEY,business_id:id,item:w,packs:n});
+  flash(x.ok?('Added for '+name):(x.j.detail||'Could not add it')); load();
 }
 async function renewYear(id,name){
   if(!confirm('Renew "'+name+'" for a full year?\\n\\nTwelve months are added on top of whatever is left.'))return;

@@ -115,6 +115,12 @@ PLAN_LIMITS_LAUNCH_YEARLY: dict[Plan, dict[str, int]] = {
 PLAN_LIMITS_LAUNCH_MONTHLY: dict[Plan, dict[str, int]] = {
     **{p: {**v, "price": round(v["price"] / 11)} for p, v in PLAN_LIMITS_YEARLY.items()},  # 12 months for 11
     Plan.starter: {**PLAN_LIMITS_YEARLY[Plan.starter], "messages": 300, "price": 549}}
+# "voice" = spoken commands a month (services/voice_quota.py), on every list sold since 20 Dec 2026: about 300, 650
+# and 1,000 bills at 5 commands a bill. A list without it (the older shops') has no limit.
+VOICE_A_MONTH = {Plan.starter: 1500, Plan.growth: 3250, Plan.pro: 5000, Plan.max: 20000}
+for _list in (PLAN_LIMITS_LAUNCH_YEARLY, PLAN_LIMITS_LAUNCH_MONTHLY):
+    for _p, _n in VOICE_A_MONTH.items():
+        _list[_p] = {**_list[_p], "voice": _n}
 # 2026-12b = Lite by e-mail only (0 WhatsApp messages), Collect with WhatsApp, Recover for a team of
 # salesmen. On sale once the mail service is set up (routers/buy.py on_sale); older shops keep their list.
 PRICE_MAIL_MONTHLY = "2026-12b"
@@ -122,15 +128,14 @@ PRICE_MAIL_YEARLY = "2026-12by"
 
 
 def _mail_list(lite: int, collect: int, recover: int) -> dict[Plan, dict[str, int]]:
-    return {Plan.starter: {**PLAN_LIMITS[Plan.starter], "messages": 0, "price": lite},
-            Plan.growth: {**PLAN_LIMITS[Plan.growth], "messages": 1000, "price": collect},
-            Plan.pro: {**PLAN_LIMITS[Plan.pro], "messages": 2000, "price": recover},
-            Plan.max: {**PLAN_LIMITS[Plan.max]}}
+    own = {Plan.starter: {"messages": 0, "price": lite}, Plan.growth: {"messages": 1000, "price": collect},
+           Plan.pro: {"messages": 2000, "price": recover}, Plan.max: {}}
+    return {p: {**PLAN_LIMITS[p], **o, "voice": VOICE_A_MONTH[p]} for p, o in own.items()}
 
 
 _PRICE_LISTS = {PRICE_YEARLY: PLAN_LIMITS_YEARLY, PRICE_LAUNCH_YEARLY: PLAN_LIMITS_LAUNCH_YEARLY,
                 PRICE_LAUNCH_MONTHLY: PLAN_LIMITS_LAUNCH_MONTHLY,
-                PRICE_MAIL_YEARLY: _mail_list(4999, 7999, 9999), PRICE_MAIL_MONTHLY: _mail_list(499, 799, 999)}
+                PRICE_MAIL_YEARLY: _mail_list(4999, 6999, 9999), PRICE_MAIL_MONTHLY: _mail_list(499, 699, 999)}
 
 
 def is_yearly(price_version: str | None) -> bool:
@@ -144,6 +149,10 @@ def messages_included(price_version: str | None) -> bool:
 
 ADDON_MESSAGES = 1000
 ADDON_PRICE = 399             # + GST
+# Bought once, used after the month's own number, good for a year (migration 075).
+REFILLS = {"voice": {"label": "2,500 voice commands", "count": 2500, "price": 249},
+           "messages": {"label": "1,000 WhatsApp messages", "count": ADDON_MESSAGES, "price": ADDON_PRICE}}
+EXTRA_SALESMAN_PRICE = 99     # a month, + GST, on Collect and Recover
 TRIAL_MESSAGE_CAP = 500       # the whole trial, on the yearly price list
 # Owner-facing sends (from ASVA's own number) never count against a shop's allowance.
 OWNER_MESSAGE_TYPES = frozenset({MessageType.eod_digest, MessageType.owner_alert, MessageType.bot_reply,

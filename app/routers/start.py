@@ -56,7 +56,7 @@ def steps(db, biz: dict, token: str, app: int = 0) -> list[dict]:
         out.append({"key": "phone", "title": "ASVA on your phone", "done": None, "must": False, "href": "", "label": "",
                     "text": "Scan with your phone camera, then add it to the home screen. Keep this code private: it opens your shop.",
                     "qr": f"{settings.public_base_url.rstrip('/')}/m?{q}"})
-    limit = plans.feature(biz, "salesmen")
+    limit = plans.salesmen_allowed(db, biz)
     if limit:
         men = len(team.salesmen(db, bid))
         out.append({"key": "team", "title": "Salesmen", "done": True if men else None, "must": False,

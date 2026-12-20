@@ -25,9 +25,10 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 
 from app.config import settings
 from app.db import get_client
-from app.models import (ADDON_MESSAGES, ADDON_PRICE, PLAN_LABELS, PRICE_LAUNCH_YEARLY, Plan, is_yearly, plan_limits)
+from app.models import (ADDON_MESSAGES, ADDON_PRICE, EXTRA_SALESMAN_PRICE, PLAN_LABELS, PRICE_LAUNCH_YEARLY,
+                        REFILLS, Plan, is_yearly, plan_limits)
 from app.services import mailer  # noqa: F401  (tests switch it through this module)
-from app.services.plans import on_sale
+from app.services.plans import FEATURES, on_sale
 
 log = logging.getLogger(__name__)
 router = APIRouter(tags=["buy"])
@@ -40,9 +41,17 @@ REF = re.compile(r"^[A-F0-9]{6}$")
 def yearly_price(plan: Plan, version: str = PRICE_LAUNCH_YEARLY) -> tuple[int, int, int]:
     """(price, GST, total) on a + GST list (a year, or a month on the monthly one). GST is 0 until
     GST_RATE_PCT is set, which may only happen once Almmatix has its GSTIN."""
-    base = int(plan_limits(plan, version)["price"])
+    return plus_gst(int(plan_limits(plan, version)["price"]))
+
+
+def plus_gst(base: int) -> tuple[int, int, int]:
+    """(price, GST, total)."""
     gst = round(base * settings.gst_rate_pct / 100)
     return base, gst, base + gst
+
+
+def new_ref() -> str:
+    return secrets.token_hex(3).upper()
 
 
 @router.get("/api/prices")
@@ -50,6 +59,8 @@ def prices(request: Request):
     monthly, yearly = on_sale()
     body = {"gst_rate_pct": settings.gst_rate_pct,
             "addon": {"messages": ADDON_MESSAGES, "price": ADDON_PRICE},
+            "refills": [{"item": k, **r} for k, r in REFILLS.items()],
+            "extra_salesman": EXTRA_SALESMAN_PRICE,
             "plans": []}
     for p in PLANS:
         base, gst, total = yearly_price(p, yearly)
@@ -57,7 +68,8 @@ def prices(request: Request):
         lim = plan_limits(p, yearly)
         body["plans"].append({"plan": p.value, "label": PLAN_LABELS[p], "price": base,
                               "gst": gst, "total": total, "messages": lim["messages"],
-                              "debtors": lim["debtors"],
+                              "debtors": lim["debtors"], "voice": lim["voice"],
+                              "salesmen": FEATURES[p]["salesmen"],
                               "monthly": {"price": mb, "gst": mg, "total": mt}})
     resp = JSONResponse(body)
     origin = request.headers.get("origin", "")
@@ -102,7 +114,7 @@ async def buy(request: Request):
         return _problem("Write the 10-digit mobile number your shop uses on WhatsApp.")
     owner = form.get("owner_name", "")[:60]
 
-    ref = secrets.token_hex(3).upper()
+    ref = new_ref()
     monthly, yearly = on_sale()
     version = monthly if form.get("period") == "monthly" else yearly
     base, gst, total = yearly_price(plan, version)
@@ -114,6 +126,13 @@ async def buy(request: Request):
             f"Business: {business}\nOwner: {owner or '-'}\nWhatsApp: +{phone}\n"
             f"They pay by UPI with the note 'ASVA {label} {ref}'. When it lands: create the shop, "
             f"or POST /license/renew with plan={plan.value} for an existing one; set price_version={version}.")
+    record(ref, title, body)
+    log.info("Order %s: %s Rs %s", ref, plan.value, total)
+    return RedirectResponse(f"/pay?plan={plan.value}&v={version}&ref={ref}", status_code=303)
+
+
+def record(ref: str, title: str, body: str) -> None:
+    """An order for the operator: the Command Center's log and an email. Never fails the buyer."""
     db = get_client()
     try:
         if db is not None:
@@ -128,5 +147,3 @@ async def buy(request: Request):
         alerts.send_email(f"[ASVA order] {title}", body)
     except Exception:
         log.exception("Order email failed for %s", ref)
-    log.info("Order %s: %s Rs %s", ref, plan.value, total)
-    return RedirectResponse(f"/pay?plan={plan.value}&v={version}&ref={ref}", status_code=303)
