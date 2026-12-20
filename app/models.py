@@ -125,6 +125,11 @@ for _list in (PLAN_LIMITS_LAUNCH_YEARLY, PLAN_LIMITS_LAUNCH_MONTHLY):
 # salesmen. On sale once the mail service is set up (routers/buy.py on_sale); older shops keep their list.
 PRICE_MAIL_MONTHLY = "2026-12b"
 PRICE_MAIL_YEARLY = "2026-12by"
+# Those are the founder prices of Collect and Recover: for the first FOUNDER_SHOPS shops that pay (services/plans.py
+# on_sale), who keep them when they renew. After them the 2026-12c list is sold; Lite costs the same on both.
+PRICE_FULL_MONTHLY = "2026-12c"
+PRICE_FULL_YEARLY = "2026-12cy"
+FOUNDER_SHOPS = 50
 
 
 def _mail_list(lite: int, collect: int, recover: int) -> dict[Plan, dict[str, int]]:
@@ -135,11 +140,12 @@ def _mail_list(lite: int, collect: int, recover: int) -> dict[Plan, dict[str, in
 
 _PRICE_LISTS = {PRICE_YEARLY: PLAN_LIMITS_YEARLY, PRICE_LAUNCH_YEARLY: PLAN_LIMITS_LAUNCH_YEARLY,
                 PRICE_LAUNCH_MONTHLY: PLAN_LIMITS_LAUNCH_MONTHLY,
-                PRICE_MAIL_YEARLY: _mail_list(4999, 6999, 9999), PRICE_MAIL_MONTHLY: _mail_list(499, 699, 999)}
+                PRICE_MAIL_YEARLY: _mail_list(4999, 6999, 9999), PRICE_MAIL_MONTHLY: _mail_list(499, 699, 999),
+                PRICE_FULL_YEARLY: _mail_list(4999, 7999, 12999), PRICE_FULL_MONTHLY: _mail_list(499, 799, 1299)}
 
 
 def is_yearly(price_version: str | None) -> bool:
-    return price_version in (PRICE_YEARLY, PRICE_LAUNCH_YEARLY, PRICE_MAIL_YEARLY)
+    return price_version in (PRICE_YEARLY, PRICE_LAUNCH_YEARLY, PRICE_MAIL_YEARLY, PRICE_FULL_YEARLY)
 
 
 def messages_included(price_version: str | None) -> bool:

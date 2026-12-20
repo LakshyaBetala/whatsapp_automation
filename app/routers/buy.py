@@ -25,10 +25,10 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 
 from app.config import settings
 from app.db import get_client
-from app.models import (ADDON_MESSAGES, ADDON_PRICE, EXTRA_SALESMAN_PRICE, PLAN_LABELS, PRICE_LAUNCH_YEARLY,
-                        REFILLS, Plan, is_yearly, plan_limits)
+from app.models import (ADDON_MESSAGES, ADDON_PRICE, EXTRA_SALESMAN_PRICE, FOUNDER_SHOPS, PLAN_LABELS, PRICE_FULL_MONTHLY,
+                        PRICE_FULL_YEARLY, PRICE_LAUNCH_YEARLY, PRICE_MAIL_YEARLY, REFILLS, Plan, is_yearly, plan_limits)
 from app.services import mailer  # noqa: F401  (tests switch it through this module)
-from app.services.plans import FEATURES, on_sale
+from app.services.plans import FEATURES, founders_left, on_sale
 
 log = logging.getLogger(__name__)
 router = APIRouter(tags=["buy"])
@@ -71,6 +71,11 @@ def prices(request: Request):
                               "debtors": lim["debtors"], "voice": lim["voice"],
                               "salesmen": FEATURES[p]["salesmen"],
                               "monthly": {"price": mb, "gst": mg, "total": mt}})
+        if yearly == PRICE_MAIL_YEARLY:                  # the price once the founder places are gone
+            body["plans"][-1]["regular"] = {"price": plan_limits(p, PRICE_FULL_YEARLY)["price"],
+                                            "monthly": plan_limits(p, PRICE_FULL_MONTHLY)["price"]}
+    if yearly == PRICE_MAIL_YEARLY:
+        body["founder"] = {"left": founders_left(), "of": FOUNDER_SHOPS}
     resp = JSONResponse(body)
     origin = request.headers.get("origin", "")
     if origin in SITE_ORIGINS:                       # a plain GET: no preflight needed

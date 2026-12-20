@@ -54,6 +54,61 @@ def test_the_email_plan_goes_on_sale_only_when_mail_works(monkeypatch):
     assert [(p["price"], p["monthly"]["price"], p["messages"]) for p in got] == [(4999, 499, 0), (6999, 699, 1000), (9999, 999, 2000)]
 
 
+class _Paid:
+    """businesses, with n shops that paid at the founder prices; the filters it was asked with are kept."""
+    def __init__(self, n):
+        self.n, self.asked, self.rows = n, {}, []
+
+    def table(self, name):
+        return self
+
+    def select(self, *a, **k):
+        return self
+
+    def in_(self, col, v):
+        self.asked[col] = sorted(v)
+        return self
+
+    def eq(self, col, v):
+        self.asked[col] = v
+        return self
+
+    def limit(self, n):
+        return self
+
+    def execute(self):
+        if self.n is None:
+            raise RuntimeError("database down")
+        return type("R", (), {"count": self.n, "data": []})()
+
+
+def test_the_first_50_shops_pay_the_founder_price(monkeypatch):
+    from app.models import Plan, is_yearly, plan_limits
+    from app.services import plans
+    monkeypatch.setattr(buy.mailer, "configured", lambda: True)
+
+    def ask(n):
+        db = _Paid(n)
+        monkeypatch.setattr(plans, "get_client", lambda: db)
+        plans._left["at"] = float("-inf")
+        return db, client.get("/api/prices").json()
+    monkeypatch.setitem(plans._left, "n", 50)
+    db, got = ask(49)
+    assert db.asked == {"price_version": ["2026-12b", "2026-12by"], "plan": ["growth", "pro"], "subscription_status": "active"}
+    assert got["founder"] == {"left": 1, "of": 50}
+    assert [(p["price"], p["regular"]["price"], p["regular"]["monthly"]) for p in got["plans"]] == [
+        (4999, 4999, 499), (6999, 7999, 799), (9999, 12999, 1299)]
+    _, got = ask(50)
+    assert "founder" not in got and [(p["price"], p["monthly"]["price"]) for p in got["plans"]] == [
+        (4999, 499), (7999, 799), (12999, 1299)]
+    assert plans.on_sale() == ("2026-12c", "2026-12cy") and is_yearly("2026-12cy") and not is_yearly("2026-12c")
+    assert plan_limits(Plan.pro, "2026-12by")["price"] == 9999                      # a founder renews at their price
+    assert {k: v for k, v in plan_limits(Plan.pro, "2026-12cy").items() if k != "price"} == {
+        k: v for k, v in plan_limits(Plan.pro, "2026-12by").items() if k != "price"}
+    _, got = ask(None)                                                              # not counted: the last number stands
+    assert got["plans"][1]["price"] == 7999
+
+
 def _buy(form, **kw):
     db = MagicMock()
     with patch.object(buy, "get_client", return_value=db), \
