@@ -52,6 +52,21 @@ def on_duty(s: dict) -> bool:
     return bool(s.get("on_duty")) and str(s.get("duty_at") or "") >= _day_start_utc(_today())
 
 
+# What the owner lets each salesman do; all on unless switched off (migration 076's salesmen.perms).
+PERMS = {"dues": True, "collect": True, "bills": True, "rates": True}
+
+
+def can(s: dict) -> dict:
+    return {**PERMS, **{k: bool(v) for k, v in (s.get("perms") or {}).items() if k in PERMS}}
+
+
+def set_perms(db, business_id: str, s: dict, change: dict) -> dict:
+    """Switch some of a salesman's permissions; the rest stay as they were."""
+    perms = {**can(s), **{k: bool(v) for k, v in change.items() if k in PERMS}}
+    db.table("salesmen").update({"perms": perms}).eq("id", s["id"]).eq("business_id", business_id).execute()
+    return perms
+
+
 def _place(lat, lng) -> dict:
     """{lat, lng} rounded to about a metre, or {} when it is not a real position."""
     try:

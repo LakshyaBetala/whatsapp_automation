@@ -235,12 +235,13 @@ const hd = (t, b) => '<div class="hd"><h2>' + t + '</h2>' + (b || '') + '</div>'
 const none = (icon, b, t) => '<div class="panel"><div class="none">' + I[icon] + '<b>' + b + '</b>' + (t || '') + '</div></div>';
 const searchBar = (id, ph, fn) => '<label class="find" style="margin-bottom:0">' + I.find + '<input type="search" id="' + id + '" aria-label="' + ph + '" placeholder="' + ph + '" autocomplete="off" oninput="' + fn + '"></label>';
 const chips = (list, cur, fn) => '<div class="chips">' + list.map(([k, t]) => '<button class="' + (k === cur ? 'on' : '') + '" aria-pressed="' + (k === cur) + '" onclick="' + fn + '(\'' + k + '\')">' + t + '</button>').join('') + '</div>';
-const state = p => p.due <= 0 ? 'paid' : p.late_days > 30 ? 'late' : p.late_days ? 'due' : 'n';
+const can = k => !D.can || D.can[k] !== false;
+const state = p => !can('dues') ? 'n' : p.due <= 0 ? 'paid' : p.late_days > 30 ? 'late' : p.late_days ? 'due' : 'n';
 const initials = n => esc(n.split(/[^A-Za-z0-9\u0900-\u097F]+/).filter(Boolean).slice(0, 2).map(w => w[0].toUpperCase()).join(''));
 const party1 = id => D.parties.find(x => x.id === id);
 function dock() {
   const n = D.agenda.filter(a => a.why !== 'late' && a.day <= D.day).length;
-  $('dock').innerHTML = '<div>' + [['home', 'Home'], ['agenda', 'Agenda'], ['new', 'New bill'], ['parties', 'Parties'], ['bills', 'Bills']].map(([k, t]) =>
+  $('dock').innerHTML = '<div>' + [['home', 'Home'], ['agenda', 'Agenda'], ['new', 'New bill'], ['parties', 'Parties'], ['bills', 'Bills']].filter(([k]) => can('bills') || !['new', 'bills'].includes(k)).map(([k, t]) =>
     '<button class="' + (k === 'new' ? 'plus ' : '') + (TAB === k ? 'on' : '') + '"' + (TAB === k ? ' aria-current="page"' : '') + ' onclick="goTab(\'' + k + '\')">' +
     (k === 'new' ? '<span>' + I.plus + '</span>' : I[k]) + t + (k === 'agenda' && n ? '<i>' + n + '</i>' : '') + '</button>').join('') + '</div>';
 }
@@ -267,7 +268,7 @@ function hHome() {
   put('<div class="brand"><img src="/logo.png" alt=""><div class="wm">ASVA<small>' + esc(D.shop) + '</small></div><button class="me" aria-label="You and themes" onclick="openYou()">' + initials(D.name) + '</button></div>' +
     '<div class="day num"><div class="big"><b>' + inr(got) + '</b><span>collected today</span></div><div class="sm"><b>' + D.today.length + '</b><span>visits</span></div><div class="sm"><b>' + D.bills.filter(b => b.today).length + '</b><span>bills</span></div></div>' +
     '<button class="duty ' + (D.on ? 'on' : '') + '" id="duty" role="switch" aria-label="Duty" aria-checked="' + !!D.on + '" onclick="flip()"><span class="knob">' + TICK + '</span><span class="tx">' + dutyText() + '</span></button>',
-    '<div class="quick ' + (D.on ? '' : 'off') + '">' + [['collect', 'cash', 'Got payment'], ['bill', 'bills', 'New bill'], ['visit', 'visit', 'Visited']].map(([k, i, t]) => '<button onclick="quick(\'' + k + '\')"><span>' + I[i] + '</span>' + t + '</button>').join('') +
+    '<div class="quick ' + (D.on ? '' : 'off') + '">' + [['collect', 'cash', 'Got payment'], ['bill', 'bills', 'New bill'], ['visit', 'visit', 'Visited']].filter(([k]) => can(k === 'bill' ? 'bills' : k)).map(([k, i, t]) => '<button onclick="quick(\'' + k + '\')"><span>' + I[i] + '</span>' + t + '</button>').join('') +
     '<button onclick="goTab(\'parties\')"><span>' + I.parties + '</span>Parties</button></div>' +
     hd('Your route today', now.length > 4 ? '<button onclick="goTab(\'agenda\')">All ' + now.length + '</button>' : '') +
     (all ? '<div class="prog" role="img" aria-label="' + done + ' of ' + all + ' done"><i style="width:' + Math.round(100 * done / all) + '%"></i></div>' : '') +
@@ -280,7 +281,7 @@ function hAgenda() {
   const on = k => D.agenda.filter(a => k === D.day ? a.day <= k : a.day === k), l = on(DAY), g = (w, t) => { const x = l.filter(a => a.why === w); return x.length ? hd(t) + '<div class="route">' + x.map(a => stop(a, l.indexOf(a))).join('') + '</div>' : ''; };
   const sum = l.reduce((s, a) => s + ((party1(a.client_id) || {}).due || 0), 0);
   put(title('Agenda') + '<div class="strip">' + days.map(d => { const k = iso(d); return '<button class="' + (k === DAY ? 'on' : '') + '" aria-pressed="' + (k === DAY) + '" onclick="DAY=\'' + k + '\';hAgenda()">' + d.toLocaleDateString('en-IN', {weekday: 'short'}) + '<b class="num">' + d.getDate() + '</b>' + (on(k).length ? '<i></i>' : '') + '</button>'; }).join('') + '</div>',
-    (l.length ? '<div class="chips" style="margin-bottom:0"><span class="tag n" style="padding:8px 12px">' + l.length + (l.length > 1 ? ' stops' : ' stop') + '</span><span class="tag n num" style="padding:8px 12px">' + inr(sum) + ' to collect</span></div>' : '') +
+    (l.length ? '<div class="chips" style="margin-bottom:0"><span class="tag n" style="padding:8px 12px">' + l.length + (l.length > 1 ? ' stops' : ' stop') + '</span>' + (can('dues') ? '<span class="tag n num" style="padding:8px 12px">' + inr(sum) + ' to collect</span>' : '') + '</div>' : '') +
     (g('plan', 'Planned by the shop') + g('promise', 'Promised to pay') + g('late', 'Oldest dues') || none('agenda', 'Nothing on this day', 'The shop can plan visits for you, and promises show here too.')) +
     (DAY === D.day && D.today.length ? hd('Done') + '<div class="route">' + D.today.map(doneStop).join('') + '</div>' : ''));
 }
@@ -292,7 +293,7 @@ function hPick() {
 function hParties() {
   const owe = D.parties.filter(p => p.due > 0);
   put(title('Parties') + searchBar('q', 'Search ' + D.parties.length + (D.parties.length === 1 ? ' party' : ' parties'), 'Q=this.value;showParties()'),
-    chips([['all', 'All ' + D.parties.length], ['owe', 'Owes ' + inr(owe.reduce((s, p) => s + p.due, 0))], ['late', 'Late ' + owe.filter(p => p.late_days).length], ['seen', 'Seen today']], FILT, 'filt') + '<div class="panel" id="list"></div>');
+    chips([['all', 'All ' + D.parties.length], ['owe', 'Owes ' + inr(owe.reduce((s, p) => s + p.due, 0))], ['late', 'Late ' + owe.filter(p => p.late_days).length], ['seen', 'Seen today']].filter(([k]) => can('dues') || !['owe', 'late'].includes(k)), FILT, 'filt') + '<div class="panel" id="list"></div>');
   $('q').value = Q; showParties();
 }
 function filt(k) { FILT = k; hParties(); }
@@ -300,7 +301,7 @@ function showParties() {
   const q = Q.trim().toLowerCase().split(/\s+/), seen = new Set(D.today.map(a => a.party)), f = TAB === 'new' ? 'all' : FILT;
   const l = D.parties.filter(p => q.every(w => p.name.toLowerCase().includes(w)) && (f === 'all' || f === 'owe' && p.due > 0 || f === 'late' && p.due > 0 && p.late_days || f === 'seen' && seen.has(p.name)));
   $('list').innerHTML = l.slice(0, 300).map(p => '<button class="row" data-id="' + esc(p.id) + '" onclick="' + (TAB === 'new' ? 'picked' : 'openP') + '(this.dataset.id)"><span class="av ' + state(p) + '">' + initials(p.name) + '</span><span class="l"><b>' + esc(p.name) +
-    '</b><small>' + (p.due > 0 ? (p.late_days ? p.late_days + ' days late' : 'Not due yet') : 'Nothing due') + (seen.has(p.name) ? ', seen today' : '') + '</small></span><span class="r num">' + (p.due > 0 ? inr(p.due) : '') + '</span></button>').join('')
+    '</b><small>' + (!can('dues') ? (seen.has(p.name) ? 'Seen today' : '') : (p.due > 0 ? (p.late_days ? p.late_days + ' days late' : 'Not due yet') : 'Nothing due') + (seen.has(p.name) ? ', seen today' : '')) + '</small></span><span class="r num">' + (p.due > 0 ? inr(p.due) : '') + '</span></button>').join('')
     || '<div class="none">' + I.parties + '<b>' + (D.parties.length ? 'No one here' : 'No parties yet') + '</b>' + (D.parties.length ? 'Try another name or filter.' : 'The shop will give you your parties.') + '</div>';
 }
 function hBills() {
@@ -344,13 +345,13 @@ function ageing() {
 }
 function party() {
   const ph = String(P.phone || '').replace(/\D/g, '').slice(-10), ok = ph.length === 10, a = (h, i, t) => '<a href="' + h + '"' + (h.startsWith('tel') ? '' : ' target="_blank" rel="noopener"') + '>' + I[i] + t + '</a>';
-  put(title(esc(P.name), true) + '<div class="owe num">' + inr(P.due) + '</div>' + (P.due > 0 ? ageing() : '<div class="key" style="margin-top:10px">Nothing due</div>') +
+  put(title(esc(P.name), true) + (can('dues') ? '<div class="owe num">' + inr(P.due) + '</div>' + (P.due > 0 ? ageing() : '<div class="key" style="margin-top:10px">Nothing due</div>') : '') +
     (ok || P.pay ? '<div class="reach">' + (ok ? a('tel:+91' + ph, 'call', 'Call') + a('https://wa.me/91' + ph, 'wa', 'WhatsApp') : '') +
       (P.pay ? a('https://wa.me/' + (ok ? '91' + ph : '') + '?text=' + encodeURIComponent(inr(P.due) + ' is due to ' + D.shop + '. Pay here by UPI: ' + P.pay), 'link', 'Pay link') : '') + '</div>' : ''),
-    (D.on ? '<div class="two"><button class="btn go" onclick="logV(\'collect\')">' + I.cash + 'Got payment</button><button class="btn gold" onclick="newBill()">' + I.plus + 'New bill</button></div><button class="btn" style="margin-top:10px" onclick="logV(\'visit\')">' + I.visit + 'Visited, no payment</button>'
-      : needDuty('You are off duty. You can look, but not record anything.')) + hd('Open bills', P.bills && P.bills.length ? '<span class="tag n">' + P.bills.length + '</span>' : '') +
+    (D.on ? (can('collect') && can('bills') ? '<div class="two">' : '<div>') + (can('collect') ? '<button class="btn go" onclick="logV(\'collect\')">' + I.cash + 'Got payment</button>' : '') + (can('bills') ? '<button class="btn gold" onclick="newBill()">' + I.plus + 'New bill</button>' : '') + '</div><button class="btn" style="margin-top:10px" onclick="logV(\'visit\')">' + I.visit + 'Visited, no payment</button>'
+      : needDuty('You are off duty. You can look, but not record anything.')) + (!can('dues') ? '' : hd('Open bills', P.bills && P.bills.length ? '<span class="tag n">' + P.bills.length + '</span>' : '') +
     (P.bills ? P.bills.length ? '<div class="panel">' + P.bills.map(b => { const l = lateBy(b); return '<div class="row"><div class="l"><b>' + esc(b.invoice_number || 'Bill') + '</b><small>' + (b.invoice_date ? day(b.invoice_date) : '') + '</small></div><div class="r num">' + inr(b.outstanding) + '<br><span class="tag ' + (l > 30 ? 'late' : l > 0 ? 'due' : 'paid') + '" style="margin-top:4px">' + (l > 0 ? l + ' days late' : 'Not due') + '</span></div></div>'; }).join('') + '</div>'
-      : none('bills', 'No open bills') : '<div class="panel"><div class="none">Loading bills</div></div>'), true);
+      : none('bills', 'No open bills') : '<div class="panel"><div class="none">Loading bills</div></div>')), true);
 }
 /* ---- payment or visit ---- */
 function setMode(btn, k) { LOG.mode = k; for (const b of $('seg').children) { b.classList.toggle('on', b === btn); b.setAttribute('aria-pressed', b === btn); } }
@@ -412,14 +413,14 @@ function bump(i, n) { B.lines[i].qty = Math.max(1, (B.lines[i].qty || 0) + n); $
 function lines() {
   $('lines').innerHTML = B.lines.map((l, i) => '<div class="ln"><div class="h"><b>' + esc(l.item) + '</b><button class="x" aria-label="Remove ' + esc(l.item) + '" onclick="drop(' + i + ')">' + I.x + '</button></div><div class="q num"><div><label for="q' + i + '">Quantity' + (l.unit ? ', ' + esc(l.unit) : '') +
     '</label><div class="step"><button aria-label="One less" onclick="bump(' + i + ',-1)">−</button><input id="q' + i + '" inputmode="decimal" value="' + (l.qty ?? '') + '" oninput="edit(' + i + ',\'qty\',this.value)"><button aria-label="One more" onclick="bump(' + i + ',1)">+</button></div></div><div><label for="r' + i +
-    '">Rate</label><input class="rate" id="r' + i + '" inputmode="decimal" placeholder="Shop" value="' + (l.rate ?? '') + '" oninput="edit(' + i + ',\'rate\',this.value)"></div><strong id="s' + i + '"></strong></div></div>').join('')
+    '"' + (can('rates') ? '' : ' hidden') + '>Rate</label><input class="rate" id="r' + i + '" inputmode="decimal" placeholder="Shop" value="' + (l.rate ?? '') + '" oninput="edit(' + i + ',\'rate\',this.value)"' + (can('rates') ? '' : ' hidden') + '></div><strong id="s' + i + '"></strong></div></div>').join('')
     || '<div class="none">' + I.bills + '<b>Start with the first item</b>Type its name at the top.</div>';
   sums();
 }
 function sums() {
   let t = 0;
   B.lines.forEach((l, i) => { const a = (l.qty || 0) * (l.rate || 0); t += a; $('s' + i).textContent = a ? inr(a) : ''; });
-  $('tot').textContent = inr(t); $('go').disabled = !B.lines.length;
+  $('tot').textContent = can('rates') ? inr(t) : 'Shop adds rates'; $('go').disabled = !B.lines.length;
 }
 async function sendBill() {
   const bad = B.lines.findIndex(l => !(l.qty > 0)); if (bad >= 0) { $('q' + bad).focus(); return toast('Type the quantity.'); }

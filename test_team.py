@@ -361,3 +361,33 @@ def test_salesman_page_renders_and_its_script_parses(db):
         for js in _scripts(page.body.decode()):
             ok, err = _parses(js)
             assert ok, err
+
+
+def test_the_owner_switches_what_a_salesman_may_do_and_the_server_holds_to_it(db):
+    s = _ravi(db)
+    db.t["bill_lines"] = [{"business_id": "b1", "client_id": "c1", "item_name": "Holder", "rate": 42, "invoice_date": "2026-12-01"}]
+    db.t["stock_items"] = [{"business_id": "b1", "name": "Holder", "unit": "pcs", "rate": 45, "active": True}]
+    assert team_router.salesman_data(s["token"])["can"] == team.PERMS          # older salesmen: everything on
+    P = team_router.PermsPayload
+    got = team_router.team_perms(P(token="tok", salesman_id=s["id"], perms={"dues": False, "rates": False, "nope": True}))
+    assert got["perms"] == {"dues": False, "collect": True, "bills": True, "rates": False}
+    with pytest.raises(HTTPException):                                          # not this shop's salesman
+        team_router.team_perms(P(token="tok", salesman_id="someone", perms={"dues": True}))
+
+    data = team_router.salesman_data(s["token"])
+    assert data["parties"][0]["due"] == 0 and data["parties"][0]["late_days"] == 0
+    assert all(a.get("why") != "late" for a in data["agenda"])
+    p = team_router.salesman_party(s["token"], id="c1")
+    assert p["bills"] == [] and p["pay_link"] is None and p["rates"] == {}
+    assert team_router.salesman_items(s["token"])["items"][0]["rate"] is None
+    team_router.salesman_duty(s["token"], team_router.DutyPayload(on=True))
+    _bill(s)                                                                    # rates dropped: the owner fills them
+    assert all(ln["rate"] is None for ln in db.t["salesman_bills"][0]["lines"])
+
+    team_router.team_perms(P(token="tok", salesman_id=s["id"], perms={"collect": False, "bills": False}))
+    for call in (lambda: team_router.salesman_log(s["token"], team_router.LogPayload(client_id="c1", amount=100)),
+                 lambda: _bill(s, key="k2")):
+        with pytest.raises(HTTPException) as e:
+            call()
+        assert e.value.status_code == 403
+    assert team_router.salesman_log(s["token"], team_router.LogPayload(client_id="c1", note="met"))["ok"]   # a visit still works

@@ -86,6 +86,9 @@ _TEAM_CSS = """
  .pr input{width:18px;height:18px}
  .pr .who{color:#787774;font-size:.8rem;margin-left:auto}
  .up{border-left:3px solid #0a7d33}
+ .perms{flex-basis:100%;margin-left:58px;display:flex;flex-wrap:wrap;gap:6px 14px;align-items:center;color:#787774;font-size:.86rem}
+ .pm{display:inline-flex;align-items:center;gap:6px;color:#2F3437;cursor:pointer;min-height:32px;margin:0;text-transform:none;letter-spacing:0;font-size:.88rem;font-weight:500}.pm input{width:18px;height:18px;margin:0}
+ @media(max-width:600px){.perms{margin-left:0}}
 """
 
 
@@ -93,6 +96,9 @@ def _when(ts) -> str:
     d = _dt.datetime.fromisoformat(str(ts).replace("Z", "+00:00")).astimezone(team.IST)
     clock = d.strftime("%I:%M %p").lstrip("0").lower()
     return clock if d.date() == team._today() else f"{d.day} {d.strftime('%b')}, {clock}"
+
+
+PERM_NAMES = (("dues", "see dues"), ("collect", "take payments"), ("bills", "make bills"), ("rates", "see rates"))
 
 
 def _man(s: dict, base: str, location: bool) -> str:
@@ -110,6 +116,9 @@ def _man(s: dict, base: str, location: bool) -> str:
         return escape(_js(v))
     where = (f'<button class="ghost" onclick="map(this,{float(s["last_lat"])},{float(s["last_lng"])})">'
              f'{"Where now" if on else "Last place"}</button>') if place else ""
+    can = team.can(s)
+    perms = "".join(f'<label class="pm"><input type="checkbox" data-k="{k}"{" checked" if can[k] else ""} '
+                    f'onchange="perm({js(s["id"])},this)"> {t}</label>' for k, t in PERM_NAMES)
     work = f'{s["parties"]} parties, {s["visits"]} visits today' + (f', {s["promises"]} promised' if s["promises"] else "")
     return (f'<div class="sm"><div class="av{" on" if on else ""}">{escape(s["name"][:1].upper())}</div>'
             f'<div class="who2"><div class="nm">{escape(s["name"])}</div><div class="st{" on" if on else ""}">{state}</div>'
@@ -118,7 +127,7 @@ def _man(s: dict, base: str, location: bool) -> str:
             f'<div class="acts">{where}<button class="ghost" onclick="pick({js(s["id"])})">Parties</button>'
             f'<button class="ghost" onclick="plan({js(s["id"])})">Plan visits</button>'
             f'<button class="ghost" onclick="share({js(s["name"])},{js(base + s["token"])},{js(s.get("phone") or "")})">Send app</button>'
-            f'<button class="ghost" onclick="drop({js(s["id"])},{js(s["name"])})">Remove</button></div><div class="map"></div></div>')
+            f'<button class="ghost" onclick="drop({js(s["id"])},{js(s["name"])})">Remove</button></div><div class="map"></div><div class="perms">Can {perms}</div></div>')
 
 
 def _cash_waiting(db, biz_id: str) -> list[dict]:
@@ -324,6 +333,12 @@ function plan(id, day) {{
   document.getElementById('pnote').value = (p.find(x => x.note) || {{}}).note || '';
   document.getElementById('back').style.display = 'flex'; document.getElementById('q').value = ''; draw();
 }}
+async function perm(id, el) {{
+  el.disabled = true;
+  try {{ await post('/team/api/perms', {{salesman_id: id, perms: {{[el.dataset.k]: el.checked}}}}); }}
+  catch (e) {{ el.checked = !el.checked; alert('Could not save. Try again.'); }}
+  el.disabled = false;
+}}
 function closeD() {{ document.getElementById('back').style.display = 'none'; }}
 function draw() {{
   const q = document.getElementById('q').value.trim().toLowerCase();
@@ -417,6 +432,22 @@ def team_assign(p: AssignPayload):
     if back:
         team.assign(db, biz["id"], None, back)
     return {"ok": True}
+
+
+class PermsPayload(BaseModel):
+    token: str
+    salesman_id: str
+    perms: dict
+
+
+@router.post("/team/api/perms")
+def team_perms(p: PermsPayload):
+    biz = admin._biz_by_token(p.token)
+    db = require_db()
+    s = next((x for x in team.salesmen(db, biz["id"]) if x["id"] == p.salesman_id), None)
+    if not s:
+        raise HTTPException(status_code=404, detail="no such salesman")
+    return {"ok": True, "perms": team.set_perms(db, biz["id"], s, p.perms)}
 
 
 class PlanPayload(BaseModel):
@@ -566,9 +597,13 @@ def salesman_data(token: str):
     acts = team.day(db, biz["id"], salesman_id=s["id"])
     start = team._day_start_utc(team._today())
     bills = team_bills.listing(db, biz["id"], ["waiting", "approved", "typing", "done", "rejected"], salesman_id=s["id"])
-    parties = team.parties_for(db, biz["id"], s["id"])
-    return {"name": s["name"], "shop": names.clean_business(biz.get("business_name") or ""),
-            "parties": parties, "agenda": team.agenda(db, biz["id"], s["id"], parties), "day": team._today().isoformat(),
+    parties, can = team.parties_for(db, biz["id"], s["id"]), team.can(s)
+    agenda = team.agenda(db, biz["id"], s["id"], parties)
+    if not can["dues"]:                     # the owner keeps what each party owes to themselves
+        agenda = [a for a in agenda if a.get("why") != "late"]
+        parties = [{**p, "due": 0, "late_days": 0} for p in parties]
+    return {"name": s["name"], "can": can, "shop": names.clean_business(biz.get("business_name") or ""),
+            "parties": parties, "agenda": agenda, "day": team._today().isoformat(),
             "today": [{k: a.get(k) for k in ("party", "kind", "amount", "mode", "note", "promised_on", "created_at")} for a in acts],
             "bills": [{**{k: b.get(k) for k in ("id", "party", "lines", "total", "status", "reason", "tally_number", "created_at")},
                        "today": str(b.get("created_at") or "") >= start} for b in bills],
@@ -582,13 +617,15 @@ def salesman_party(token: str, id: str = Query(...)):
     p = team.party(db, biz["id"], s["id"], id)
     if not p:
         raise HTTPException(status_code=403, detail="This party is not yours.")
-    return p
+    can = team.can(s)
+    return {**p, **({} if can["dues"] else {"bills": [], "pay_link": None}), **({} if can["rates"] else {"rates": {}})}
 
 
 @router.get("/s/{token}/api/items")
 def salesman_items(token: str):
     db, s, biz = _salesman(token)
-    return {"items": team.items(db, biz["id"])}
+    rows = team.items(db, biz["id"])
+    return {"items": rows if team.can(s)["rates"] else [{**i, "rate": None} for i in rows]}
 
 
 @router.post("/s/{token}/api/duty")
@@ -601,6 +638,8 @@ def salesman_duty(token: str, p: DutyPayload):
 @router.post("/s/{token}/api/log")
 def salesman_log(token: str, p: LogPayload):
     db, s, biz = _salesman(token, work=True)
+    if p.amount and not team.can(s)["collect"]:
+        raise HTTPException(status_code=403, detail="The shop has not allowed you to take payments.")
     where = bool(plans.feature(biz, "visit_location"))
     r = team.log_visit(db, s, p.client_id, note=p.note or "", promised_on=p.promised_on, amount=p.amount,
                        mode=p.mode or "cash", lat=p.lat, lng=p.lng, keep_location=where)
@@ -613,11 +652,15 @@ def salesman_log(token: str, p: LogPayload):
 @router.post("/s/{token}/api/bill")
 def salesman_bill(token: str, p: NewBillPayload, tasks: BackgroundTasks):
     db, s, biz = _salesman(token, work=True)
+    can = team.can(s)
+    if not can["bills"]:
+        raise HTTPException(status_code=403, detail="The shop has not allowed you to make bills.")
+    lines = p.lines if can["rates"] else [{**ln, "rate": None} for ln in p.lines if isinstance(ln, dict)]
     client = team.owns(db, biz["id"], s["id"], p.client_id)
     if not client:
         raise HTTPException(status_code=403, detail="This party is not yours.")
     try:
-        b = team_bills.create(db, s, client, p.lines, p.note or "", p.key)
+        b = team_bills.create(db, s, client, lines, p.note or "", p.key)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     # One message when the first bill starts waiting, not one for each.
