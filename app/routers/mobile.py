@@ -1145,6 +1145,9 @@ async def _voice_pass_mint() -> dict | None:
     import httpx
     from app.services import llm
     sa = os.environ.get("ASVA_VOICE_SA", "")
+    if not sa and os.path.exists(".env"):                 # .env reaches settings, not os.environ
+        from dotenv import dotenv_values
+        sa = dotenv_values(".env").get("ASVA_VOICE_SA") or ""
     if not sa:
         return None
     if _voice_pass["until"] - time.time() > 300:             # one pass serves every shop: the same identity
