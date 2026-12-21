@@ -1129,6 +1129,77 @@ async def api_voice_ai(p: _MVoiceAI, later: BackgroundTasks):
     return data
 
 
+# ── Tally Voice straight to Google (21 Dec 2026): a shop PC asked through ASVA took 1.8 s (median) against 1.1 s
+# for a PC asking Google itself. ASVA hands out a short pass for a Google identity that may only call the AI models
+# (ASVA_VOICE_SA, granted Vertex AI User and nothing else); never this server's own identity. The PC counts each
+# spoken command here; a shop out of commands gets no new pass (one already given lasts its last minutes).
+import logging as _logging  # noqa: E402
+log = _logging.getLogger(__name__)   # also used by _voice_count above (was never defined)
+_voice_pass: dict = {"token": "", "until": 0.0}
+VOICE_PASS_S = 1800
+
+
+async def _voice_pass_mint() -> dict | None:
+    import os
+    import time
+    import httpx
+    from app.services import llm
+    sa = os.environ.get("ASVA_VOICE_SA", "")
+    if not sa:
+        return None
+    if _voice_pass["until"] - time.time() > 300:             # one pass serves every shop: the same identity
+        return dict(_voice_pass)
+    own = await llm._metadata_token()
+    if not own:
+        return None
+    try:
+        async with httpx.AsyncClient(timeout=5) as http:
+            r = await http.post(f"https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/{sa}:generateAccessToken",
+                                headers={"Authorization": f"Bearer {own}"},
+                                json={"scope": ["https://www.googleapis.com/auth/cloud-platform"], "lifetime": f"{VOICE_PASS_S}s"})
+        if r.status_code != 200:
+            log.warning("voice pass: %s %s", r.status_code, r.text[:200])
+            return None
+        _voice_pass.update(token=r.json()["accessToken"], until=time.time() + VOICE_PASS_S)
+        return dict(_voice_pass)
+    except Exception:
+        log.exception("voice pass")
+        return None
+
+
+@router.get("/api/voice/pass")
+async def api_voice_pass(token: str = Query("")):
+    """{"project", "token", "expires_in", "models"} for the PC to ask Google itself; 404 when not set up here (the
+    PC then asks through /api/voice/ai as before), 429 when the shop's spoken commands are used up."""
+    import asyncio
+    import time
+    from app.config import settings
+    biz = await asyncio.to_thread(_voice_shop, token)
+    talk = await asyncio.to_thread(_voice_talk_of, biz["id"])
+    if talk and talk["left"] <= 0:
+        raise HTTPException(status_code=429, detail="spoken commands used up")
+    got = await _voice_pass_mint()
+    if not got:
+        raise HTTPException(status_code=404, detail="no voice pass here")
+    return {"project": settings.vertex_project, "token": got["token"], "expires_in": int(got["until"] - time.time()),
+            "models": _VOICE_ASK}
+
+
+class _MVoiceHeard(BaseModel):
+    token: str
+
+
+@router.post("/api/voice/heard")
+async def api_voice_heard(p: _MVoiceHeard, later: BackgroundTasks):
+    """A spoken command the PC heard through Google itself: counted like one asked through /api/voice/ai."""
+    import asyncio
+    biz = await asyncio.to_thread(_voice_shop, p.token)
+    talk = await asyncio.to_thread(_voice_talk_of, biz["id"])
+    if talk:
+        later.add_task(_voice_count, biz["id"], talk)
+    return {"ok": True, "left": (talk or {}).get("left")}
+
+
 class _MVoiceLog(BaseModel):
     token: str
     lines: list[str] = []

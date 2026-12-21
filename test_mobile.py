@@ -91,7 +91,7 @@ _MOBILE_WRITE_ALLOWED = {
     "/m/api/pending/confirm", "/m/api/pending/cancel", "/m/api/signal/dismiss",
     # The voice agent typed a claimed payment into Tally's own Receipt screen: mark it posted, never post again.
     "/m/api/pending/booked", "/m/api/voice/ai", "/m/api/voice/log", "/m/api/voice/memory",
-    "/m/api/voice/part", "/m/api/voice/bill",
+    "/m/api/voice/part", "/m/api/voice/bill", "/m/api/voice/heard",
     # The voice agent's "bhej do": send a synced Tally bill to its customer now (the owner said yes first).
     "/m/api/bill/send",
     "/m/api/hold", "/m/api/photo-bill", "/m/api/photo-bill/save",
@@ -320,7 +320,7 @@ def test_phone_app_javascript_parses():
 
 # Routes whose caller is the Tally Voice agent on the shop PC (voicedesk/asva.py), not a phone screen.
 _CALLED_BY_VOICE_AGENT = {"/m/api/pending/booked", "/m/api/bill/send", "/m/api/voice/ai", "/m/api/voice/log",
-                          "/m/api/voice/memory", "/m/api/voice/part", "/m/api/voice/bill"}
+                          "/m/api/voice/memory", "/m/api/voice/part", "/m/api/voice/bill", "/m/api/voice/heard"}
 
 
 def test_every_write_action_has_a_screen_that_calls_it():
@@ -593,12 +593,14 @@ def test_voice_ai_passes_through_with_its_own_cap_and_never_the_shop_allowance(m
     body = {"contents": [{"role": "user", "parts": [{"text": "hi"}]}]}
     r = c.post("/m/api/voice/ai", json={"token": "tok-good", "model": "gemini-2.5-flash", "body": body})
     assert r.status_code == 200 and r.json()["candidates"]
-    assert seen == [(body, {"vertex_model": "gemini-3.1-flash-lite", "studio_model": "gemini-3.1-flash-lite", "timeout": 20}, None)]
+    assert sorted(kw["vertex_model"] for _, kw, _ in seen) == ["gemini-3.1-flash-lite", "gemini-3.5-flash-lite"]   # both at once
+    assert all(b == body and kw["timeout"] == 20 and budget is None for b, kw, budget in seen)
+    seen.clear()
     assert c.post("/m/api/voice/ai", json={"token": "tok-good", "model": "gpt-9", "body": body}).status_code == 400
     assert c.post("/m/api/voice/ai", json={"token": "bad", "body": body}).status_code == 401
     monkeypatch.setattr(mobile, "VOICE_AI_PER_DAY", 1)
     assert c.post("/m/api/voice/ai", json={"token": "tok-good", "body": body}).status_code == 429
-    assert len(seen) == 1
+    assert not seen
 
     async def down(payload, **kw):
         return None
@@ -607,7 +609,7 @@ def test_voice_ai_passes_through_with_its_own_cap_and_never_the_shop_allowance(m
     assert c.post("/m/api/voice/ai", json={"token": "tok-good", "body": body}).status_code == 503
 
 
-def test_voice_streamed_parts_become_the_audio_and_the_second_model_waits(monkeypatch):
+def test_voice_streamed_parts_become_the_audio_for_every_model(monkeypatch):
     import base64
     import struct
     from app.routers import mobile
@@ -630,7 +632,7 @@ def test_voice_streamed_parts_become_the_audio_and_the_second_model_waits(monkey
                                                     "models": ["gemini-2.5-flash", "gemini-2.5-flash-lite"]})
     assert ask(8).status_code == 200
     model, wav = seen[0]
-    assert model == "gemini-3.1-flash-lite" and len(seen) == 1          # the first answered fast: the second never ran
+    assert {m for m, _ in seen} == {"gemini-3.1-flash-lite", "gemini-3.5-flash-lite"} and len({w for _, w in seen}) == 1
     assert base64.b64decode(wav)[:4] == b"RIFF" and base64.b64decode(wav).endswith(pcm)
     assert ask(8).status_code == 409                                # a clip is taken once
     part(0, pcm[:4])
