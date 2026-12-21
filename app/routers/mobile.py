@@ -1136,7 +1136,7 @@ async def api_voice_ai(p: _MVoiceAI, later: BackgroundTasks):
 import logging as _logging  # noqa: E402
 log = _logging.getLogger(__name__)   # also used by _voice_count above (was never defined)
 _voice_pass: dict = {"token": "", "until": 0.0}
-VOICE_PASS_S = 1800
+VOICE_PASS_S = 900       # a shop cut off (unpaid, removed, out of commands) loses the voice within this; renewed by itself
 
 
 async def _voice_pass_mint() -> dict | None:
