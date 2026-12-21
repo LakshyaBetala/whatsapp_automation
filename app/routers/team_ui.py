@@ -437,6 +437,6 @@ addEventListener('popstate', e => {
 });
 addEventListener('beforeinstallprompt', e => { e.preventDefault(); INSTALL = e; });
 history.replaceState(null, '');
-load().then(ping).catch(e => { if (e.message) splash('Could not open', esc(e.message), '<button class="btn gold" onclick="location.reload()">Try again</button>'); });
+load().then(() => { try { localStorage.setItem('asva_sales', '__BASE__'); } catch (e) {} ping(); }).catch(e => { if (e.message) splash('Could not open', esc(e.message), '<button class="btn gold" onclick="location.reload()">Try again</button>'); });
 </script></body></html>"""
 SALESMAN_HTML = SALESMAN_HTML.replace("__THEMES__", THEMES).replace("__FONT__", FONT)

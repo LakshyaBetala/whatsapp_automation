@@ -311,7 +311,7 @@ async function add() {{
   catch (e) {{ m.textContent = 'Could not add'; }}
 }}
 function share(name, link, phone) {{
-  const t = encodeURIComponent('Hi ' + name + ', this is your ASVA Sales app. Open it on your phone and add it to your home screen: ' + link);
+  const t = encodeURIComponent('Hi ' + name + ', this is your ASVA Sales app. 1. Install it: ' + location.origin + '/download/ASVA-Sales.apk  2. Then open your own link: ' + link);
   const p = (phone || '').replace(/\\D/g, '').slice(-10);
   window.open('https://wa.me/' + (p.length === 10 ? '91' + p : '') + '?text=' + t, '_blank');
 }}
@@ -671,6 +671,33 @@ def salesman_bill(token: str, p: NewBillPayload, tasks: BackgroundTasks):
     return {"ok": True, "id": b.get("id"), "status": b["status"]}
 
 
+_LAUNCH_HTML = """<!doctype html><html lang="en"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="theme-color" content="#17211b">
+<title>ASVA Sales</title><link rel="icon" href="/logo.png">
+<style>body{margin:0;min-height:100vh;display:flex;flex-direction:column;justify-content:center;padding:32px 24px;box-sizing:border-box;
+background:#17211b;color:#f2f6f3;font:16px/1.5 system-ui,-apple-system,Segoe UI,Roboto,sans-serif}
+img{width:64px;height:64px;border-radius:18px}h1{font-size:1.6rem;margin:22px 0 8px;letter-spacing:-.02em}p{color:#a3bcab;margin:0 0 22px}
+input{width:100%;box-sizing:border-box;height:54px;border-radius:16px;border:1px solid #2d4034;background:#22312a;color:#f2f6f3;padding:0 16px;font-size:16px}
+button{margin-top:12px;width:100%;height:54px;border:0;border-radius:16px;background:#F2B705;color:#14201B;font-weight:700;font-size:1rem}
+small{display:block;margin-top:14px;color:#f0a8a0;min-height:1.4em}</style>
+<img src="/logo.png" alt=""><h1>Your sales app</h1>
+<p>Open the link your shop sent you on WhatsApp once. After that, this app opens straight to your parties.</p>
+<input id="l" placeholder="Paste the link here" autocomplete="off" aria-label="Your link">
+<button onclick="go()">Open</button><small id="e" role="alert"></small>
+<script>
+let s = null; try { s = localStorage.getItem('asva_sales'); } catch (e) {}
+if (s && /^\/s\/[\w-]{16,}$/.test(s)) location.replace(s);
+function go() { const m = document.getElementById('l').value.match(/\/s\/([\w-]{16,})/);
+  if (m) location.href = '/s/' + m[1]; else document.getElementById('e').textContent = 'That is not your ASVA link. Ask the shop to send it again.'; }
+</script></html>"""
+
+
+@router.get("/s", response_class=HTMLResponse)
+def salesman_launch():
+    """The ASVA Sales app opens here: straight on to the salesman's own link once it has been opened on this phone."""
+    return HTMLResponse(_LAUNCH_HTML)
+
+
 @router.get("/s/{token}/app.webmanifest")
 def salesman_manifest(token: str):
     home = f"/s/{quote(token, safe='')}"
@@ -688,7 +715,8 @@ def salesman_page(token: str):
         return HTMLResponse('<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">'
                             '<title>ASVA</title><body style="font-family:system-ui;padding:40px 24px;color:#132019">'
                             '<h2 style="margin:0 0 8px">This app is switched off</h2>'
-                            '<p style="color:#63746a">Ask the shop if you still need it.</p>', status_code=e.status_code)
+                            '<p style="color:#63746a">Ask the shop if you still need it.</p>'
+                            "<script>try{localStorage.removeItem('asva_sales')}catch(e){}</script>", status_code=e.status_code)
     home = f"/s/{quote(token, safe='')}"
     return HTMLResponse(SALESMAN_HTML.replace("__API__", _js(home + "/api")).replace("__BASE__", home)
                         .replace("__TICK__", _js(TICK)))

@@ -1,0 +1,53 @@
+// The owner's and the salesman's ASVA apps: Trusted Web Activities over app.tryasva.com (/m and /s).
+// Every screen is the live web app, so a fix on the server reaches the phones without a new APK.
+plugins { id "com.android.application" }
+
+def keys = new Properties()
+def keyFile = file(System.getenv("ASVA_KEYS") ?: "../../../asva-android-keys/keystore.properties")
+if (keyFile.exists()) keyFile.withInputStream { keys.load(it) }
+
+android {
+    namespace "com.tryasva.app"
+    compileSdk 36
+    defaultConfig {
+        minSdk 24
+        targetSdk 35
+        versionCode 1
+        versionName "1.0"
+        manifestPlaceholders = [host: "app.tryasva.com"]
+    }
+    flavorDimensions "who"
+    productFlavors {
+        owner {
+            dimension "who"
+            applicationId "com.tryasva.owner"
+            manifestPlaceholders += [launchUrl: "https://app.tryasva.com/m", path: "/m"]
+        }
+        sales {
+            dimension "who"
+            applicationId "com.tryasva.sales"
+            manifestPlaceholders += [launchUrl: "https://app.tryasva.com/s", path: "/s"]
+        }
+    }
+    signingConfigs {
+        release {
+            if (keys["storeFile"]) {
+                storeFile file(new File(keyFile.parentFile, keys["storeFile"]))
+                storePassword keys["storePassword"]
+                keyAlias keys["keyAlias"]
+                keyPassword keys["keyPassword"]
+            }
+        }
+    }
+    buildTypes {
+        release {
+            minifyEnabled false
+            signingConfig signingConfigs.release
+        }
+    }
+    compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
+}
+
+dependencies {
+    implementation "com.google.androidbrowserhelper:androidbrowserhelper:2.8.0"
+}

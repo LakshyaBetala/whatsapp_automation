@@ -1,6 +1,7 @@
 """Salesmen: the owner's Team page, the salesman's phone link, and plan limits."""
 import datetime as dt
 import html
+import json
 import re
 import shutil
 import subprocess
@@ -391,3 +392,13 @@ def test_the_owner_switches_what_a_salesman_may_do_and_the_server_holds_to_it(db
             call()
         assert e.value.status_code == 403
     assert team_router.salesman_log(s["token"], team_router.LogPayload(client_id="c1", note="met"))["ok"]   # a visit still works
+
+
+def test_the_sales_app_opens_on_the_salesmans_own_link_and_android_trusts_the_apps():
+    from app.routers import downloads
+    page = team_router.salesman_launch().body.decode()
+    assert "localStorage.getItem('asva_sales')" in page and "/download/" not in page
+    links = json.loads(downloads.assetlinks().body)
+    assert {x["target"]["package_name"] for x in links} == {"com.tryasva.owner", "com.tryasva.sales"}
+    assert all(len(x["target"]["sha256_cert_fingerprints"][0].split(":")) == 32 for x in links)
+    assert {"ASVA.apk", "ASVA-Sales.apk"} <= downloads.PUBLIC <= set(downloads.ALLOWED)

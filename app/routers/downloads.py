@@ -18,7 +18,7 @@ import os
 import secrets
 
 from fastapi import APIRouter, HTTPException, Query
-from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
 
 from app.config import settings
 from app.db import get_client
@@ -35,6 +35,9 @@ ALLOWED = {
     # A copy installed from here updates only from TallyVoice-beta.zip (channel.txt inside the zip).
     "TallyVoice-beta.zip": "TallyVoice-beta.zip",
     "TallyVoice-beta-install.ps1": "TallyVoice-beta-install.ps1",
+    # The phone apps (android/ in this repo): web apps over /m and /s, no secret inside.
+    "ASVA.apk": "ASVA.apk",
+    "ASVA-Sales.apk": "ASVA-Sales.apk",
 }
 
 # Downloads that need NO token. The installer carries no secret: no database
@@ -43,7 +46,19 @@ ALLOWED = {
 # button for no security gain. The legacy zip stays gated - it still ships the
 # service-role key.
 PUBLIC = {"ASVA-Setup.exe", "TallyVoice.zip", "TallyVoice-install.ps1",
-          "TallyVoice-beta.zip", "TallyVoice-beta-install.ps1"}
+          "TallyVoice-beta.zip", "TallyVoice-beta-install.ps1", "ASVA.apk", "ASVA-Sales.apk"}
+
+# The key the phone apps are signed with (SHA-256). Android opens app.tryasva.com/m and /s links in them, full
+# screen, only when this file says the site trusts that key.
+APP_CERT = "51:47:30:76:B6:04:12:44:53:91:48:0C:2F:68:20:AD:EF:FF:81:82:5B:64:80:47:45:7E:3D:57:40:72:56:30"
+APP_PACKAGES = ("com.tryasva.owner", "com.tryasva.sales")
+
+
+@router.get("/.well-known/assetlinks.json")
+def assetlinks():
+    return JSONResponse([{"relation": ["delegate_permission/common.handle_all_urls"],
+                          "target": {"namespace": "android_app", "package_name": p, "sha256_cert_fingerprints": [APP_CERT]}}
+                         for p in APP_PACKAGES])
 
 
 def _path(real: str) -> str:
@@ -224,7 +239,8 @@ def download_file(name: str, token: str = Query("")):
     if not p or not os.path.exists(p):
         raise HTTPException(status_code=404,
                             detail="Not available yet - the host has not published this file.")
-    media = ("application/vnd.microsoft.portable-executable"
+    media = ("application/vnd.android.package-archive" if real.lower().endswith(".apk") else
+             "application/vnd.microsoft.portable-executable"
              if real.lower().endswith(".exe") else "text/plain; charset=utf-8"
              if real.lower().endswith(".ps1") else "application/zip")
     return FileResponse(p, filename=real, media_type=media)
