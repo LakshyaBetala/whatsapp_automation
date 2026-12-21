@@ -897,7 +897,7 @@ class _MVoicePart(BaseModel):
     pcm_b64: str
 
 
-VOICE_HEDGE_S = 2.0
+VOICE_HEDGE_S = 1.5
 # shortcut: parts live in this process's memory (one uvicorn worker); move them to Redis if it ever runs more than one.
 _voice_clips: dict = {}
 _voice_talk: dict = {}       # business -> (its spoken commands, read when)
@@ -953,26 +953,27 @@ def _wav16k(pcm: bytes) -> bytes:
 
 
 async def _voice_hedged(body: dict, models: list):
-    """The first model's answer; the second is asked only when the first fails or is still silent after
-    VOICE_HEDGE_S (flash-lite took 12 s now and then, so racing it from the start only doubled the upload)."""
+    """Every model at once, and each asked again when none has answered after VOICE_HEDGE_S; the first good answer
+    wins. These are ASVA's own calls to Google: the shop uploads its clip once either way (21 Dec 2026: one model,
+    the 2nd after 2 s, made a shop PC's median 1.8 s against 1.1 s for a PC asking Google itself)."""
     import asyncio
     from app.services import llm
     ask = lambda m: asyncio.create_task(llm.generate(body, vertex_model=m, studio_model=m, timeout=20))
-    first = ask(models[0])
-    if len(models) < 2:
-        return await first
-    done, _ = await asyncio.wait({first}, timeout=VOICE_HEDGE_S)
-    if done and first.result() is not None:
-        return first.result()
-    pending = {ask(models[1])} | (set() if done else {first})
-    while pending:
-        done, pending = await asyncio.wait(pending, return_when=asyncio.FIRST_COMPLETED)
-        for t in done:
-            if t.result() is not None:
-                for x in pending:
-                    x.cancel()
-                return t.result()
-    return None
+    pending, hedged = {ask(m) for m in models}, False
+    try:
+        while pending:
+            done, pending = await asyncio.wait(pending, timeout=None if hedged else VOICE_HEDGE_S,
+                                               return_when=asyncio.FIRST_COMPLETED)
+            for t in done:
+                if t.result() is not None:
+                    return t.result()
+            if not hedged and (not done or not pending):      # slow, or every model failed: once more
+                hedged = True
+                pending |= {ask(m) for m in models}
+        return None
+    finally:
+        for x in pending:
+            x.cancel()
 
 
 # ── Tally Voice plans (20 Dec 2026): a trial, then free (look-ups only) or with ASVA ────────
