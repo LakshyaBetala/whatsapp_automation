@@ -319,6 +319,48 @@ def _last_real_send(db, biz_ids: list, today: date) -> dict:
     return out
 
 
+def unread_nudge_due(sends: list, today: date) -> bool:
+    """One more nudge for a reminder that reached the phone but was never opened.
+
+    sends: this party's real reminders as (date, delivery_status), oldest first. True when the latest is 2 to 4
+    days old, shows two grey ticks ('delivered': on the phone, not opened; one tick means the phone was off and a
+    second message would not help), and the party has opened one of ours before. Many people switch blue ticks
+    off: without that last check they would get every reminder twice. Never a nudge on a nudge: a latest send
+    within 5 days of the one before it is itself the nudge. Pure function; unit tested."""
+    if not sends:
+        return False
+    last_day, last_status = sends[-1]
+    age = (today - last_day).days
+    if not 2 <= age <= 4 or last_status != "delivered":
+        return False
+    if not any(st == "read" for _, st in sends):
+        return False
+    return not (len(sends) > 1 and (last_day - sends[-2][0]).days <= 5)
+
+
+def _unread_nudges(db, biz_ids: list, today: date) -> set:
+    """{client_id} whose last reminder sits unopened (unread_nudge_due). Best-effort: a failed read nudges no one."""
+    if not biz_ids:
+        return set()
+    since = (today - timedelta(days=90)).isoformat()
+    try:
+        rows = (db.table("messages").select("client_id, created_at, delivery_status")
+                .eq("type", MessageType.reminder.value).neq("template_name", "cadence_marker")
+                .gte("created_at", since).in_("business_id", list(biz_ids))
+                .order("created_at").execute()).data or []
+    except Exception:
+        log.debug("unread-nudge prefetch failed - no nudges this run", exc_info=True)
+        return set()
+    sends: dict = {}
+    for r in rows:
+        try:
+            sends.setdefault(r["client_id"], []).append(
+                (date.fromisoformat(str(r["created_at"])[:10]), r.get("delivery_status") or ""))
+        except (KeyError, TypeError, ValueError):
+            continue
+    return {cid for cid, ss in sends.items() if cid and unread_nudge_due(ss, today)}
+
+
 async def _already_sent(bill_id: str, reminder_day: int) -> bool:
     """One message per (bill, cadence-day) - the pair is the dedup key.
     FAILED rows don't count: if WhatsApp was down when the sweep fired, the
@@ -538,11 +580,10 @@ async def run() -> None:
     # Drop suspended shops, AND dormant shops (ASVA not opened for
     # dormant_pause_days): a shop that walked away sends NOTHING - no reminder,
     # no escalation - until the owner opens ASVA again (last_seen refreshes).
-    businesses = {
-        b["id"]: b for b in (biz_resp.data or [])
-        if subs.live_status(b.get("plan_expires_on")) != "suspended"
-        and not lic.is_dormant(b)
-    }
+    # A shop past its trial or plan keeps reminders BY EMAIL, free (22 Dec 2026: email is the free tier, WhatsApp
+    # and the rest are paid). It stays in the sweep, e-mail only; a dormant shop still sends nothing.
+    businesses = {b["id"]: b for b in (biz_resp.data or []) if not lic.is_dormant(b)}
+    free_mail = {bid for bid, b in businesses.items() if subs.live_status(b.get("plan_expires_on")) == "suspended"}
     # Tally has been shut too long to chase on these figures. A customer who
     # paid on Tuesday must not be chased on Thursday for money they already
     # sent - that is worse than sending nothing. Bills are unaffected (a bill
@@ -590,7 +631,7 @@ async def run() -> None:
     mail_to = mailer.emails_for(db, businesses.keys())          # {client_id: email}; {} until set up
     mail_shops = mailer.shops(db, businesses.keys())
     from app.services import plans
-    by_mail = plans.mail_only(db, businesses.keys())             # shops whose plan has no WhatsApp messages
+    by_mail = plans.mail_only(db, businesses.keys()) | free_mail  # no WhatsApp in the plan, or the free tier
 
     # ── Group bills per PARTY: one party = ONE consolidated message ───
     # (Before this rework a party with 3 open bills received 3 separate
@@ -621,6 +662,8 @@ async def run() -> None:
     # Party-level overdue spacing: one overdue message per party per
     # party_repeat_days, measured from its last real send (never per bill).
     last_send: dict = _last_real_send(db, list(businesses.keys()), today)
+    # Reminders that reached the phone but were never opened: one more nudge (read ticks, wa_service).
+    unread: set = _unread_nudges(db, list(businesses.keys()), today)
     # Per-business daily cap (plan-based + warm-up), computed once per business.
     cap_by_biz: dict[str, int] = {}
 
@@ -700,6 +743,10 @@ async def run() -> None:
                 continue
             triggers, entry_bills, total, oldest_days = (due["triggers"], due["bills"], due["total"],
                                                          due["oldest_days"])
+            if not triggers and client_id in unread and entry_bills and any(
+                    str(b.get("due_date") or b.get("invoice_date")) < today.isoformat() for b in entry_bills):
+                b0 = entry_bills[0]       # the oldest bill carries the nudge's marker: one per bill and day
+                triggers = [(b0, (today - date.fromisoformat(str(b0["invoice_date"]))).days, "resend")]
             if not triggers or not entry_bills:
                 continue
 
@@ -756,6 +803,8 @@ async def run() -> None:
             escalate = any(k == "escalate" for _, _, k in triggers)
             parent_id, queued = None, False
 
+            if escalate and biz_id in free_mail:
+                continue                   # the free tier is reminders by email; owner alerts are paid
             if escalate:
                 # ── Window exhausted → ONE owner escalation for the party ──
                 alert_text = (

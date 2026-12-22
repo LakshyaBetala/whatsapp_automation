@@ -36,6 +36,8 @@ import logging
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 
+from urllib.parse import quote
+
 from fastapi import APIRouter, Query
 from fastapi.responses import HTMLResponse, Response
 
@@ -162,6 +164,12 @@ _PAGE = """<!doctype html><html lang="en"><head>
   .paid p {{ color:var(--go); font-size:.92rem; margin:8px 0 0; }}
   .later {{ margin-top:14px; display:grid; gap:8px; text-align:left; }}
   .later[hidden] {{ display:none; }}
+  .invite {{ margin-top:18px; padding:18px; border:1px solid #E6E3DC; border-radius:16px; background:#fff; }}
+  .invite b {{ display:block; font-size:1.02rem; margin-bottom:6px; }}
+  .invite p {{ color:var(--mute); font-size:.92rem; line-height:1.45; margin:0 0 12px; }}
+  .invite a {{ display:block; text-align:center; text-decoration:none; font-weight:620; padding:13px;
+    border-radius:12px; min-height:44px; box-sizing:border-box; border:1px solid #D9D7D2; color:var(--ink); }}
+  .invite a:focus-visible {{ outline:3px solid #1F6FEB; outline-offset:2px; }}
   .later label {{ color:var(--mute); font-size:.85rem; }}
   .later input {{ font:inherit; padding:11px 12px; border:1px solid #D9D7D2; border-radius:12px; min-height:44px; }}
   @media (prefers-reduced-motion: reduce) {{ * {{ transition:none !important; }} }}
@@ -180,9 +188,8 @@ _PAGE = """<!doctype html><html lang="en"><head>
   <div class="foot">
     <p>After paying, send the screenshot to {shop} on WhatsApp so your account is updated.</p>
     <p>You pay {shop} directly. ASVA never collects or holds your money.</p>
-    <p>Reminder sent with <a href="https://tryasva.com/?ref=pay" target="_blank"
-       rel="noopener noreferrer">ASVA</a>, for businesses on Tally.</p>
   </div>
+  {invite_html}
 </div>{bar_html}{script}</body></html>"""
 
 
@@ -637,6 +644,16 @@ async def _claim(token: str, *, kind: str, hold_until, usual: str, promise_date=
     return {"ok": True}
 
 
+def _invite(business_id: str, shop: str) -> str:
+    """The credit chain: whoever gets this reminder usually sells on credit too. Shown to them right where they just
+    saw it work, with the sending shop credited (signup.py keeps ?ref, businesses.referred_by)."""
+    url = "https://app.tryasva.com/start?ref=" + quote(str(business_id or ""))
+    return ('<div class="invite"><b>Your customers buy on credit too?</b>'
+            f"<p>{esc(shop)} sends these reminders with ASVA. Your customers can get the same: their bills, "
+            "a reminder, and a page like this one to pay you. Free by email for shops on Tally.</p>"
+            f'<a href="{url}" target="_blank" rel="noopener noreferrer">Start free</a></div>')
+
+
 @router.post("/pay/{token}/paid")
 async def pay_already_paid(token: str):
     """The customer tapped "I have already paid": like replying PAID, their
@@ -804,6 +821,7 @@ def pay_page(token: str, ref: str = Query(default="")):
                                      bills_html=bills_html, picker_html=picker_html,
                                      inline_html=inline_html, other_html=other_html,
                                      paid_html=_paid_section(token, shop) if client_id else "",
+                                     invite_html=_invite(business_id, shop),
                                      bar_html=bar_html,
                                      body_class=("" if bar_html else ' class="nobar"'),
                                      script=script))

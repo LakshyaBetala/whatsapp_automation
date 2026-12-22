@@ -665,6 +665,17 @@ async function start() {
             }
         });
 
+        // Read ticks on what WE sent: 3 = two grey ticks (on the phone), 4/5 = opened. The server uses them for
+        // the one extra nudge on a reminder left unopened. Batched; ids only, never message text.
+        sock.ev.on('messages.update', (updates) => {
+            if (myGen !== gen || !WA_TOKEN) return;
+            for (const u of updates || []) {
+                const st = u && u.update && u.update.status;
+                if (!(u.key && u.key.fromMe && u.key.id) || !(st >= 3)) continue;
+                tickQueue.set(u.key.id, st >= 4 ? 'read' : (tickQueue.get(u.key.id) || 'delivered'));
+            }
+        });
+
         sock.ev.on('messages.upsert', async (ev) => {
             if (myGen !== gen) return;
             // Cache every message (any type) so getMessage() can answer a later
@@ -870,6 +881,20 @@ server.on('error', (e) => {
     }
     console.error('HTTP server error:', (e && e.message) || e);
 });
+
+// Read ticks waiting to go to the server (id -> 'delivered' | 'read'); sent every 20 s, kept if the server is down.
+const tickQueue = new Map();
+setInterval(async () => {
+    if (!WA_TOKEN || !tickQueue.size) return;
+    const batch = [...tickQueue.entries()].slice(0, 500);
+    try {
+        await postJson(`${BACKEND_URL}/webhooks/wa-status`, { statuses: batch.map(([id, status]) => ({ id, status })) },
+                       15000, { 'x-agent-token': WA_TOKEN });
+        for (const [id, status] of batch) if (tickQueue.get(id) === status) tickQueue.delete(id);
+    } catch (e) {
+        if (tickQueue.size > 5000) tickQueue.clear();     // server away for long: never grow without end
+    }
+}, 20000);
 
 // Load the privacy allow-list shortly after boot, then refresh every 10 min so
 // new customers are picked up. Shop channel only; no-op without a token.

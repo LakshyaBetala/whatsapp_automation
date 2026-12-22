@@ -37,6 +37,7 @@ def _now() -> _dt.datetime:
 
 
 async def _send(port: int, payload: dict) -> tuple[str, str | None]:
+    """('sent', message_id) on success; otherwise as below."""
     """('sent' | 'transient' | 'failed', error). Transient = the shop's WhatsApp
     is not reachable or not linked right now: the queue waits."""
     try:
@@ -50,7 +51,7 @@ async def _send(port: int, payload: dict) -> tuple[str, str | None]:
         except Exception:
             data = {}
         if r.status_code == 200 and data.get("success", True):
-            return "sent", None
+            return "sent", data.get("messageId")
         return "failed", str(data.get("error") or f"HTTP {r.status_code}")[:300]
     except (httpx.ConnectError, httpx.ConnectTimeout, httpx.ReadTimeout) as e:
         return "transient", repr(e)[:300]
@@ -101,7 +102,7 @@ async def _drain(db, shop: dict) -> None:
         result, err = await _send(port, item["payload"])
         attempts = int(item.get("attempts") or 0) + 1
         if result == "sent":
-            outbox.ack(db, bid, item["id"], "sent", attempts)
+            outbox.ack(db, bid, item["id"], "sent", attempts, message_id=err)   # err holds the id on success
         elif result == "transient":
             outbox.ack(db, bid, item["id"], "queued", attempts, err)
             break                   # WhatsApp dropped mid-run: the rest waits

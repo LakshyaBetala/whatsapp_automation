@@ -84,12 +84,14 @@ def _cookie(resp, name: str, value: str, age: int):
 
 
 @router.get("/start", response_class=HTMLResponse)
-def start_free():
-    return _form()
+def start_free(ref: str = ""):
+    """?ref=<shop id>: came from that shop's reminder (pay page). Kept 30 days in a cookie for /start/new."""
+    resp = _form()
+    return _cookie(resp, "asva_ref", ref[:36], 30 * 86400) if signups._UUID.match(ref or "") else resp
 
 
 @router.post("/start/new")
-async def start_new(request: Request):
+async def start_new(request: Request, asva_ref: str = Cookie("")):
     try:
         raw = parse_qs((await request.body())[:4000].decode("utf-8", "replace"), max_num_fields=10)
     except ValueError:
@@ -101,7 +103,7 @@ async def start_new(request: Request):
     if len(f["business_name"]) < 2 or len(f["owner_name"]) < 2:
         return _form("Write your shop's name and your name.", f, 400)
     try:
-        key = signups.begin(f["business_name"], f["owner_name"])
+        key = signups.begin(f["business_name"], f["owner_name"], asva_ref)
     except RuntimeError:
         return _form(f'We have many new shops right now. <a href="{HELP}">Message us</a> and we will start yours.', f, 503)
     return _cookie(RedirectResponse("/start/verify", status_code=303), "asva_start", key, signups.WAIT_S)

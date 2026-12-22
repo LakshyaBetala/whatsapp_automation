@@ -132,16 +132,16 @@ def _hold(db, business_id: str, row_id: str, message_db_id: str | None) -> None:
 
 
 def ack(db, business_id: str, row_id: str, status: str,
-        attempts: int = 1, error: str | None = None) -> bool:
+        attempts: int = 1, error: str | None = None, message_id: str | None = None) -> bool:
     """Record what happened to a delivery the shop attempted. Scoped to the
     caller's business_id, so a shop can only ever ack its OWN rows."""
     if status not in ("sent", "failed", "queued"):
         status = "failed"
-    return _mark(db, business_id, row_id, status, max(0, int(attempts)), error)
+    return _mark(db, business_id, row_id, status, max(0, int(attempts)), error, message_id)
 
 
 def _mark(db, business_id: str, row_id: str, status: str,
-          attempts: int, error: str | None) -> bool:
+          attempts: int, error: str | None, message_id: str | None = None) -> bool:
     patch: dict = {"status": status, "attempts": attempts, "last_error": error}
     if status == "sent":
         patch["sent_at"] = datetime.now(timezone.utc).isoformat()
@@ -154,8 +154,10 @@ def _mark(db, business_id: str, row_id: str, status: str,
     row = updated[0]
     if status in ("sent", "failed") and row.get("message_db_id"):
         try:
-            db.table("messages").update({"delivery_status": status}).eq(
-                "id", row["message_db_id"]).execute()
+            patch = {"delivery_status": status}
+            if status == "sent" and message_id:      # WhatsApp's own id: its read ticks find this row later
+                patch["aisensy_message_id"] = str(message_id)[:100]
+            db.table("messages").update(patch).eq("id", row["message_db_id"]).execute()
         except Exception:
             log.warning("Could not mirror outbox %s to messages", row_id)
     if status in ("sent", "failed"):

@@ -30,7 +30,7 @@ def _wire(monkeypatch, *, ready=True, items=(), results=(), sent_last_hour=0):
     def fake_pull(db, bid, limit=15, caller="laptop"):
         rec["pulled"].append((bid, limit, caller)); return list(items)
     monkeypatch.setattr(so.outbox, "pull", fake_pull)
-    monkeypatch.setattr(so.outbox, "ack", lambda db, bid, rid, st, attempts=1, error=None:
+    monkeypatch.setattr(so.outbox, "ack", lambda db, bid, rid, st, attempts=1, error=None, message_id=None:
                         rec["acks"].append((rid, st, error)) or True)
     res = list(results)
     async def fake_send(port, payload):

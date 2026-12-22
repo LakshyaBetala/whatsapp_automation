@@ -355,7 +355,7 @@ async def _drain_once(config: dict) -> int:
         for i, it in enumerate(items):
             if sent:
                 await asyncio.sleep(random.uniform(8, 20))   # human pacing
-            status, err = "sent", None
+            status, err, msg_id = "sent", None, None
             attempts = int(it.get("attempts", 0)) + 1
             try:
                 resp = await http.post(f"{wa}/api/wa/send", json=it["payload"])
@@ -363,6 +363,7 @@ async def _drain_once(config: dict) -> int:
                 data = resp.json()
                 if not data.get("success", True):
                     raise RuntimeError(data.get("error", "wa_service reported failure"))
+                msg_id = data.get("messageId")
                 sent += 1
             except Exception as exc:                          # noqa: BLE001
                 # Transient (WhatsApp session down / service not up) -> keep queued
@@ -374,7 +375,7 @@ async def _drain_once(config: dict) -> int:
             await http.post(f"{base}/license/outbox/ack",
                             json={"agent_token": token, "id": it["id"],
                                   "status": status, "attempts": attempts,
-                                  "error": err})
+                                  "error": err, "message_id": msg_id})
             # Only STOP the batch when the WhatsApp session is genuinely down and
             # nothing has sent yet - hammering a down session is pointless. A
             # permanent per-message failure does NOT stop the batch (we continue to

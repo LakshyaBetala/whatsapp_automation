@@ -265,6 +265,7 @@ class OutboxAckPayload(BaseModel):
     status: str
     attempts: int = 1
     error: Optional[str] = None
+    message_id: Optional[str] = None
 
 
 @router.post("/outbox/ack")
@@ -274,7 +275,7 @@ def outbox_ack(payload: OutboxAckPayload):
     db = require_db()
     biz = _biz_by_token(db, payload.agent_token)
     ok = outbox.ack(db, biz["id"], payload.id, payload.status,
-                    payload.attempts, payload.error)
+                    payload.attempts, payload.error, payload.message_id)
     return {"ok": ok}
 
 

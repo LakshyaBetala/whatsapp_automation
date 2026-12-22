@@ -257,13 +257,16 @@ def business_for(db, phone_number_id: Optional[str]) -> Optional[str]:
     return rows[0]["business_id"] if rows else None
 
 
-def apply_status(db, status: dict) -> None:
+def apply_status(db, status: dict, business_id: str | None = None) -> None:
     """Move a sent message forward (sent -> delivered -> read) or mark it failed.
-    Meta can deliver these out of order, so 'delivered' never overwrites 'read'."""
+    Meta can deliver these out of order, so 'delivered' never overwrites 'read'.
+    business_id: a shop's own WhatsApp reporting ticks may touch only its own rows."""
     wamid, s = status.get("id"), status.get("status")
     if not wamid or s not in ("delivered", "read", "failed"):
         return
     q = db.table("messages").update({"delivery_status": s}).eq("aisensy_message_id", wamid)
+    if business_id:
+        q = q.eq("business_id", business_id)
     if s == "delivered":
         q = q.in_("delivery_status", ["queued", "sent"])
     q.execute()

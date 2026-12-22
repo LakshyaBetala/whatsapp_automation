@@ -138,3 +138,18 @@ def test_every_page_promises_the_same_trial():
     from app import site
     from app.config import settings
     assert f"{settings.trial_days}-day free trial" in site._nav("/") and "15" not in site._nav("/")
+
+
+def test_a_shop_that_starts_from_a_reminder_is_credited_to_the_sender(web):
+    """The credit chain (22 Dec 2026): the pay page's "Start free" carries ?ref=<the shop that sent the reminder>."""
+    db, c = web
+    sender = db.t["businesses"][0]["id"] = "050d368d-2204-4b08-a242-3dc035c8f58f"
+    c.get(f"/start?ref={sender}")
+    c.post("/start/new", data=GOOD)
+    signups.heard(db, PHONE, f"START ASVA {word()}", None)
+    assert db.t["businesses"][-1].get("referred_by") == sender
+    c2 = browser(c.app)
+    c2.get("/start?ref=not-a-shop-id")                    # anything else is ignored, never stored
+    c2.post("/start/new", data=dict(GOOD, business_name="Other"))
+    signups.heard(db, "919840022222", f"START ASVA {word()}", None)
+    assert not db.t["businesses"][-1].get("referred_by")

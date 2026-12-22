@@ -27,7 +27,10 @@ _WORD = re.compile(r"^\W*START ASVA ([A-Z0-9]{6})\b")
 _wait: dict[str, dict] = {}
 
 
-def begin(shop: str, owner: str) -> str:
+_UUID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
+
+
+def begin(shop: str, owner: str, ref: str = "") -> str:
     """A secret for this browser's cookie; get(key)["word"] is what the owner sends."""
     for k in [k for k, v in _wait.items() if time.monotonic() - v["at"] > WAIT_S]:
         _wait.pop(k, None)
@@ -35,7 +38,7 @@ def begin(shop: str, owner: str) -> str:
         raise RuntimeError("too many sign-ups waiting")
     key = secrets.token_urlsafe(24)
     _wait[key] = {"shop": shop, "owner": owner, "word": pairing.generate_code()[:6], "at": time.monotonic(),
-                  "code": None, "has": False}
+                  "code": None, "has": False, "ref": ref if _UUID.match(ref or "") else ""}
     return key
 
 
@@ -66,6 +69,12 @@ def heard(db, from_number: str, text: str, business: dict | None) -> str | None:
         return "Many shops are starting today. Our team will message you here and set yours up."
     biz = lic.create_business(db, owner_name=w["owner"], whatsapp_number=phone, business_name=w["shop"], months=0,
                               reserve_wa=False)
+    if w.get("ref") and w["ref"] != biz["id"]:            # came from another shop's reminder: credit that shop
+        try:
+            db.table("businesses").update({"referred_by": w["ref"]}).eq("id", biz["id"]).execute()
+            log.info("Self sign-up %s came from shop %s's reminder", biz["id"], w["ref"])
+        except Exception:                                 # before migration 077, or a ref that is not a shop
+            log.warning("could not record referred_by for %s", biz["id"])
     code = pairing.mint(db, biz["id"], CODE_HOURS, "self-signup")
     w["code"] = code["code"]
     log.info("Self sign-up: business %s", biz["id"])

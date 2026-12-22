@@ -107,8 +107,8 @@ def test_the_page_credits_asva_without_leaking_the_pay_link(db):
     """Every debtor who pays sees one quiet line: most are businesses that give
     credit too. noreferrer keeps the pay token out of the website's logs."""
     _, html = _page(db)
-    assert 'href="https://tryasva.com/?ref=pay"' in html
-    assert 'rel="noopener noreferrer"' in html
+    assert 'href="https://app.tryasva.com/start?ref=' in html and "Your customers buy on credit too?" in html
+    assert 'rel="noopener noreferrer">Start free' in html
 
 
 def test_upi_note_names_the_bill_so_the_customer_can_appropriate(db):

@@ -212,6 +212,34 @@ async def meta_inbound(request: Request):
     return PlainTextResponse(content="ok")
 
 
+@router.post("/wa-status")
+async def wa_status(request: Request):
+    """Read ticks from a shop's own WhatsApp (wa_service, Baileys): {"statuses": [{"id", "status"}]}, status
+    'delivered' (two grey ticks) or 'read' (blue). The shop's agent token says whose messages; only that shop's
+    rows move. They drive the one extra nudge for a reminder left unopened (reminder_sweep.unread_nudge_due)."""
+    db = get_client()
+    tok = request.headers.get("x-agent-token") or ""
+    if db is None or not tok:
+        return {"ok": False}
+    try:
+        body = await request.json()
+        biz = (db.table("businesses").select("id").eq("agent_token", tok).limit(1).execute()).data
+    except Exception:
+        return {"ok": False}
+    if not biz:
+        return {"ok": False}
+    n = 0
+    for st in (body.get("statuses") or [])[:500]:
+        if isinstance(st, dict) and st.get("status") in ("delivered", "read"):
+            try:
+                cloud_api.apply_status(db, {"id": str(st.get("id") or "")[:100], "status": st["status"]},
+                                       business_id=biz[0]["id"])
+                n += 1
+            except Exception:
+                log.debug("wa-status update failed", exc_info=True)
+    return {"ok": True, "n": n}
+
+
 @router.get("/allowlist")
 def wa_allowlist(token: str = Query(default="")):
     """The shop's own customer numbers (last 10 digits) for the given agent token.
