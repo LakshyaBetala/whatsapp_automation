@@ -17,8 +17,8 @@ jobs:
           python-version: "3.12"
           cache: pip
 
-      - run: pip install -r requirements.txt
+      - run: pip install -r requirements.txt pytest
 
       # test_*.py stub weasyprint via sys.modules before importing app.main,
       # so no native GTK/Pango/Cairo libs are needed to run the suite.
-      - run: pytest -q
+      - run: pytest -q -p no:cacheprovider test_*.py tests
