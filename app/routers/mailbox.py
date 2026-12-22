@@ -5,6 +5,7 @@ keeps the password encrypted (mailer.seal, migration 078). Reminders then go fro
 from __future__ import annotations
 
 import asyncio
+import json
 import time
 from html import escape
 from urllib.parse import parse_qs
@@ -72,11 +73,15 @@ def _page(token: str, app: int, shop: str, user: str, note: str = "", bad: bool 
                 'placeholder="yourshop@gmail.com">'
                 '<label for="p">App password</label><input id="p" name="password" type="password" '
                 'autocomplete="new-password" required>'
-                '<label for="h">Mail server (only if not Gmail, Yahoo, Zoho or Rediff)</label>'
-                '<input id="h" name="host" placeholder="smtp.yourdomain.com" autocomplete="off">'
+                # Asked only for an address ASVA cannot place (mailer.HOSTS); the server still checks it.
+                '<div id="hostrow" hidden><label for="h">Mail server</label>'
+                '<input id="h" name="host" placeholder="smtp.yourdomain.com" autocomplete="off"></div>'
                 "<button>Check and connect</button>"
                 "<p>We log in once to check it and send you a test mail. The password is kept locked (encrypted) "
-                "and used only to send your reminders.</p></form></div>")
+                "and used only to send your reminders.</p></form></div>"
+                f"<script>(function(){{var known={json.dumps(sorted(mailer.HOSTS))},u=document.getElementById('u'),"
+                "r=document.getElementById('hostrow');function f(){var d=(u.value.split('@')[1]||'').trim().toLowerCase();"
+                "r.hidden=!(d.indexOf('.')>0&&known.indexOf(d)<0);}u.addEventListener('input',f);f();})()</script>")
     back = '<a href="/m" aria-label="Back to ASVA"><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg></a>' if app else ""
     return HTMLResponse(
         f'<!doctype html><html lang="en"><meta charset="utf-8"><title>Reminders by e-mail - ASVA</title>{FONT}{THEME_JS}'
