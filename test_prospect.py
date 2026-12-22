@@ -136,3 +136,62 @@ def test_a_typo_of_a_retired_verb_gets_no_suggestion():
     """CHECK lives in the app now. Offering "did you mean CHECK ramesh?" would
     send the owner to a reply that only tells him to open the app."""
     assert bot._suggest_command("chek ramesh", "english") == ""
+
+
+# ── Self-signup: the YES creates the shop right in the chat (17 Dec 2026) ──
+class _SignupDB(_DB):
+    """_DB plus inserts, so the businesses / pairing_codes rows can be created."""
+    def table(self, name):
+        q = _Q(self.store, name)
+        store = self.store
+
+        def insert(row):
+            row = dict(row, id=row.get("id") or f"{name}-{len(store.get(name, {})) + 1}")
+            if name == "businesses" and any(r.get("whatsapp_number") == row["whatsapp_number"]
+                                            for r in store.get(name, {}).values()):
+                raise RuntimeError("duplicate key")
+            store.setdefault(name, {})[row["id"]] = row
+            return type("I", (), {"execute": lambda self_: type("R", (), {"data": [row]})()})()
+        q.insert = insert
+        return q
+
+
+def _signup(monkeypatch, db, num):
+    from app.services import wa_server
+    monkeypatch.setattr(wa_server, "request_server", lambda db, bid: 3100)
+    monkeypatch.setattr(bot.settings, "self_signup", True)
+    bot._signups.clear()
+    _reply(db, num, "I want to try ASVA")
+    return _reply(db, num, "YES")
+
+
+def test_yes_creates_the_shop_and_hands_over_everything(monkeypatch):
+    db = _SignupDB()
+    r = _signup(monkeypatch, db, "919876500001")
+    shop = next(iter(db.store["businesses"].values()))
+    assert shop["whatsapp_number"] == "919876500001" and shop["subscription_status"] == "trial"
+    code = next(iter(db.store["pairing_codes"].values()))
+    assert code["business_id"] == shop["id"]
+    assert "TallyVoice-install.ps1" in r and "/m?login=" in r and shop["agent_token"] not in r and "14 days" in r
+    assert "—" not in r and "–" not in r
+
+
+def test_a_number_that_is_already_a_shop_goes_to_the_team(monkeypatch):
+    db = _SignupDB()
+    _signup(monkeypatch, db, "919876500002")
+    db.store["leads"].clear()
+    assert "team" in _signup(monkeypatch, db, "919876500002").lower()
+
+
+def test_not_an_indian_mobile_goes_to_the_team(monkeypatch):
+    assert "team" in _signup(monkeypatch, _SignupDB(), "447700900123").lower()
+
+
+def test_the_daily_cap_goes_to_the_team(monkeypatch):
+    db = _SignupDB()
+    monkeypatch.setattr(bot, "SELF_SIGNUPS_PER_DAY", 0)
+    from app.services import wa_server
+    monkeypatch.setattr(wa_server, "request_server", lambda db, bid: 3100)
+    _reply(db, "919876500003", "I want to try ASVA")
+    assert "team" in _reply(db, "919876500003", "YES").lower()
+    assert "businesses" not in db.store

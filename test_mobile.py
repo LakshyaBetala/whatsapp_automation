@@ -107,6 +107,12 @@ _MOBILE_WRITE_ALLOWED = {
     # drafted order, nothing sent), and previews the bill (POST for its body;
     # it saves nothing). The bill itself goes through /m/api/order/confirm.
     "/m/api/quickbill", "/m/api/bill/preview",
+    # Linking the shop's WhatsApp from the phone: start its server session, get the link-by-number code.
+    "/m/api/wa/start", "/m/api/wa/code",
+    # A setup code for the shop's Tally computer (Tally Voice's installer).
+    "/m/api/setup-code",
+    # Trading the one-time code from the WhatsApp link (or typed) for this phone's session.
+    "/m/api/login",
 }
 
 
@@ -327,7 +333,8 @@ def test_phone_app_javascript_parses():
 
 # Routes whose caller is the Tally Voice agent on the shop PC (voicedesk/asva.py), not a phone screen.
 _CALLED_BY_VOICE_AGENT = {"/m/api/pending/booked", "/m/api/bill/send", "/m/api/voice/ai", "/m/api/voice/log",
-                          "/m/api/voice/memory", "/m/api/voice/part", "/m/api/voice/bill", "/m/api/voice/heard"}
+                          "/m/api/voice/memory", "/m/api/voice/part", "/m/api/voice/bill", "/m/api/voice/heard",
+                          "/m/api/login"}   # login: called with fetch() before there is a token, not post()
 
 
 def test_every_write_action_has_a_screen_that_calls_it():
@@ -350,15 +357,34 @@ def test_the_shell_never_hardcodes_a_token():
     assert "history.replaceState" in APP_HTML
 
 
-def test_the_bot_link_carries_the_owner_token():
+def test_the_bot_link_signs_in_once_and_never_carries_the_token(monkeypatch):
     """A bare /m link lands the owner on a sign-in asking for a code he has
-    never seen, which is where the whole move to the app would have died."""
-    from app.services import bot
-    assert "?token=abc123" in bot._app_link("abc123")
-    assert "?token=" in bot._app_moved_reply("english", "abc123")
-    assert "?token=" in bot._with_app_link("open {app} now", "abc123")
-    # no token known: still a usable link, just not a one-tap one
-    assert bot._app_link("").endswith("/m")
+    never seen, so the link must sign him in; but a chat is forwarded and backed
+    up, so it carries a one-time login code, never the shop's token."""
+    from app.services import bot, pairing
+    monkeypatch.setattr(bot, "require_db", lambda: FakeDB({"businesses": [BIZ]}))
+    monkeypatch.setattr(pairing, "mint", lambda db, bid, **k: {"code": "K7QM3XPA"})
+    for s in (bot._app_link("tok-good"), bot._app_moved_reply("english", "tok-good"),
+              bot._with_app_link("open {app} now", "tok-good")):
+        assert "?login=K7QM3XPA" in s and "tok-good" not in s
+    # no token known, or an unknown one: still a usable link, just not a one-tap one
+    assert bot._app_link("").endswith("/m") and bot._app_link("nope").endswith("/m")
+
+
+def test_login_code_is_spent_once(monkeypatch):
+    from app.services import pairing
+    c = _client(monkeypatch, FakeDB({"businesses": [BIZ]}))
+    used = []
+
+    def redeem(db, code):
+        if used:
+            raise pairing.PairingError("This code was already used. Ask for a fresh one.")
+        used.append(code)
+        return {"agent_token": "tok-good", "business_name": "RISHAB TRADING"}
+    monkeypatch.setattr(pairing, "redeem", redeem)
+    assert c.post("/m/api/login", json={"code": "K7QM-3XPA"}).json()["token"] == "tok-good"
+    r = c.post("/m/api/login", json={"code": "K7QM-3XPA"})
+    assert r.status_code == 400 and "already used" in r.json()["detail"]
 
 
 def test_the_home_screen_icon_is_the_real_mark():
@@ -751,3 +777,42 @@ def test_voice_ai_looks_the_token_up_once_per_5_minutes(monkeypatch):
     assert looked == ["tok-good"]
     assert c.post("/m/api/voice/ai", json={"token": "bad", "body": {}}).status_code == 401   # a bad one is never kept
     assert "bad" not in mobile._voice_shops
+
+
+# ── Linking WhatsApp and the Tally computer from the phone (17 Dec 2026) ──
+def test_link_by_number_code_comes_from_the_shops_own_server_session(monkeypatch):
+    import httpx
+    shop = dict(BIZ, whatsapp_number="9876543210", wa_port=3105)
+    c = _client(monkeypatch, FakeDB({"businesses": [shop]}))
+    seen = {}
+
+    def fake_post(url, json=None, **k):
+        seen.update(url=url, phone=json["phone"])
+        return type("R", (), {"status_code": 200, "json": lambda self: {"ok": True, "code": "ABCD1234"}})()
+    monkeypatch.setattr(httpx, "post", fake_post)
+    r = c.post("/m/api/wa/code", json={"token": "tok-good"})
+    assert r.status_code == 200 and r.json() == {"code": "ABCD-1234", "number": "919876543210"}
+    assert seen == {"url": "http://127.0.0.1:3105/api/wa/pair-code", "phone": "919876543210"}
+
+
+def test_link_code_says_plainly_when_it_cannot(monkeypatch):
+    import httpx
+    c = _client(monkeypatch, FakeDB({"businesses": [dict(BIZ, whatsapp_number="9876543210")]}))
+    assert c.post("/m/api/wa/code", json={"token": "tok-good"}).status_code == 409        # no session yet
+    c = _client(monkeypatch, FakeDB({"businesses": [dict(BIZ, whatsapp_number="9876543210", wa_port=3105)]}))
+    monkeypatch.setattr(httpx, "post", lambda *a, **k: type("R", (), {
+        "status_code": 200, "json": lambda self: {"ok": False, "error": "connected"}})())
+    r = c.post("/m/api/wa/code", json={"token": "tok-good"})
+    assert r.status_code == 409 and r.json()["detail"] == "Your WhatsApp is already linked."
+    assert c.post("/m/api/wa/code", json={"token": "bad"}).status_code == 401
+
+
+def test_setup_code_reuses_the_live_one(monkeypatch):
+    from app.services import pairing
+    c = _client(monkeypatch, FakeDB({"businesses": [BIZ]}))
+    minted = []
+    monkeypatch.setattr(pairing, "active_code", lambda db, bid: {"code_display": "LIVE-CODE"} if minted else None)
+    monkeypatch.setattr(pairing, "mint", lambda db, bid, **k: minted.append(bid) or {"code_display": "NEWC-ODE1"})
+    assert c.post("/m/api/setup-code", json={"token": "tok-good"}).json()["code"] == "NEWC-ODE1"
+    assert c.post("/m/api/setup-code", json={"token": "tok-good"}).json()["code"] == "LIVE-CODE"
+    assert minted == ["biz1"]

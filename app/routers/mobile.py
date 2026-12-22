@@ -657,7 +657,8 @@ def _order_out(o: dict, owes: dict) -> dict:
     return {"id": o["id"], "client_id": o.get("client_id"), "party": o.get("party_display"),
             "said": o.get("raw_text"), "at": o.get("created_at"), "status": o.get("status"),
             "error": o.get("error"), "total": _inr(o["total"]) if o.get("total") else None,
-            "owes": _inr(amt) if amt > 0 else None, "days_late": late, "lines": lines}
+            "owes": _inr(amt) if amt > 0 else None, "days_late": late, "lines": lines,
+            "taken_by": o.get("taken_by")}
 
 
 @router.get("/api/orders")
@@ -1493,6 +1494,84 @@ def api_voice_memory_put(p: _MVoiceMemory):
     return {"stored": True}
 
 
+# ── Link the shop's WhatsApp from the phone itself ──────────────────────────
+# The desktop app used to be the only place with the QR. A phone cannot scan its
+# own screen, so the phone gets WhatsApp's "link with phone number" code for the
+# shop's own number (the QR is still returned, for when the app is open on a PC).
+@router.get("/api/wa")
+def api_wa(token: str = Query("")):
+    _biz(token)
+    from app.routers.admin import admin_whatsapp_status
+    return admin_whatsapp_status(token=token)
+
+
+class _MTok(BaseModel):
+    token: str
+
+
+@router.post("/api/wa/start")
+def api_wa_start(p: _MTok):
+    from app.services import wa_server
+    biz = _biz(p.token)
+    return {"ok": True, "port": wa_server.request_server(require_db(), biz["id"])}
+
+
+@router.post("/api/wa/code")
+def api_wa_code(p: _MTok):
+    """The 8-character code to type in WhatsApp > Linked devices > Link with phone number."""
+    import httpx
+    from app.services import wa_server
+    from app.services.license import normalize_wa_number
+    biz = _biz(p.token)
+    row = (require_db().table("businesses").select("whatsapp_number, wa_port")
+           .eq("id", biz["id"]).limit(1).execute()).data or [{}]
+    number, port = normalize_wa_number(row[0].get("whatsapp_number") or ""), row[0].get("wa_port")
+    if not port:
+        raise HTTPException(status_code=409, detail="WhatsApp is still starting. Try again in a moment.")
+    if not number:
+        raise HTTPException(status_code=400, detail="This shop has no WhatsApp number saved.")
+    try:
+        r = httpx.post(f"{wa_server.child_url(int(port))}/api/wa/pair-code", json={"phone": number},
+                       headers=wa_server._headers(), timeout=25.0)
+        body = r.json() if r.status_code == 200 else {}
+    except Exception:
+        body = {}
+    if body.get("ok") and body.get("code"):
+        c = str(body["code"]).upper()
+        return {"code": c[:4] + "-" + c[4:] if len(c) == 8 else c, "number": number}
+    why = {"connected": "Your WhatsApp is already linked.",
+           "not_ready": "WhatsApp is still starting. Try again in a moment."}.get(body.get("error"))
+    raise HTTPException(status_code=409 if why else 503, detail=why or "Could not get a code. Try again.")
+
+
+class _MLogin(BaseModel):
+    code: str = Field(min_length=6, max_length=20)
+
+
+@router.post("/api/login")
+def api_login(p: _MLogin):
+    """Trade a one-time login code (from the WhatsApp link, or typed) for this phone's session. The code is spent
+    here, so the link in the chat opens nothing a second time."""
+    from app.services import pairing
+    try:
+        out = pairing.redeem(require_db(), p.code)
+    except pairing.PairingError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    return {"token": out["agent_token"], "business_name": out.get("business_name") or ""}
+
+
+@router.post("/api/setup-code")
+def api_setup_code(p: _MTok):
+    """A one-use code that links a new Tally computer to this shop (Tally Voice's installer asks for it).
+    The phone already holds the shop's token, so this hands out nothing it could not already do. The live
+    code is reused, so pressing again shows the same one."""
+    from app.services import pairing
+    biz = _biz(p.token)
+    db = require_db()
+    c = pairing.active_code(db, biz["id"]) or pairing.mint(db, biz["id"], note="phone")
+    return {"code": c["code_display"], "valid": "24 hours"}
+
+
 @router.post("/api/signal/dismiss")
 def api_signal_dismiss(p: _MId):
     _biz(p.token)
@@ -1612,7 +1691,7 @@ def api_today(token: str = Query("")):
     db = require_db()
     row = (db.table("businesses")
            .select("id, business_name, setup_problem, last_tally_sync_at, "
-                   "wa_ready, wa_checked_at, wa_transport")
+                   "wa_ready, wa_checked_at, wa_transport, wa_linked_at")
            .eq("id", biz["id"]).limit(1).execute()).data or [{}]
     full = {**biz, **(row[0] or {})}
     from app.services import today as today_svc
@@ -1658,6 +1737,8 @@ def _wa_health(biz: dict) -> dict:
         state = "up"
     elif fresh and ready is False:
         state = "down"
+    elif not checked and not biz.get("wa_linked_at"):
+        state = "new"          # never linked anywhere: nothing can go out until the owner links it (Setup)
     return {"state": state, "transport": biz.get("wa_transport") or "laptop"}
 
 

@@ -89,6 +89,7 @@ _CMD_ALIASES = {
 # that the bot no longer pretends to be the control panel: it does alerts, the
 # morning and evening summary, and answering a question.
 MOVED_TO_APP = frozenset({
+    "APP", "LINK", "LOGIN",           # a fresh one-time sign-in link, e.g. for a new phone
     "LIST", "CHECK", "STOP", "START", "TERMS", "REMIND", "PROMISES", "CHASE",
     "EXCLUDE", "INCLUDE", "RECOVERED", "CASH", "FORECAST", "CARD",
     "REPORTCARD", "SCORE", "SCORECARD", "LETTER", "NOTICE", "SENT",
@@ -96,19 +97,36 @@ MOVED_TO_APP = frozenset({
 })
 
 
-def _app_link(token: str = "") -> str:
+LOGIN_HOURS = 72
+
+
+def _app_link(token: str = "", db=None) -> str:
     """The owner's own one-tap link into the phone app.
 
-    The token matters more than it looks. A bare /m link opens a sign-in
-    asking for a code the owner has never seen, so he closes it and goes back
-    to typing LIST. This chat is owner-only, so the link carries his token and
-    the app is simply open when it loads.
+    A bare /m link opens a sign-in asking for a code he has never seen, so he
+    closes it and goes back to typing LIST: the link must sign him in. It never
+    carries the shop's token itself (17 Dec 2026): a chat is read by family and
+    staff, forwarded and backed up, and the token never expires. It carries a
+    one-time login code instead (a pairing code: single use, 72 hours), which
+    the app trades for the token once and then scrubs from the address bar. An
+    old or forwarded link opens nothing. No code can be minted: a bare link.
     """
-    from urllib.parse import quote
     from app.config import settings as _st
     base = (getattr(_st, "public_base_url", "") or "https://app.tryasva.com")
     url = base.rstrip("/") + "/m"
-    return url + "?token=" + quote(token) if token else url
+    code = _login_code(token, db) if token else ""
+    return url + "?login=" + code if code else url
+
+
+def _login_code(token: str, db=None) -> str:
+    from app.services import pairing
+    try:
+        db = db or require_db()
+        b = (db.table("businesses").select("id").eq("agent_token", token).limit(1).execute()).data or []
+        return pairing.mint(db, b[0]["id"], ttl_hours=LOGIN_HOURS, note="phone-login")["code"] if b else ""
+    except Exception:
+        log.warning("could not mint a phone login code; sending a bare app link", exc_info=True)
+        return ""
 
 
 def _with_app_link(text: str, token: str = "") -> str:
@@ -220,14 +238,47 @@ def _lead_pitch() -> str:
             "- Sends your customers their bills and polite payment reminders\n"
             "- Reads their replies and tells you who paid and who to chase\n"
             "- Puts payments back into Tally for you\n\n"
-            f"ASVA is {FREE_TRIAL_TEXT}. Reply *YES* and our team will set it "
-            "up for you in a few minutes.\n"
+            f"ASVA is {FREE_TRIAL_TEXT}. Reply *YES* and you can start in two minutes, "
+            "right here in this chat.\n"
             "See how it works: https://tryasva.com")
 
 
 def _lead_interested() -> str:
     return ("Thank you! Our team will message you shortly to set up ASVA. "
             f"The first {settings.trial_days} days are free.")
+
+
+INSTALL_LINE = 'powershell -ep bypass -c "irm https://app.tryasva.com/download/TallyVoice-install.ps1 | iex"'
+SELF_SIGNUPS_PER_DAY = 25
+_signups: dict = {}
+
+
+def _self_signup(db, from_number: str) -> str:
+    """The prospect said YES: their shop is created on this very number, and everything to start is in one
+    message. "" when it cannot be done here (not an Indian mobile, already a shop, the day's cap): the team
+    takes over as before. The setup code goes on the Tally computer; the app link opens on this phone."""
+    from app.services import license as lic, pairing
+    day = date.today().isoformat()
+    if _signups.get(day, 0) >= SELF_SIGNUPS_PER_DAY:      # shortcut: per-process cap; a DB count if we run >1 worker
+        log.warning("Self-signup cap reached today; handing %s to the team", from_number)
+        return ""
+    try:
+        biz = lic.create_business(db, owner_name="", whatsapp_number=from_number, months=0)
+        code = pairing.mint(db, biz["id"], note="self-signup")
+    except Exception as e:                          # not an Indian mobile / number already a shop / DB down
+        log.info("Self-signup not possible for %s (%s): handing over", from_number, e)
+        return ""
+    _signups[day] = _signups.get(day, 0) + 1
+    log.info("Self-signup: business %s for %s", biz.get("id"), from_number)
+    return ("Your ASVA is ready, " + FREE_TRIAL_TEXT + ".\n\n"
+            "*1. On your Tally computer* (TallyPrime open), press Windows + R, paste this and press Enter:\n\n"
+            + INSTALL_LINE + "\n\n"
+            "*2. When it asks, type this setup code:*\n\n"
+            f"```{code['code_display']}```\n(one use, 24 hours)\n\n"
+            "*3. Open your ASVA app on this phone:*\n" + _app_link(biz.get("agent_token") or "", db)
+            + "\n\nIn the app, Setup links your WhatsApp, so bills and reminders go from your own number. "
+              "At the computer, hold Ctrl+Space and talk to Tally.\n\n"
+              "Stuck anywhere? Reply here and our team will help.")
 
 
 def _prospect_reply(db, from_number: str, text: str, upper: str) -> str:
@@ -249,6 +300,10 @@ def _prospect_reply(db, from_number: str, text: str, upper: str) -> str:
         log.info("ASVA lead (first pitch): %s", text[:80])
         return _lead_pitch()
     if decision == assistant.HANDOVER:
+        if settings.self_signup:
+            done = _self_signup(db, from_number)
+            if done:
+                return done
         log.info("ASVA lead (interested -> hand over): %s", text[:80])
         return _lead_interested()
     log.info("ASVA lead (silent, already handled)")
