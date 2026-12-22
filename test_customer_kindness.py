@@ -181,3 +181,18 @@ def test_the_button_shows_only_on_a_customer_link():
     lo, hi = pay_router._later_window()
     assert f'min="{lo.isoformat()}" max="{hi.isoformat()}"' in with_cust
     assert "Pick a date" not in without
+
+
+def test_the_amount_is_not_right_is_a_dispute_the_owner_hears_now(monkeypatch):
+    """22 Dec: a disputed bill is the slowest bill; the pay page lets the customer say so in one tap."""
+    from app.services import replies
+    monkeypatch.setattr(replies, "require_db", lambda: object())
+    db, note = DB(), AsyncMock()
+    tok = upi.pay_token(BIZ, Decimal("18400"), CUST)
+    with patch.object(pay_router, "get_client", return_value=db), \
+         patch.object(pay_router.whatsapp, "notify_owner", note):
+        r = client.post(f"/pay/{tok}/wrong?why=  rate  was 90 not 120 <b>")
+    assert r.json() == {"ok": True}
+    assert db.promises[0]["kind"] == "dispute" and "rate was 90 not 120" in db.promises[0]["raw_text"]
+    msg = note.await_args.args[1]
+    assert "Ramesh Traders says the amount on your pay link is not right" in msg and "CHASE Ramesh Traders" in msg

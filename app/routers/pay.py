@@ -170,6 +170,13 @@ _PAGE = """<!doctype html><html lang="en"><head>
   .invite a {{ display:block; text-align:center; text-decoration:none; font-weight:620; padding:13px;
     border-radius:12px; min-height:44px; box-sizing:border-box; border:1px solid #D9D7D2; color:var(--ink); }}
   .invite a:focus-visible {{ outline:3px solid #1F6FEB; outline-offset:2px; }}
+  .wrong {{ margin-top:14px; text-align:left; }}
+  .wrong summary {{ color:var(--mute); font-size:.88rem; cursor:pointer; text-align:center; padding:8px; min-height:44px;
+    box-sizing:border-box; list-style:none; text-decoration:underline; }}
+  .wrong summary::-webkit-details-marker {{ display:none; }}
+  .wrong[open] {{ display:grid; gap:8px; }}
+  .wrong input {{ font:inherit; padding:11px 12px; border:1px solid #D9D7D2; border-radius:12px; min-height:44px; }}
+  .wrong[hidden] {{ display:none; }}
   .later label {{ color:var(--mute); font-size:.85rem; }}
   .later input {{ font:inherit; padding:11px 12px; border:1px solid #D9D7D2; border-radius:12px; min-height:44px; }}
   @media (prefers-reduced-motion: reduce) {{ * {{ transition:none !important; }} }}
@@ -598,7 +605,12 @@ def _paid_section(token: str, shop: str) -> str:
             '<input type="date" id="laterd" min="' + lo.isoformat() + '" max="' + hi.isoformat() + '">'
             '<button type="button" id="laterbtn">I will pay on this date</button></div>'
             '<p id="laterok" hidden>Noted. ' + esc(shop) + ' has been told, and you will not get '
-            'reminders before that date.</p></div>'
+            'reminders before that date.</p>'
+            '<details class="wrong" id="wrongbox"><summary>The amount is not right</summary>'
+            '<input type="text" id="wrongw" maxlength="200" placeholder="What is wrong? (optional)">'
+            '<button type="button" id="wrongbtn">Tell ' + esc(shop) + '</button></details>'
+            '<p id="wrongok" hidden>Thank you. ' + esc(shop) + ' will check your bills. Reminders are '
+            'paused meanwhile.</p></div>'
             "<script>(function(){function post(u,b,ok,hide){b.disabled=true;"
             "fetch('/pay/'+" + tok + "+u,{method:'POST'}).then(function(r){return r.json()})"
             ".then(function(d){if(d&&d.ok){hide.forEach(function(e){e.hidden=true});"
@@ -608,7 +620,10 @@ def _paid_section(token: str, shop: str) -> str:
             "x=document.getElementById('laterbox'),d=document.getElementById('laterd');"
             "p.addEventListener('click',function(){post('/paid',p,'paidok',[p,x])});"
             "l.addEventListener('click',function(){if(!d.value){d.focus();return}"
-            "post('/later?d='+d.value,l,'laterok',[p,x])})})();</script>")
+            "post('/later?d='+d.value,l,'laterok',[p,x])});"
+            "var w=document.getElementById('wrongbtn'),wb=document.getElementById('wrongbox');"
+            "w.addEventListener('click',function(){post('/wrong?why='+encodeURIComponent("
+            "document.getElementById('wrongw').value),w,'wrongok',[p,x,wb])})})();</script>")
 
 
 async def _claim(token: str, *, kind: str, hold_until, usual: str, promise_date=None,
@@ -667,6 +682,21 @@ async def pay_already_paid(token: str):
             f'{name} tapped "I have already paid" on your pay link. Reminders paused '
             f"{how}. Check your account, then reply PAID {name} "
             f"to record it, or CHASE {name} to resume reminders now."))
+
+
+@router.post("/pay/{token}/wrong")
+async def pay_wrong(token: str, why: str = Query(default="")):
+    """The customer says the amount is not right: the same as a WhatsApp dispute ("bill galat hai"). Reminders
+    pause for dispute_hold_days and the owner hears it on day one, not when the bill is 60 days late."""
+    why = " ".join(why.split())[:200]
+    return await _claim(
+        token, kind="dispute",
+        hold_until=replies._cap(replies._now() + timedelta(days=settings.dispute_hold_days)),
+        usual=f"for {settings.dispute_hold_days} days",
+        raw_text="Tapped 'The amount is not right' on the pay link" + (f": {why}" if why else ""),
+        owner_text=lambda name, how: (
+            f"{name} says the amount on your pay link is not right" + (f': "{why}"' if why else "")
+            + f". Reminders paused {how}. Check their bills, then reply CHASE {name} to resume, or STOP {name}."))
 
 
 @router.post("/pay/{token}/later")
