@@ -175,7 +175,7 @@ _PAGE = """<!doctype html><html lang="en"><head>
     box-sizing:border-box; list-style:none; text-decoration:underline; }}
   .wrong summary::-webkit-details-marker {{ display:none; }}
   .wrong[open] {{ display:grid; gap:8px; }}
-  .wrong input {{ font:inherit; padding:11px 12px; border:1px solid #D9D7D2; border-radius:12px; min-height:44px; }}
+  .wrong input {{ font:inherit; padding:11px 12px; border:1px solid #D9D7D2; border-radius:12px; min-height:44px; width:100%; box-sizing:border-box; }}
   .wrong[hidden] {{ display:none; }}
   .later label {{ color:var(--mute); font-size:.85rem; }}
   .later input {{ font:inherit; padding:11px 12px; border:1px solid #D9D7D2; border-radius:12px; min-height:44px; }}
