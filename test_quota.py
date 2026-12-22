@@ -182,7 +182,7 @@ def test_owner_is_told_once_at_80_and_100_percent(count, fires, text):
         send(db)
     assert alert.await_count == (1 if fires else 0)
     if fires:
-        assert text in alert.await_args.args[1] and "Rs 149 + GST" in alert.await_args.args[1]
+        assert text in alert.await_args.args[1] and "Rs 199 + GST" in alert.await_args.args[1]
 
 
 def test_monthly_shops_get_no_allowance_alerts():

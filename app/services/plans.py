@@ -1,7 +1,7 @@
 """What each plan adds, beyond its party and message limits (models.PLAN_LIMITS).
 
 Tally Voice (starter): voice in Tally, reminders by e-mail, WhatsApp by bought credits. No salesmen.
-Voice + ASVA app (growth): + one salesman with the salesman app (more bought one by one).
+Voice + ASVA app (growth): owner app; salesmen bought one by one (Rs 99 a month each, none included on 2026-12v).
 Voice + ASVA team (pro, the older Recover, not sold since 23 Dec): 10 salesmen, where each visit was logged.
 
 The trial runs on Recover (license.create_business), so a new shop sees everything.
@@ -24,7 +24,7 @@ FEATURES: dict[Plan, dict] = {
     Plan.max: {"salesmen": 50, "visit_location": True},
 }
 
-UPGRADE_FOR = {"salesmen": "the ASVA app add-on", "visit_location": "Voice + ASVA team"}
+UPGRADE_FOR = {"salesmen": "a salesman add-on (Rs 99 a month)", "visit_location": "Voice + ASVA team"}
 
 
 def on_sale() -> tuple[str, str]:
@@ -54,10 +54,12 @@ def salesmen_allowed(db, biz: dict) -> int:
     if not n:
         return 0
     try:
-        row = (db.table("businesses").select("extra_salesmen").eq("id", biz["id"]).limit(1).execute().data or [{}])[0]
+        row = (db.table("businesses").select("extra_salesmen, price_version").eq("id", biz["id"]).limit(1)
+               .execute().data or [{}])[0]
     except Exception:                                    # before migration 075
         return n
-    return n + int(row.get("extra_salesmen") or 0)
+    included = plan_limits(plan_of(biz), row.get("price_version")).get("salesmen", n)   # 0 on 2026-12v: each one bought
+    return included + int(row.get("extra_salesmen") or 0)
 
 
 def mail_only(db, business_ids) -> set:

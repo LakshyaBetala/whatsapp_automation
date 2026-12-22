@@ -145,7 +145,7 @@ def _mail_list(lite: int, collect: int, recover: int) -> dict[Plan, dict[str, in
 
 
 def _voice_list(voice: int, with_app: int) -> dict[Plan, dict[str, int]]:
-    own = {Plan.starter: {"price": voice}, Plan.growth: {"price": with_app}, Plan.pro: {"price": with_app}}
+    own = {Plan.starter: {"price": voice}, Plan.growth: {"price": with_app, "salesmen": 0}, Plan.pro: {"price": with_app, "salesmen": 0}}
     # No debtor limit that matters: WhatsApp is paid per message, e-mail is free.
     return {**{p: {**PLAN_LIMITS[p], **o, "debtors": PLAN_LIMITS[Plan.max]["debtors"], "messages": 0,
                    "voice": VOICE_PLAN_COMMANDS} for p, o in own.items()},
@@ -169,12 +169,12 @@ def messages_included(price_version: str | None) -> bool:
 
 
 ADDON_MESSAGES = 500
-ADDON_PRICE = 149             # + GST
+ADDON_PRICE = 199             # + GST; refills and credits keep 50%+ margin at worst-case cost (user, 23 Dec)
 # Bought once, used after the month's own number, good for a year (migration 075). 23 Dec 2026 sizes.
-REFILLS = {"voice": {"label": "1,000 voice commands", "count": 1000, "price": 99},
+REFILLS = {"voice": {"label": "1,000 voice commands", "count": 1000, "price": 129},
            "messages": {"label": "500 WhatsApp messages", "count": ADDON_MESSAGES, "price": ADDON_PRICE},
-           "messages_2000": {"label": "2,000 WhatsApp messages", "count": 2000, "price": 549}}
-EXTRA_SALESMAN_PRICE = 99     # a month, + GST, with the ASVA app add-on
+           "messages_2000": {"label": "2,000 WhatsApp messages", "count": 2000, "price": 749}}
+EXTRA_SALESMAN_PRICE = 99     # a month, + GST, each salesman (with the ASVA app add-on; none included on 2026-12v)
 TRIAL_MESSAGE_CAP = 100       # the whole trial, on the yearly price list
 # Owner-facing sends (from ASVA's own number) never count against a shop's allowance.
 OWNER_MESSAGE_TYPES = frozenset({MessageType.eod_digest, MessageType.owner_alert, MessageType.bot_reply,

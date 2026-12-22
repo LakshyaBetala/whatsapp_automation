@@ -230,11 +230,11 @@ def team_page(token: str = Query(...), lang: str = Query("english"), app: int = 
     base = settings.public_base_url.rstrip("/") + "/s/"
 
     if not limit:
-        main = (f'<div class="card up"><h3 style="margin:0 0 6px">Salesmen come with the ASVA app add-on</h3>'
+        main = (f'<div class="card up"><h3 style="margin:0 0 6px">Add a salesman for Rs 99 a month</h3>'
                 '<div class="hint" style="margin:0 0 14px">Each salesman gets an app with only their own parties. They '
                 'record visits and cash, and make bills for you to approve. Nothing reaches Tally without your yes. '
-                'One salesman is included, more are Rs 99 a month each.</div>'
-                f'<a href="https://tryasva.com/pricing"><button>See the add-on</button></a></div>')
+                'It works with the ASVA app add-on. Message us on WhatsApp to add one.</div>'
+                f'<a href="https://tryasva.com/pricing"><button>See the add-ons</button></a></div>')
     else:
         items = ("".join(_man(s, base, plans.feature(biz, "visit_location")) for s in rows)
                  or '<div class="sm"><div class="sub">No salesmen yet. Add the first one here.</div></div>')

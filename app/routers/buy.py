@@ -68,7 +68,7 @@ def prices(request: Request):
         body["plans"].append({"plan": p.value, "label": PLAN_LABELS[p], "price": base,
                               "gst": gst, "total": total, "messages": lim["messages"],
                               "debtors": lim["debtors"], "voice": lim["voice"],
-                              "salesmen": FEATURES[p]["salesmen"],
+                              "salesmen": lim.get("salesmen", FEATURES[p]["salesmen"]),
                               "monthly": {"price": mb, "gst": mg, "total": mt}})
     resp = JSONResponse(body)
     origin = request.headers.get("origin", "")
