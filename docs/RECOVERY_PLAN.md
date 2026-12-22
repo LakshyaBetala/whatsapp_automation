@@ -88,7 +88,11 @@ claim it:
 - Measure per shop: days to pay, and the share of overdue bills paid within 7 days of a reminder.
 - Keep a small random **holdout** (for example 10% of parties never get the unread follow-up) and compare. That
   number becomes the sales line: "Parties paid N days sooner with ASVA."
-- Next build: the holdout flag plus a weekly lift report in the Command Center.
+- Built (22 Dec night): **"Paid within a week of an ASVA reminder: Rs X from N customers"** on the report card and
+  the phone's home. Only that money is called ASVA's; the old card called every receipt "money ASVA helped bring
+  back", which one sceptical trader would catch and stop trusting us. A holdout of base reminders is NOT done: no
+  owner accepts "we did not chase 10% of your customers". A holdout is fine only for the extra steps (unread
+  follow-up, silent list), where it costs the owner nothing; build that once 5+ shops send daily.
 
 ## Free and paid (pay for what you use)
 
@@ -133,9 +137,10 @@ even after the customer (needs a live Tally to test); a success-rate report per 
    (migration 077), free email reminders after the plan.
 2. Your test on this PC, then deploy (needs your approval): ASVA server, migration 077, and a restart of the shop
    WhatsApp processes so read ticks start flowing.
-3. Holdout and lift report, so we can prove the recovery number.
+3. Done 22 Dec night: honest "within a week of a reminder" proof; pay page "The amount is not right" (a one-tap
+   dispute: reminders pause, owner told on day one); morning "who owes you" card in the voice window.
 4. Referral reward and the "started from your reminder" message.
-5. "This bill is wrong" on the pay page.
+5. Holdout for the extra steps only, once 5+ shops send daily.
 6. Small first message pack; set up SES so free email works.
 7. AI voice calls (paid), after 1 to 6 are proven on your father's shop and 5 to 10 pilot shops.
 
@@ -146,3 +151,32 @@ even after the customer (needs a live Tally to test); a success-rate report per 
   under the payment card.
 - Voice: with Tally open on a company, say "Gupta Stores ka bill banao 2 ceiling fan at 1800". The bill should open
   with today's date and the customer, with no date question.
+
+## 22 Dec night: what the market research changed (sources in the research notes; vendor claims, unverified)
+
+- **Competitors** (CredFlow, Takkada, Vyapar, OkCredit, Khatabook, Tally's own WhatsApp add-on at Rs 1,300/yr + Meta
+  fees) all sell reminders. None combines Tally voice, customer replies understood, a pay page that takes a date or
+  a dispute, and owner-approved escalation. AI collection callers (Skit, Gnani, Vodex) sell to lenders, quote-only.
+- **Legal levers are narrower than we hoped.** The MSMED 45-day rule, 3x-bank-rate interest, Samadhaan/ODR and the
+  43B(h) tax hit on the buyer protect only Udyam-registered micro/small manufacturers and service providers;
+  traders and distributors (most Tally shops we sell to) are mostly not covered. So legal is a gated extra for the
+  shops that qualify, never the headline. The headline stays: reminders that arrive on their pay day, a pay page
+  that makes paying or promising one tap, and the owner told the moment someone goes silent or disputes.
+- **No public Indian evidence** on what timing, language or channel works on debtors. Our own sends, ticks,
+  replies and receipts are the only dataset; that is the moat, so every send and outcome must keep being logged.
+- **Costs**: WhatsApp utility ~Rs 0.115/msg (+BSP, GST), marketing ~Rs 0.86; SMS ~Rs 0.12-0.22 + DLT setup;
+  email ~free. AI calls ~Rs 4-6 per connected minute (vendor claim).
+
+### AI voice calls: the decision
+Paid add-on, step 7 of the ladder only: a customer 45+ days late who ignored 3 delivered reminders and has no
+promise. The owner approves each call in the morning list (never automatic). The call: shop name, amount, "when can
+you pay?", the date said becomes a promise exactly like the pay page; a dispute becomes a dispute. Hindi/Tamil/
+English. At ~Rs 5 a call against a Rs 20,000 due it pays for itself if one in a hundred calls brings money a week
+sooner. Not built yet: it needs a telephony account in the owner's name (the user signs up; Claude never creates
+accounts), and steps 1-6 proven on 5 pilot shops first.
+
+### Where I disagree with the earlier plan
+- Do not lead demos with bill-making by voice. Lead with the morning card and two instant answers; bills are
+  the second act once they trust it.
+- Do not promise "20% to 50%" anywhere public until the within-a-week number from 5 shops backs it.
+- Do not add more add-ons until one shop besides your father's pays for reminders.
