@@ -665,7 +665,8 @@ def _invite(business_id: str, shop: str) -> str:
     url = "https://app.tryasva.com/start?ref=" + quote(str(business_id or ""))
     return ('<div class="invite"><b>Your customers buy on credit too?</b>'
             f"<p>{esc(shop)} sends these reminders with ASVA. Your customers can get the same: their bills, "
-            "a reminder, and a page like this one to pay you. Free by email for shops on Tally.</p>"
+            "a reminder, and a page like this one to pay you. Free by email for shops on Tally, and bills typed "
+            "in Tally by voice from Rs 299 a month.</p>"
             f'<a href="{url}" target="_blank" rel="noopener noreferrer">Start free</a></div>')
 
 
