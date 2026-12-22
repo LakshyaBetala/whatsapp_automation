@@ -1435,10 +1435,10 @@ function renderBatches(){
   var listEl = document.getElementById('batchlist');
   var headerHtml = '<div class="batch-headers">'
     +'<div class="hcol-num">#</div>'
-    +'<div class="hcol-name">Batch Name</div>'
+    +'<div class="hcol-name">Group name</div>'
     +'<div class="hcol-lang">Language</div>'
-    +'<div class="hcol-upi">Payment Account</div>'
-    +'<div class="hcol-time">Send Time</div>'
+    +'<div class="hcol-upi">Payment account</div>'
+    +'<div class="hcol-time">Send time</div>'
     +'<div class="hcol-disc">Discount</div>'
     +'<div class="hcol-acts"></div>'
     +'</div>';
@@ -1466,10 +1466,10 @@ function collectBatches(){
       disc:parseFloat(r.querySelector('.bdisc').value)||0};
   });
 }
-function addBatch(){ if(BATCHES.length>=5){return;} BATCHES=collectBatches(); var dh=(BATCHES[0]&&BATCHES[0].hour!=null)?BATCHES[0].hour:11; BATCHES.push({name:'Batch '+(BATCHES.length+1),lang:'english',upi:'',hour:dh,disc:0}); renderBatches(); }
+function addBatch(){ if(BATCHES.length>=5){return;} BATCHES=collectBatches(); var dh=(BATCHES[0]&&BATCHES[0].hour!=null)?BATCHES[0].hour:11; BATCHES.push({name:'Group '+(BATCHES.length+1),lang:'english',upi:'',hour:dh,disc:0}); renderBatches(); }
 removeBatch = function(i){ BATCHES=collectBatches(); BATCHES.splice(i,1); renderBatches(); }
-function saveBatches(){
-  var msg=document.getElementById('batchmsg'); msg.textContent='Saving...';
+function saveBatches(msgId){
+  var msg=document.getElementById(msgId||'batchmsg'); msg.textContent='Saving...';
   fetch('/admin/batches',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({token:TOKEN,batches:collectBatches()})})
     .then(function(r){return r.json().then(function(d){return {ok:r.ok,d:d};});})
     .then(function(x){ if(x.ok){ BATCHES=x.d.batches; renderBatches(); msg.textContent='Saved'; } else { msg.textContent='Save failed'; } })
@@ -1484,6 +1484,20 @@ function previewBatch(i){
   // URL, and a cached reply is the other way a preview looks stuck.
   fetch('/admin/preview?'+p.toString(),{cache:'no-store'}).then(function(r){return r.json();}).then(function(d){box.textContent=d.message||'Preview not available.';}).catch(function(){box.textContent='Preview failed.';});
 }
+// The simple time and language at the top ARE group 1's: they mirror its row
+// in the Advanced list both ways, so there is one value and one save.
+function row0(cls){ return document.querySelector('#batchlist .brow .'+cls); }
+function syncSimple(){
+  var b=BATCHES[0]||{};
+  document.getElementById('stime').innerHTML=hourOpts(b.hour);
+  document.getElementById('slang').innerHTML=bopts(LANGS,b.lang||'english');
+  ['btime','blang'].forEach(function(c){ var e=row0(c); if(e) e.addEventListener('change', function(){
+    document.getElementById(c==='btime'?'stime':'slang').value=e.value; }); });
+}
+var _render0=renderBatches;
+renderBatches=function(){ _render0(); syncSimple(); };
+['stime','slang'].forEach(function(id){ document.getElementById(id).addEventListener('change', function(){
+  var e=row0(id==='stime'?'btime':'blang'); if(e) e.value=this.value; }); });
 renderBatches();
 """
 
@@ -1584,7 +1598,9 @@ renderBatches();
   .brm:hover {{ background: #fdebec; }}
   .bprev {{ padding: 7px 12px; }}
 
-  #savebatch{{background:#0a7d33;color:#fff;border:0;border-radius:6px;padding:9px 18px;font-size:1em}}
+  #savebatch,#savesimple{{background:#0a7d33;color:#fff;border:0;border-radius:6px;padding:9px 18px;font-size:1em}}
+  #simplemsg{{color:#0a7d33;font-weight:600}}
+  details.adv>summary{{cursor:pointer;font-weight:600;font-size:1.05rem}}
   #batchmsg{{color:#0a7d33;font-weight:600}}
   .guide{{background:#f4f9fd;border-left:3px solid #bfe2f7;border-radius:0 8px 8px 0;padding:9px 14px;margin:0 0 14px;font-size:.88em;line-height:1.6;color:#4a6b82}}
   details.guide summary{{cursor:pointer;font-weight:600;outline:none}}
@@ -1594,23 +1610,30 @@ renderBatches();
  <div class="wrap">
  {_topnav(token, lang, "reminders", biz=biz)}
  <h2>Reminders</h2>
- <div class="sub">Batch = language + UPI + time ka ek group. Dashboard me har party ko batch dein; message apne aap jaate hain.</div>
+ <div class="sub">Pick when reminders go and in which language. ASVA does the rest.</div>
 
  <div class="card">
-  <h3>Reminder batches</h3>
-  <details class="guide"><summary>Reminder kaise chalta hai (sab automatic):</summary>
+  <div class="row"><label for="stime">Send reminders at</label><select id="stime"></select></div>
+  <div class="row"><label for="slang">Customer language</label><select id="slang"></select></div>
+  <div style="margin-top:14px;display:flex;gap:10px;align-items:center"><button id="savesimple" onclick="saveBatches('simplemsg')">Save</button><span id="simplemsg" role="status"></span></div>
+  <details class="guide" style="margin-top:16px"><summary>Reminder kaise chalta hai (sab automatic):</summary>
 1. Naya bill = credit period ke andar vinamra yaad (30 din me 5 baar).<br>
 2. Due date ke baad = har ~7 din me overdue message, jab tak payment na aaye (max 200 din). Lambi credit walon ko utna hi lamba gap.<br>
 3. Phir ASVA aapko bolega: ab khud call karein.<br>
 4. Jis din party SELECT karo, ginti usi din se - overdue party ko usi din overdue message jata hai.<br>
 Ek party = EK message: saare bills jodkar, total + QR ke saath.</details>
+ </div>
+
+ <details class="card adv">
+  <summary>Advanced</summary>
+  <div class="hint" style="margin:10px 0 12px">Groups give some customers a different time, language, payment account or early-pay discount. Group 1 is everyone not put in another group. Change a party's group on its page.</div>
   <div id="batchlist"></div>
   <div style="margin-top:14px;display:flex;gap:10px;align-items:center;flex-wrap:wrap">
-    <button type="button" class="btn2" onclick="addBatch()">+ Batch add karein</button>
-    <button id="savebatch" onclick="saveBatches()">Save batches</button>
-    <span id="batchmsg"></span>
+    <button type="button" class="btn2" onclick="addBatch()">+ Add group</button>
+    <button id="savebatch" onclick="saveBatches()">Save groups</button>
+    <span id="batchmsg" role="status"></span>
   </div>
- </div>
+ </details>
 
  <div class="card">
   <h3>Closed days</h3>
@@ -1635,7 +1658,7 @@ Ek party = EK message: saare bills jodkar, total + QR ke saath.</details>
   </label>
   <div class="hint">Leave this unticked and a reminder due on a closed day waits for the next working day. Tick it if you trade through Sundays and festivals.</div>
   <div style="margin-top:14px">
-   <label for="defcd">Credit days when Tally does not say</label>
+   <label for="defcd">Days to pay when Tally does not say</label>
    <select id="defcd">
     <option value="30">30 days</option>
     <option value="45">45 days</option>
