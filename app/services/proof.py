@@ -80,6 +80,45 @@ def outstanding_total(db, business_id: str) -> Decimal:
         return Decimal(0)
 
 
+AFTER_DAYS = 7      # a payment this soon after a delivered reminder is counted as the reminder's
+
+
+def attribute(receipts: list, sends: list, days: int = AFTER_DAYS) -> dict:
+    """Receipts paid within `days` after a reminder to the same customer: the money ASVA can honestly claim.
+    receipts: [(client_id, date, amount)]; sends: [(client_id, date)]. Pure, so it is tested on its own."""
+    by: dict = {}
+    for cid, d in sends:
+        by.setdefault(cid, []).append(d)
+    amt, who, n = Decimal(0), set(), 0
+    for cid, d, a in receipts:
+        if cid and any(0 <= (d - s).days <= days for s in by.get(cid, ())):
+            amt += Decimal(str(a or 0))
+            who.add(cid)
+            n += 1
+    return {"amount": amt, "customers": len(who), "payments": n}
+
+
+def after_reminder(db, business_id: str, start: _dt.date, end: _dt.date) -> dict:
+    """attribute() over [start, end). Best-effort: any failure claims nothing."""
+    try:
+        rec = (db.table("tally_receipts").select("client_id, receipt_date, amount")
+               .eq("business_id", business_id).gte("receipt_date", start.isoformat())
+               .lt("receipt_date", end.isoformat()).execute()).data or []
+        rec = [(r.get("client_id"), _dt.date.fromisoformat(str(r["receipt_date"])[:10]), r.get("amount"))
+               for r in rec if r.get("client_id")]
+        if not rec:
+            return {"amount": Decimal(0), "customers": 0, "payments": 0}
+        since = (start - _dt.timedelta(days=AFTER_DAYS)).isoformat()
+        msgs = (db.table("messages").select("client_id, created_at, template_name")
+                .eq("business_id", business_id).eq("type", "reminder")
+                .in_("client_id", list({c for c, _, _ in rec})).gte("created_at", since).execute()).data or []
+        sends = [(m["client_id"], _dt.date.fromisoformat(str(m["created_at"])[:10])) for m in msgs
+                 if m.get("client_id") and m.get("template_name") != "cadence_marker"]
+        return attribute(rec, sends)
+    except Exception:
+        return {"amount": Decimal(0), "customers": 0, "payments": 0}
+
+
 def build_proof(db, business_id: str, today: _dt.date | None = None) -> dict:
     """The value snapshot for one business: recovered this month, recovered last
     month (for the trend line), and what is still outstanding."""
@@ -102,4 +141,5 @@ def build_proof(db, business_id: str, today: _dt.date | None = None) -> dict:
         "collected_pct": collection_pct(rec_now, billed_now),
         "collected_pct_last_month": collection_pct(rec_prev, billed_prev),
         "outstanding": outstanding_total(db, business_id),
+        "after_reminder": after_reminder(db, business_id, m_start, m_end),
     }

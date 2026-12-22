@@ -75,13 +75,20 @@ def build_card(db, business_id: str, business_name: str, *,
     lines += ["", (f"Still outstanding: {inr(out)}" if en
                    else f"Abhi baaki: {inr(out)}")]
 
-    # A short, honest closing line: encouragement if it worked, a nudge if not.
-    if this > 0:
-        lines += ["", ("That is money ASVA helped bring back. Keep it going!" if en
-                       else "Yeh paisa ASVA ne wapas dilane mein madad ki. Aise hi chalta rahe!")]
+    # Only what came within a week of a reminder is called ASVA's: an owner who checks must find it true.
+    ar = pf.get("after_reminder") or {}
+    ar_amt = Decimal(str(ar.get("amount") or 0))
+    if ar_amt > 0:
+        n = int(ar.get("customers") or 0)
+        lines += ["", (f"Paid within a week of an ASVA reminder: {inr(ar_amt)} from {n} customer{'s' if n != 1 else ''}"
+                       if en else f"ASVA reminder ke ek hafte mein aaya: {inr(ar_amt)}, {n} customers se")]
+    elif this > 0:
+        lines += ["", ("Keep reminders on for the customers who owe the most; next month's card shows what came "
+                       "back after them." if en else
+                       "Sabse zyada baaki walon ke reminders on rakhein; agle mahine card dikhayega unke baad kitna aaya.")]
     else:
         lines += ["", ("Record payments in Tally as they come, and next month's "
-                       "card will show the total ASVA helped recover." if en
+                       "card will show what came back after ASVA's reminders." if en
                        else "Payments Tally mein daalte rahein, agle mahine card mein "
-                       "poora total dikhega jo ASVA ne wapas dilaya.")]
+                       "dikhega ki ASVA ke reminders ke baad kitna aaya.")]
     return "\n".join(lines)

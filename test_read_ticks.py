@@ -99,3 +99,28 @@ def test_a_customer_who_ignores_every_reminder_is_a_call_for_the_owner():
     assert not is_silent(["sent", "sent", "delivered"], paid=False, promised=False)      # phone off: not ignoring
     assert not is_silent(["read", "read", "read"], paid=True, promised=False)            # paid something
     assert not is_silent(["read", "read", "read"], paid=False, promised=True)            # gave a date
+
+
+def test_only_money_within_a_week_of_a_reminder_is_called_asvas():
+    from datetime import date as D
+    from decimal import Decimal
+    from app.services.proof import attribute
+    sends = [("a", D(2026, 12, 1)), ("b", D(2026, 11, 1))]
+    rec = [("a", D(2026, 12, 6), 1000), ("a", D(2026, 12, 20), 500),      # 5 days after: counted; 19 days: not
+           ("b", D(2026, 12, 3), 700), ("c", D(2026, 12, 3), 900),        # a month after; never reminded
+           ("a", D(2026, 11, 30), 50)]                                    # paid BEFORE the reminder: not ours
+    got = attribute(rec, sends)
+    assert got == {"amount": Decimal(1000), "customers": 1, "payments": 1}
+
+
+def test_report_card_claims_only_attributed_money(monkeypatch):
+    from decimal import Decimal
+    from app.services import proof, report_card
+    base = {"month": "December", "recovered_this_month": Decimal(5000), "recovered_last_month": Decimal(0),
+            "outstanding": Decimal(9000)}
+    monkeypatch.setattr(report_card, "_payments_count", lambda *a, **k: 3)
+    monkeypatch.setattr(proof, "build_proof", lambda *a, **k: dict(base, after_reminder={"amount": Decimal(1200), "customers": 2}))
+    card = report_card.build_card(None, "b", "Shop")
+    assert "within a week of an ASVA reminder" in card and "1,200" in card and "helped" not in card
+    monkeypatch.setattr(proof, "build_proof", lambda *a, **k: dict(base, after_reminder={"amount": Decimal(0)}))
+    assert "helped" not in report_card.build_card(None, "b", "Shop")

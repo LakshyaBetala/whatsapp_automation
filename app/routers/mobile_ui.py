@@ -1691,7 +1691,10 @@ async function renderMoney(){
     inbox + sigBlock
     + '<div class="big fade"><div class="l">Recovered in ' + esc(m.recovered_month || 'this month')
     + '</div><div class="v num">' + rupee(m.recovered_this_month) + '</div>'
-    + pct + lastLine + '</div>'
+    + pct + lastLine
+    + (m.after_reminder_n ? '<div class="s">' + rupee(m.after_reminder) + ' of it within a week of a reminder, from '
+       + m.after_reminder_n + ' customer' + (m.after_reminder_n === 1 ? '' : 's') + '</div>' : '')
+    + '</div>'
     + '<div class="duo">'
     + '<div class="big fade d1"><div class="l">Coming in</div><div class="v num">'
     + rupee(m.coming_total) + '</div><div class="s">next ' + m.coming_days + ' days</div></div>'

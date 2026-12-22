@@ -197,6 +197,8 @@ def _build_summary(db, biz: dict) -> dict:
         "on_promise": sum(1 for p in parties if p["paused"]),
         "recovered_this_month": _inr(pf["recovered_this_month"]),
         "recovered_month": pf["month"],
+        "after_reminder": _inr((pf.get("after_reminder") or {}).get("amount") or 0),
+        "after_reminder_n": (pf.get("after_reminder") or {}).get("customers") or 0,
         "tally_synced": _tally_ago(db, bid),
         "chase": chase,
         "generated_at": _dt.datetime.now(_dt.timezone.utc).isoformat(),
@@ -1777,6 +1779,8 @@ def api_money(token: str = Query("")):
     return JSONResponse({
         "recovered_this_month": _inr(pf["recovered_this_month"]),
         "recovered_month": pf["month"],
+        "after_reminder": _inr((pf.get("after_reminder") or {}).get("amount") or 0),
+        "after_reminder_n": (pf.get("after_reminder") or {}).get("customers") or 0,
         "recovered_last_month": _inr(pf.get("recovered_last_month") or 0),
         "billed_this_month": _inr(pf.get("billed_this_month") or 0),
         "collected_pct": pf.get("collected_pct"),
