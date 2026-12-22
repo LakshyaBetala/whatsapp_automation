@@ -3914,7 +3914,7 @@ def admin_party(token: str = Query(...), client_id: str = Query(...), lang: str 
     <div class="hint" style="margin:0 0 12px">A firmer, one-time letter for a customer who is well past due. You send it; ASVA never does this on its own.</div>
     <div class="scroll">
       <div id="escmeta" style="font-weight:700;color:#1d2420;font-size:.95rem;margin-bottom:8px"></div>
-      <div style="font-size:.72rem;text-transform:uppercase;letter-spacing:.05em;color:#9a9a94;margin-bottom:5px">This exact message will be sent</div>
+      <div style="font-size:.72rem;font-weight:600;color:#9a9a94;margin-bottom:5px">This exact message will be sent</div>
       <div id="escpreview" style="white-space:pre-wrap;background:#f7f6f3;border:1px solid #eaeaea;border-radius:8px;padding:12px;font-size:.9rem;line-height:1.5"></div>
       <div class="hint" style="margin-top:10px">Sent once, from your own WhatsApp number, to this customer only. ASVA does not repeat it or get harsher on its own. Their reply comes straight to you.</div>
     </div>
@@ -4272,7 +4272,7 @@ async function delParty() {{
  .modalbox{background:#fff;max-width:460px;width:100%;border-radius:14px;padding:20px 22px;box-sizing:border-box;max-height:88vh;display:flex;flex-direction:column;overflow:hidden}
  .modalbox h3{margin:0 0 4px}
  .modalbox>.scroll{overflow-y:auto;margin:0 -22px;padding:0 22px;min-height:0}
- .modalbox label{display:block;font-size:.78rem;color:#787774;margin:14px 0 5px;text-transform:uppercase;letter-spacing:.04em}
+ .modalbox label{display:block;font-size:.88rem;color:#787774;margin:14px 0 5px;font-weight:600}
  .modalbox input{font:inherit;padding:11px 12px;border:1px solid #EAEAEA;border-radius:8px;width:100%;box-sizing:border-box}
  .mbtns{display:flex;justify-content:flex-end;gap:10px;margin-top:20px}
  /* The legal card: one heading, one sentence, one row of buttons. */
@@ -4286,7 +4286,7 @@ async function delParty() {{
  .lst{color:#787774;font-size:.88rem;line-height:1.5;margin-top:2px}
  .lmore{margin-top:14px;border-top:1px solid #F0F0EE;padding-top:12px}
  .lmore summary{cursor:pointer;color:#1f6c9f;font-size:.88rem}
- .tag{font-size:.75rem;border-radius:9999px;padding:2px 9px;text-transform:uppercase;letter-spacing:.04em;white-space:nowrap}
+ .tag{font-size:.75rem;border-radius:9999px;padding:2px 9px;font-weight:600;white-space:nowrap}
  .tag.ok{background:#edf3ec;color:#346538}
  .tag.warn{background:#fbf3db;color:#956400}
  .tag.due{background:#fdebec;color:#9f2f2d}
@@ -4318,11 +4318,11 @@ _CSS = """
  .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:14px;margin:22px 0}
  .card{background:#fff;border:1px solid #EAEAEA;border-radius:12px;padding:22px}
  .kpi .n{font-size:1.8rem;font-weight:700;letter-spacing:-0.02em;font-variant-numeric:tabular-nums}
- .kpi .l{color:#787774;font-size:.78rem;text-transform:uppercase;letter-spacing:.05em;margin-top:5px}
+ .kpi .l{color:#787774;font-size:.85rem;font-weight:600;margin-top:5px}
  h2{font-size:1rem;font-weight:600;margin:26px 0 10px}
  table{width:100%;border-collapse:collapse;background:#fff;border:1px solid #EAEAEA;border-radius:12px;overflow:hidden}
  th,td{padding:11px 14px;text-align:left;border-bottom:1px solid #EAEAEA;font-size:.92rem}
- th{color:#787774;font-weight:600;font-size:.76rem;text-transform:uppercase;letter-spacing:.04em}
+ th{color:#787774;font-weight:600;font-size:.85rem;font-weight:600}
  td.n,th.n{text-align:right;font-variant-numeric:tabular-nums}
  tr:last-child td{border-bottom:0}
  .age{display:flex;align-items:center;gap:12px;margin:9px 0}
@@ -4331,7 +4331,7 @@ _CSS = """
  .barwrap{flex:1;height:10px;background:#EDEDEA;border-radius:6px;overflow:hidden}
  .barwrap>i{display:block;height:100%;background:#9F2F2D}
  input{font:inherit;padding:10px 12px;border:1px solid #EAEAEA;border-radius:8px;background:#fff;width:100%;box-sizing:border-box}
- label{display:block;font-size:.78rem;color:#787774;margin:16px 0 5px;text-transform:uppercase;letter-spacing:.04em}
+ label{display:block;font-size:.88rem;color:#787774;margin:16px 0 5px;font-weight:600}
  button{font:inherit;background:#0a7d33;color:#fff;border:0;border-radius:8px;padding:11px 20px;cursor:pointer;transition:background 150ms ease,transform 120ms ease-out}
  button:hover{background:#086b2b}
  button:active{transform:scale(.97)}
@@ -4378,7 +4378,7 @@ _TODAY_CSS = """
  .hero{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:14px;margin:12px 0 0}
  .glance{margin-top:26px}
  .hcard{background:#fff;border:1px solid #EAEAEA;border-radius:14px;padding:20px}
- .hcard .l{color:#787774;font-size:.74rem;text-transform:uppercase;letter-spacing:.05em}
+ .hcard .l{color:#787774;font-size:.85rem;font-weight:600}
  .hcard .n{font-size:2rem;font-weight:700;letter-spacing:-.02em;font-variant-numeric:tabular-nums;margin-top:6px;line-height:1}
  .hcard .s{color:#787774;font-size:.82rem;margin-top:7px;line-height:1.4}
  .hcard.accent{background:#EDF3EC;border-color:#cfe4d0}
