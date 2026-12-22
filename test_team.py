@@ -402,3 +402,15 @@ def test_the_sales_app_opens_on_the_salesmans_own_link_and_android_trusts_the_ap
     assert {x["target"]["package_name"] for x in links} == {"com.tryasva.owner", "com.tryasva.sales"}
     assert all(len(x["target"]["sha256_cert_fingerprints"][0].split(":")) == 32 for x in links)
     assert {"ASVA.apk", "ASVA-Sales.apk"} <= downloads.PUBLIC <= set(downloads.ALLOWED)
+
+
+def test_rates_switched_off_hide_the_rates_the_owner_typed_on_approval(db):
+    """22 Dec: an approved bill came back to the salesman with the owner's rates and its total."""
+    s = _ravi(db)
+    db.t["salesman_bills"] = [{"id": "sb1", "business_id": "b1", "salesman_id": s["id"], "party": "Gupta",
+                               "lines": [{"item": "Holder", "qty": 2, "rate": 42}], "total": 84.0, "status": "approved",
+                               "created_at": dt.datetime.now(dt.timezone.utc).isoformat()}]
+    assert team_router.salesman_data(s["token"])["bills"][0]["total"] == 84.0
+    team.set_perms(db, "b1", db.t["salesmen"][0], {"rates": False})
+    b = team_router.salesman_data(s["token"])["bills"][0]
+    assert b["total"] is None and b["lines"][0]["rate"] is None and b["lines"][0]["qty"] == 2

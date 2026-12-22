@@ -308,7 +308,7 @@ function hBills() {
   const is = {all: () => true, open: b => b.status === 'waiting', go: b => b.status === 'approved' || b.status === 'typing', done: b => b.status === 'done', no: b => b.status === 'rejected'}, n = k => D.bills.filter(is[k]).length;
   const step = {waiting: 1, approved: 2, typing: 2, done: 3};
   put(title('Your bills'), chips([['all', 'All'], ['open', 'Waiting ' + n('open')], ['go', 'Approved ' + n('go')], ['done', 'In Tally ' + n('done')], ['no', 'Not approved ' + n('no')]], BF, 'bfilt') +
-    (D.bills.filter(is[BF]).length ? '<div class="panel">' + D.bills.filter(is[BF]).map(b => '<div class="bill"><div class="t"><div class="l"><b>' + esc(b.party) + '</b><small>' + day(b.created_at) + ', ' + b.lines.length + (b.lines.length > 1 ? ' items' : ' item') + (b.tally_number ? ', bill ' + esc(b.tally_number) : '') + '</small></div><div class="r num">' + inr(b.total) + '</div></div>' +
+    (D.bills.filter(is[BF]).length ? '<div class="panel">' + D.bills.filter(is[BF]).map(b => '<div class="bill"><div class="t"><div class="l"><b>' + esc(b.party) + '</b><small>' + day(b.created_at) + ', ' + b.lines.length + (b.lines.length > 1 ? ' items' : ' item') + (b.tally_number ? ', bill ' + esc(b.tally_number) : '') + '</small></div><div class="r num">' + (b.total == null ? '' : inr(b.total)) + '</div></div>' +
       (b.status === 'rejected' ? '<div class="why">Not approved' + (b.reason ? ': ' + esc(b.reason) : '') + '</div>' : '<div class="track">' + ['Sent', 'Approved', 'In Tally'].map((t, i) => '<span class="' + (i < step[b.status] ? 'y' : '') + '">' + t + '</span>').join('') + '</div>') + '</div>').join('') + '</div>'
       : none('bills', 'No bills here', 'A bill you make goes to the shop to approve, then into Tally.')));
 }

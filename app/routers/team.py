@@ -602,6 +602,9 @@ def salesman_data(token: str):
     if not can["dues"]:                     # the owner keeps what each party owes to themselves
         agenda = [a for a in agenda if a.get("why") != "late"]
         parties = [{**p, "due": 0, "late_days": 0} for p in parties]
+    if not can["rates"]:                    # the rates the owner typed on approval stay the owner's (22 Dec)
+        bills = [{**b, "total": None, "lines": [{**ln, "rate": None} if isinstance(ln, dict) else ln
+                                                 for ln in (b.get("lines") or [])]} for b in bills]
     return {"name": s["name"], "can": can, "shop": names.clean_business(biz.get("business_name") or ""),
             "parties": parties, "agenda": agenda, "day": team._today().isoformat(),
             "today": [{k: a.get(k) for k in ("party", "kind", "amount", "mode", "note", "promised_on", "created_at")} for a in acts],
