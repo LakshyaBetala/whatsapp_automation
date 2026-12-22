@@ -1205,7 +1205,7 @@ function renderGNotice(s) {
   const el = document.getElementById('gnotice');
   if (!el) return;
   const en = currentLang() === 'english';
-  const waOk = !!s.whatsapp, synced = !!s.lastSyncedAt;
+  const waOk = !!s.whatsapp, synced = !!s.lastSyncedAt, upiOk = !!s.upi;   // upi: /admin/sync-status
   if (!waOk) {
     el.className = 'crit'; el.style.display = 'flex';
     el.innerHTML =
@@ -1226,11 +1226,12 @@ function renderGNotice(s) {
     '<div class="gmsg"><b>' + (en ? 'Finish setup:' : 'Setup poora karein:') + '</b> ' +
     chk(true, en ? 'WhatsApp linked' : 'WhatsApp linked') +
     chk(synced, en ? 'Tally data' : 'Tally data') +
-    chk(false, en ? 'UPI' : 'UPI') + chk(false, en ? 'Reminders' : 'Reminder') + '</div>' +
+    // No endpoint says whether reminders are set up, so that item is not shown
+    // rather than shown as never done.
+    chk(upiOk, en ? 'UPI' : 'UPI') + '</div>' +
     '<div class="gbtns">' +
     (synced ? '' : '<button onclick="reloadData()">' + (en ? 'Get Tally data' : 'Tally data laayein') + '</button>') +
-    '<button onclick="show(\'accounts\')">' + (en ? 'Add UPI' : 'UPI daalein') + '</button>' +
-    '<button onclick="show(\'reminders\')">' + (en ? 'Set reminders' : 'Reminder set karein') + '</button>' +
+    (upiOk ? '' : '<button onclick="show(\'accounts\')">' + (en ? 'Add UPI' : 'UPI daalein') + '</button>') +
     '<button class="done" onclick="finishSetup();renderGNotice(window._lastStatus||{})">' +
     (en ? 'Done' : 'Ho gaya') + '</button></div>';
 }
