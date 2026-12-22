@@ -874,8 +874,7 @@ def admin_page(token: str = Query(...), lang: str = Query("english")):
 {_NAV_CSS}
 </style></head><body>
 {_topnav(token, lang, "dashboard", biz=biz)}
-{update_banner_html}
-{pick_banner_html}
+<div id="srvbanner">{pick_banner_html or update_banner_html}</div>
 <div class="catchband" id="catchband"></div>
 <h2>{biz['business_name']}</h2>
 <div class="sub">Tick a party to send it reminders. It saves at once. Time and holidays: <b>Reminders</b>.</div>
@@ -1234,6 +1233,12 @@ document.getElementById('imp_go').onclick = doImportNumbers;
 // customers at all. Everything routine lives on Today, which is the home
 // screen - saying it twice just crowded this page.
 function goPayments() {{ location.href = '/admin/payments?token=' + encodeURIComponent(TOKEN); }}
+// One banner at a time. Highest first: cannot read customers / none imported,
+// then reminders held back by a missed hour, then the server's one banner.
+let BIG_PROBLEM = false;
+function onlyBanner(id) {{
+  ['srvbanner', 'catchband'].forEach(b => {{ const e = document.getElementById(b); if (e && b !== id) e.style.display = 'none'; }});
+}}
 async function buildToday() {{
   const el = document.getElementById('todaycard'); if (!el) return;
   const rows = [];
@@ -1244,12 +1249,14 @@ async function buildToday() {{
     el.innerHTML = '<div style="font-weight:700;margin-bottom:6px;color:#9F2F2D">ASVA cannot read your customers</div>'
       + '<div style="line-height:1.6">' + SETUP_PROBLEM + '</div>'
       + '<div style="margin-top:10px;color:#787774">Nothing has been changed in Tally. Send this message to ASVA support and we will fix the setup.</div>';
+    BIG_PROBLEM = true; onlyBanner('todaycard');
     return;
   }}
   if (!rows.length && !HAS_PARTIES) {{
     el.innerHTML = '<div style="font-weight:700;margin-bottom:6px;color:#9F2F2D">No customers imported yet</div>'
       + '<div style="line-height:1.6">ASVA has not received a single customer from Tally, so there is nothing to chase. '
       + 'Open Tally, keep your company loaded, then press <b>Get latest from Tally</b>.</div>';
+    BIG_PROBLEM = true; onlyBanner('todaycard');
     return;
   }}
   // Everything else (payments to post, paid-claims, missing numbers) is the
@@ -1322,7 +1329,7 @@ async function checkCatchup() {{
   try {{
     const r = await fetch('/admin/catchup-status?token=' + encodeURIComponent(TOKEN));
     const d = await r.json();
-    if (!d.pending) return;
+    if (!d.pending || BIG_PROBLEM) return;
     const inr = n => '₹' + Math.round(n).toLocaleString('en-IN');
     const hrs = (d.missed_hours || []).map(h => (h < 10 ? '0' : '') + h + ':00').join(', ');
     const band = document.getElementById('catchband');
@@ -1331,6 +1338,7 @@ async function checkCatchup() {{
       '<button class="cbsend" onclick="catchup(\\'send\\')">Abhi bhejein</button>' +
       '<button class="cbskip" onclick="catchup(\\'skip\\')">Aaj skip karein</button>';
     band.style.display = 'block';
+    onlyBanner('catchband');
   }} catch (e) {{}}
 }}
 async function catchup(action) {{
@@ -4411,7 +4419,10 @@ def admin_today(token: str = Query(...), lang: str = Query("english")):
                  f'href="/admin/whatsapp?token={_h(token)}&lang={_h(lang)}">'
                  f'Keep reminders going when this computer is off: move WhatsApp to '
                  f'ASVA&#39;s server (2 minutes) &rarr;</a>')
-    body = warmup_banner + wa_banner + """<div id="thead"><h1 class="hi">Loading...</h1></div>
+    # One banner at a time: unfinished setup, then the warm-up note, then the
+    # WhatsApp move. The next one shows once the one above it is gone.
+    banner = _setup_left(token, lang) or warmup_banner or wa_banner
+    body = banner + """<div id="thead"><h1 class="hi">Loading...</h1></div>
 <div id="tflash" class="flash"></div>
 <div id="twrap"><div class="sk" style="margin-top:18px"><i></i><i></i><i></i></div></div>
 
@@ -4699,7 +4710,7 @@ setInterval(load, 30000);
         f'<title>{title} - Today</title>{_FAVICON}'
         f'<meta name="viewport" content="width=device-width,initial-scale=1">'
         f'<style>{_CSS}{_TODAY_CSS}</style>'
-        f'<div class="wrap">{_topnav(token, lang, "today", biz=biz)}{_setup_left(token, lang)}{body}</div>',
+        f'<div class="wrap">{_topnav(token, lang, "today", biz=biz)}{body}</div>',
         lang))
 
 
