@@ -250,7 +250,7 @@ def test_pwa_shell_serves_installable_html(monkeypatch):
     assert "/m/manifest.webmanifest" in r.text          # installable
     assert "serviceWorker" in r.text                    # registers the SW
     # Four destinations in a bottom bar, not a chat thread full of verbs.
-    for tab in ("Today", "Parties", "Money", "Setup"):
+    for tab in ("Today", "Parties", "Payments", "Settings"):
         assert "'" + tab + "'" in r.text, tab + " tab missing from the bottom bar"
     # The screen that decides whether a shop keeps ASVA.
     assert "Who should ASVA chase?" in r.text

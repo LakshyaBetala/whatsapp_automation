@@ -282,7 +282,7 @@ def team_page(token: str = Query(...), lang: str = Query("english"), app: int = 
                  f'<section class="pane" id="p-today">{activity}</section>')
     else:
         panes = f'<div style="margin-top:20px">{main}</div>'
-    nav = "" if app else admin._topnav(token, lang, "team")
+    nav = "" if app else admin._topnav(token, lang, "team", biz=biz)
     head = (f'<header><a href="/m" aria-label="Back to ASVA"><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg></a><div><b>Team</b>'
             f'<small>{escape(names.clean_business(biz["business_name"] or ""))}</small></div><img src="/logo.png" alt=""></header>') if app else ""
     body = f"""<h1>Team</h1><div class="muted">{escape(biz['business_name'] or '')}</div>
@@ -674,7 +674,7 @@ def salesman_bill(token: str, p: NewBillPayload, tasks: BackgroundTasks):
     return {"ok": True, "id": b.get("id"), "status": b["status"]}
 
 
-_LAUNCH_HTML = """<!doctype html><html lang="en"><meta charset="utf-8">
+_LAUNCH_HTML = r"""<!doctype html><html lang="en"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="theme-color" content="#17211b">
 <title>ASVA Sales</title><link rel="icon" href="/logo.png">
 <style>body{margin:0;min-height:100vh;display:flex;flex-direction:column;justify-content:center;padding:32px 24px;box-sizing:border-box;

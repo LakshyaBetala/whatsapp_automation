@@ -128,3 +128,9 @@ def test_an_unknown_provider_needs_its_server(shop, smtp):
     assert "Reminders go from a@myshop.in" in page and smtp["host"] == "smtp.myshop.in"
     bad = client.post("/admin/mailbox", data={"token": "t", "user": "a@b.in", "password": "x", "host": "<script>"}).text
     assert "Write your mail server" in bad and "&lt;script" not in bad
+
+
+def test_the_mail_server_box_shows_only_for_an_unknown_provider(shop):
+    page = client.get("/admin/mailbox?token=t").text
+    assert '<div id="hostrow" hidden>' in page and 'name="host"' in page   # still posted when shown
+    assert '"gmail.com"' in page and '"rediffmail.com"' in page             # the list the page checks against

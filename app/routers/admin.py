@@ -425,7 +425,6 @@ _NAV_CSS = """
  .topnav .sp{flex:1}
  .topnav a.lang{border:1px solid #EAEAEA;color:#1f6c9f;font-size:.85rem}
  .topnav a.lang.on{background:#0a7d33;color:#fff;border-color:#0a7d33}
- .topnav .ver{color:#b5b5b0;font-size:.72rem;padding:0 4px;align-self:center}
  /* Inside the desktop app the sidebar navigates and the app's own top bar
     carries Tally status + reload + language, so the whole in-page nav is
     hidden - no redundant strip on top of every page. */
@@ -434,15 +433,25 @@ _NAV_CSS = """
  :focus-visible{outline:2px solid #0a7d33;outline-offset:2px}
 """
 
+# The same five names as the desktop sidebar and the phone app. Analytics and
+# Team still have their pages; Team is reached from Today when a shop has it.
 _NAV_PAGES = [
     ("today", "Today", "/admin/today"),
-    ("dashboard", "Dashboard", "/admin"),
-    ("reminders", "Reminders", "/admin/reminders"),
+    ("dashboard", "Parties", "/admin"),
     ("payments", "Payments", "/admin/payments"),
-    ("analytics", "Analytics", "/admin/analytics"),
-    ("team", "Team", "/admin/team"),
-    ("accounts", "Accounts", "/admin/accounts"),
+    ("reminders", "Reminders", "/admin/reminders"),
+    ("accounts", "Settings", "/admin/accounts"),
 ]
+
+
+def _plan_has_salesmen(biz: dict | None) -> bool:
+    if not biz:
+        return False
+    try:
+        from app.services import plans
+        return bool(plans.feature(biz, "salesmen"))
+    except Exception:            # a plan name this build does not know: no Team link
+        return False
 
 
 def _vparts(v: str) -> tuple:
@@ -588,17 +597,22 @@ def _subscription_line(biz: dict) -> str:
             'Reminders are OFF. Renew to resume instantly.</div>')
 
 
-def _topnav(token: str, lang: str, active: str, self_url: str | None = None) -> str:
+def _topnav(token: str, lang: str, active: str, self_url: str | None = None,
+            biz: dict | None = None) -> str:
     """The one navigation bar every admin page shares: page links with the
     active page highlighted, plus a language switch. self_url overrides where
-    the language switch lands (e.g. stay on the same party page)."""
+    the language switch lands (e.g. stay on the same party page). Team shows
+    only on the team page itself or when biz's plan has salesmen."""
     cur = i18n.norm(lang)
     q = f"token={token}&lang={cur}"
+    pages = list(_NAV_PAGES)
+    if active == "team" or _plan_has_salesmen(biz):
+        pages.insert(4, ("team", "Team", "/admin/team"))
     links = "".join(
         f'<a class="pg {"on" if key == active else ""}" href="{path}?{q}">{label}</a>'
-        for key, label, path in _NAV_PAGES)
+        for key, label, path in pages)
     # self_url: path (+ its own params) WITHOUT token/lang - we append those.
-    base = self_url or next((p for k, _, p in _NAV_PAGES if k == active), "/admin")
+    base = self_url or next((p for k, _, p in pages if k == active), f"/admin/{active}")
     sep = "&" if "?" in base else "?"
     # Three real choices, the active one highlighted - not a blind cycle toggle.
     langpills = "".join(
@@ -612,10 +626,7 @@ def _topnav(token: str, lang: str, active: str, self_url: str | None = None) -> 
             f'document.documentElement.classList.add("in-app")</script>'
             f'<nav class="topnav"><span class="brand">ASVA</span>{links}'
             f'<span class="sp"></span>'
-            f'<a class="lang keep" href="#" onclick="location.reload();return false" '
-            f'title="Page fresh karein">&#8635; Reload</a>'
-            f'{langpills}'
-            f'<span class="ver">v{settings.app_version}</span></nav>')
+            f'{langpills}</nav>')
 
 
 @router.get("/admin", response_class=HTMLResponse)
@@ -656,40 +667,6 @@ def admin_page(token: str = Query(...), lang: str = Query("english")):
     clients.sort(key=lambda c: totals.get(c["id"], Decimal(0)), reverse=True)
     pick_banner_html = _pick_banner(db, biz, token, lang, clients, totals, overdue_days)
 
-    from app.services.batches import get_batches
-    batches = get_batches(biz)
-    multi_batch = len(batches) > 1
-
-    def _batch_lbl(b: dict) -> str:
-        lang = "English" if b.get("lang") == "english" else "Hinglish"
-        try:
-            hh = f'{int(b.get("hour", 11)):02d}:00'
-        except (TypeError, ValueError):
-            hh = "11:00"
-        return f'{lang} {hh}'
-
-    # Assignment used to need four controls that fought each other: a dropdown
-    # on every row, a second dropdown in the toolbar, an Apply button, and the
-    # Reminder? checkbox doing double duty as "which rows does Apply mean".
-    # Now there is ONE control. The chip in the Batch column IS the button; it
-    # opens a list of batches and saves the moment one is picked. The same list
-    # opened from the column header assigns every row currently shown, which is
-    # what the search box and the tabs are already for.
-    batch_meta = json.dumps([
-        {"i": i, "name": (b.get("name") or f"Batch {i + 1}"), "lbl": _batch_lbl(b)}
-        for i, b in enumerate(batches)])
-    # Five tints so the Batch column can be read down the page at a glance.
-    BTINT = ["#eaf7ee", "#e1f3fe", "#fbf3db", "#fdebec", "#eee9fb"]
-    BINK = ["#0a5d28", "#1f6c9f", "#8a6100", "#9f2f2d", "#54399c"]
-
-    def _bchip(cid: str, cur: int) -> str:
-        nm = (batches[cur].get("name") or f"Batch {cur + 1}")
-        nm = nm.replace("&", "&amp;").replace("<", "&lt;")
-        return (f'<button class="bchip" data-cid="{cid}" data-b="{cur}" '
-                f'style="background:{BTINT[cur % 5]};color:{BINK[cur % 5]}" '
-                f'title="Click to change the batch for this party">'
-                f'<b>{cur + 1}</b> {nm}</button>')
-
     rows = []
     for c in clients:
         out = totals.get(c["id"], Decimal(0))
@@ -724,18 +701,7 @@ def admin_page(token: str = Query(...), lang: str = Query("english")):
                 f'<button class="paybtn" data-cid="{c["id"]}" data-party="{nm_attr}">₹ Pay</button> '
                 f'<a class="nbills" href="/admin/party?token={token}&client_id={c["id"]}&lang={lang}" '
                 f'title="Bill add, edit ya delete karein">Bills</a>')
-        cd = c.get("credit_days")
-        cd_val = int(cd) if cd else 0
-        cd_label = f"{cd_val}d" if cd_val else "set"
-        # Reminder status badge: Off, no-bills dash, or next scheduled send.
         cbills = bills_by_client.get(c["id"], [])
-        if not rem_on:
-            rem_badge = '<span class="rbadge off">OFF</span>'
-        elif not cbills:
-            rem_badge = '<span class="rbadge none">-</span>'
-        else:
-            rl, rc = _next_reminder(biz, cbills, cd_val, today, _client_anchor(c))
-            rem_badge = f'<span class="rbadge" style="color:{rc};border-color:{rc}">{rl}</span>'
         # Days of limitation runway left on this party's soonest-expiring open
         # bill. Rows that are still inside the cadence sort last - they have no
         # decision pending.
@@ -748,11 +714,6 @@ def admin_page(token: str = Query(...), lang: str = Query("english")):
             rw = 9000
         else:
             rw = 99999
-        cur_batch = int(c.get("reminder_batch") or 0)
-        if cur_batch >= len(batches):
-            cur_batch = 0
-        batch_cell = (_bchip(c["id"], cur_batch) if multi_batch
-                      else f'<span class="rbadge none">{cur_batch + 1}</span>')
         _xs = "border-radius:5px;padding:4px 9px;font-size:.85em;cursor:pointer"
         if is_excl:
             actions = (f'<button class="exclbtn" data-cid="{c["id"]}" data-party="{nm_attr}" '
@@ -761,25 +722,18 @@ def admin_page(token: str = Query(...), lang: str = Query("english")):
         else:
             actions = (f'<button class="sendbtn" data-party="{nm_attr}">Send now</button> {pay_btn} '
                        f'<button class="exclbtn" data-cid="{c["id"]}" data-party="{nm_attr}" '
-                       f'data-exclude="1" title="Move to the do-not-chase list" '
-                       f'style="background:#fbf3db;color:#8a6100;border:1px solid #e2c46a;{_xs}">Exclude</button>')
+                       f'data-exclude="1" title="Stop all reminders to this party" '
+                       f'style="background:#fbf3db;color:#8a6100;border:1px solid #e2c46a;{_xs}">Don’t remind</button>')
         rows.append(
             f'<tr data-name="{cname.lower()}" data-amt="{float(out)}" data-od="{od}" '
             f'data-rw="{rw}" data-src="{src}" data-home="{home}">'
-            f'<td class="c-rem" data-label="Reminder?"><input type="checkbox" class="cb" value="{c["id"]}" {checked}></td>'
+            f'<td class="c-rem" data-label="Remind"><input type="checkbox" class="cb" value="{c["id"]}" aria-label="Send reminders to {nm_attr}" {checked}{" disabled" if is_excl else ""}></td>'
             f'<td class="c-party"><a class="plink" href="/admin/party?token={token}&client_id={c["id"]}&lang={lang}">{cname}</a></td>'
             f'<td class="amt" data-label="Baaki">{out_str}</td>'
             f'<td class="od" data-label="Overdue">{od_str}</td>'
-            f'<td data-label="Agla reminder">{rem_badge}</td>'
-            f'<td data-label="Batch">{batch_cell}</td>'
-            f'<td data-label="Credit days"><button class="termbtn" data-cid="{c["id"]}" data-party="{nm_attr}" data-cd="{cd_val}">{cd_label}</button></td>'
             f'<td class="ph" data-label="WhatsApp">{phone}</td>'
             f'<td class="c-act" data-label="Actions">{actions}</td></tr>'
         )
-
-    # Reminder style only drives the per-party schedule preview here; the
-    # actual settings live on the Reminders tab.
-    style = (biz.get("reminder_style") or "standard")
 
     # ── Plan usage (this month) ────────────────────────────────────────
     try:
@@ -830,11 +784,8 @@ def admin_page(token: str = Query(...), lang: str = Query("english")):
         rec_line = f'<div class="urec ok">Aapka {plan_label} plan sahi hai.</div>'
     bar_color = "#c0392b" if over_cap else "#0a7d33"
 
-    # Base cadence for the per-party schedule preview (truthful to what sends).
-    base_cadence_json = json.dumps(STYLE_CADENCE.get(style, STYLE_CADENCE["standard"]))
-
     html = f"""<!doctype html><html><head><meta charset="utf-8">
-<title>{biz['business_name']} - Dashboard</title>{_FAVICON}
+<title>{biz['business_name']} - Parties</title>{_FAVICON}
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <style>
  body{{font-family:'SF Pro Display','Helvetica Neue',system-ui,sans-serif;margin:16px auto;max-width:1440px;padding:0 14px;background:#F7F6F3;color:#2F3437}}
@@ -842,8 +793,6 @@ def admin_page(token: str = Query(...), lang: str = Query("english")):
  button{{font:inherit;padding:8px 14px;cursor:pointer;border:1px solid #EAEAEA;background:#fff;border-radius:8px;transition:background 150ms ease,transform 120ms ease-out}}
  button:hover{{background:#f4f4f1}}
  button:active{{transform:scale(.97)}}
- #save{{background:#0a7d33;color:#fff;border:0}}
- #save:hover{{background:#086b2b}}
  #msg{{color:#0a7d33;font-weight:600;margin-left:6px}}
  .bar{{position:sticky;top:0;background:#F7F6F3;padding:10px 0;display:flex;gap:8px;align-items:center;z-index:2;flex-wrap:wrap}}
  input[type=search]{{flex:1;padding:9px 12px;font-size:1em;min-width:140px;border:1px solid #EAEAEA;border-radius:8px;background:#fff}}
@@ -851,7 +800,7 @@ def admin_page(token: str = Query(...), lang: str = Query("english")):
  .tablewrap{{overflow-x:auto;-webkit-overflow-scrolling:touch;background:#fff;border:1px solid #EAEAEA;border-radius:12px}}
  table{{border-collapse:collapse;width:100%;min-width:760px}}
  td,th{{padding:9px 12px;border-bottom:1px solid #EAEAEA;text-align:left;font-size:.93em}}
- th{{background:#fff;font-size:.76em;color:#787774;text-transform:uppercase;letter-spacing:.04em}}
+ th{{background:#fff;font-size:.82em;color:#787774;font-weight:600}}
  tr:last-child td{{border-bottom:0}}
  tbody tr:hover td,tr:hover td{{background:#f7faf7}}
  input[type=checkbox].cb{{width:17px;height:17px;cursor:pointer}}
@@ -878,40 +827,21 @@ def admin_page(token: str = Query(...), lang: str = Query("english")):
  .subtabs button.on{{background:#0a7d33;color:#fff}}
  .addparty{{margin:8px 0 6px;border:1px solid #0a7d33;background:#eef7ef;color:#0a7d33;font-weight:600;border-radius:8px;padding:8px 14px;cursor:pointer}}
  .addparty:hover{{background:#e1f0e3}}
+ .more{{position:relative;display:inline-block}}
+ .more summary{{list-style:none;cursor:pointer;padding:9px 14px;border:1px solid #EAEAEA;border-radius:8px;background:#fff;font-weight:600;color:#555}}
+ .more summary::-webkit-details-marker{{display:none}}
+ .more[open] summary{{background:#f4f4f1}}
+ .more .menu{{position:absolute;right:0;top:calc(100% + 6px);z-index:5;background:#fff;border:1px solid #EAEAEA;border-radius:10px;box-shadow:0 8px 24px rgba(0,0,0,.12);padding:6px;min-width:250px}}
+ .more .menu button{{display:block;width:100%;text-align:left;border:0;background:#fff;padding:10px 12px}}
+ .more .menu button:hover{{background:#f4f9f4}}
  .sendbtn{{padding:5px 10px;font-size:.85em;border:1px solid #0a7d33;color:#0a7d33;background:#fff}}
  .sendbtn:disabled{{opacity:.5;cursor:default}}
  .paybtn{{padding:5px 10px;font-size:.85em;border:1px solid #7d5a0a;color:#7d5a0a;background:#fff}}
  .paybtn:disabled{{opacity:.5;cursor:default}}
  .nbills{{display:inline-block;padding:5px 10px;font-size:.85em;border:1px solid #1f6c9f;color:#1f6c9f;background:#fff;border-radius:8px;text-decoration:none;white-space:nowrap}}
  .nbills:hover{{background:#e1f3fe}}
- .termbtn{{padding:4px 10px;font-size:.85em}}
  .plink{{color:#1f6c9f;text-decoration:none;font-weight:600}}
  .plink:hover{{text-decoration:underline}}
- .bchip{{border:1px solid rgba(0,0,0,.10);border-radius:999px;padding:4px 11px;font-size:.84em;
-   cursor:pointer;white-space:nowrap;max-width:150px;overflow:hidden;text-overflow:ellipsis;font:inherit;
-   font-size:.84em;line-height:1.3}}
- .bchip b{{font-weight:800;margin-right:4px}}
- .bchip:hover{{filter:brightness(.96);border-color:rgba(0,0,0,.22)}}
- .bchip.saving{{opacity:.5;cursor:default}}
- .bhead{{background:#fff;border:1px solid #d7ddd7;border-radius:999px;color:#1f6c9f;
-   font-size:.82em;padding:2px 9px;margin-left:6px;cursor:pointer;text-transform:none;letter-spacing:0}}
- .bhead:hover{{background:#f1f6f1}}
- /* The batch picker: one list, opened from a row chip or from the column head. */
- .bpop{{position:absolute;z-index:12;display:none;background:#fff;border:1px solid #e3e7e2;
-   border-radius:12px;box-shadow:0 8px 28px rgba(0,0,0,.14);min-width:270px;max-width:320px;overflow:hidden}}
- .bpop.show{{display:block}}
- .bpophd{{padding:10px 14px;font-size:.8em;color:#787774;border-bottom:1px solid #f0f0ee;background:#fbfbfa}}
- .bpopitem{{position:relative;display:block;width:100%;text-align:left;background:#fff;border:0;
-   border-bottom:1px solid #f4f4f2;padding:11px 30px 11px 14px;cursor:pointer;font:inherit;
-   font-size:.92em;color:#2F3437}}
- .bpopitem:hover{{background:#f4f9f4}}
- .bpopitem .bl{{display:block;font-size:.82em;color:#787774;margin-top:2px}}
- .bpopitem.cur{{background:#f1f8f3}}
- .bpopitem.cur::after{{content:'✓';position:absolute;right:12px;top:50%;
-   transform:translateY(-50%);color:#0a7d33;font-weight:700}}
- .rbadge{{display:inline-block;font-size:.8em;border:1px solid #ccc;border-radius:12px;padding:2px 9px;white-space:nowrap}}
- .rbadge.off{{color:#999;border-color:#ddd;background:#f5f5f5}}
- .rbadge.none{{color:#bbb;border:0}}
  .modal{{position:fixed;inset:0;background:rgba(0,0,0,.45);display:none;align-items:center;justify-content:center;z-index:9}}
  .modal.show{{display:flex}}
  .modalbox{{background:#fff;max-width:420px;width:90%;border-radius:14px;padding:18px 20px}}
@@ -932,7 +862,7 @@ def admin_page(token: str = Query(...), lang: str = Query("english")):
    #ptable tr[data-name]{{display:block;border:1px solid #EAEAEA;border-radius:12px;background:#fff;margin:10px 0;padding:6px 14px}}
    #ptable td{{display:flex;align-items:center;justify-content:space-between;gap:14px;border:0;border-bottom:1px solid #F2F1EE;padding:9px 0;text-align:right;font-size:.95em}}
    #ptable tr[data-name] td:last-child{{border-bottom:0}}
-   #ptable td::before{{content:attr(data-label);color:#787774;font-size:.8em;font-weight:600;text-transform:uppercase;letter-spacing:.03em;text-align:left;flex:0 0 auto}}
+   #ptable td::before{{content:attr(data-label);color:#787774;font-size:.85em;font-weight:600;text-align:left;flex:0 0 auto}}
    #ptable td.c-party{{justify-content:flex-start;font-size:1.08em;font-weight:700;padding:4px 0 10px}}
    #ptable td.c-party::before{{display:none}}
    #ptable td.c-party .plink{{color:#2F3437}}
@@ -943,12 +873,11 @@ def admin_page(token: str = Query(...), lang: str = Query("english")):
  }}
 {_NAV_CSS}
 </style></head><body>
-{_topnav(token, lang, "dashboard")}
-{update_banner_html}
-{pick_banner_html}
+{_topnav(token, lang, "dashboard", biz=biz)}
+<div id="srvbanner">{pick_banner_html or update_banner_html}</div>
 <div class="catchband" id="catchband"></div>
 <h2>{biz['business_name']}</h2>
-<div class="sub">Tick = us party ko reminder ON. Batch, timing aur holidays: <b>Reminders</b> tab.</div>
+<div class="sub">Tick a party to send it reminders. It saves at once. Time and holidays: <b>Reminders</b>.</div>
 {_subscription_line(biz)}
 
 <div class="count"><b>{parties_n:,}</b> parties &middot; <b>{owing_n:,}</b> owe money now &middot; <b>&#8377;{_inr_digits(total_out)}</b> outstanding</div>
@@ -957,11 +886,9 @@ def admin_page(token: str = Query(...), lang: str = Query("english")):
 
 <div class="subtabs">
  <button class="on" data-sub="tally">Tally bills ({tally_n:,})</button>
- <button data-sub="nontally">Non-Tally bills ({nontally_n:,})</button>
- <button data-sub="exclude">Do-not-chase ({exclude_n:,})</button>
+ <button data-sub="nontally">Not in Tally ({nontally_n:,})</button>
+ <button data-sub="exclude">Don’t remind ({exclude_n:,})</button>
 </div>
-<button class="addparty" onclick="openAddParty()" title="Add a customer you track in ASVA only, not in Tally">+ Add non-Tally party</button>
-<button class="addparty" onclick="openImportNumbers()" title="Fill missing WhatsApp numbers by pasting contacts from your phone">Import numbers from phone</button>
 
 <div class="bar">
  <input type="search" id="q" placeholder="Party dhundo...">
@@ -972,15 +899,15 @@ def admin_page(token: str = Query(...), lang: str = Query("english")):
   <option value="name_owe">Naam: A to Z (baaki wale)</option>
   <option value="legal">Needs a decision: running out of time first</option>
  </select>
- <button onclick="setAll(true)" title="Sabko reminder ON karo">Sab ON</button>
- <button onclick="setAll(false)" title="Sabko reminder OFF karo">Sab OFF</button>
- <button id="save" onclick="save()">Save list</button>
  <button onclick="dueToday()" title="Aaj kaun ko reminder jayega dekhein">Aaj kaun?</button>
- <span id="msg"></span>
+ <details class="more"><summary>More</summary><div class="menu">
+  <button onclick="openAddParty()" title="A customer you track in ASVA only">+ Add customer not in Tally</button>
+  <button onclick="openImportNumbers()" title="Fill missing WhatsApp numbers by pasting contacts from your phone">Import numbers from phone</button>
+ </div></details>
+ <span id="msg" role="status"></span>
 </div>
-<div class="bpop" id="bpop"><div class="bpophd" id="bpophd"></div><div id="bpoplist"></div></div>
 <div class="tablewrap">
-<table id="ptable"><tr><th>Reminder?</th><th>Party</th><th>Baaki</th><th>Overdue</th><th>Agla reminder</th><th>Batch{' <button class="bhead" onclick="event.stopPropagation();openBatchPop(null,this)" title="Put every party shown below into one batch">all shown</button>' if multi_batch else ''}</th><th>Credit days</th><th>WhatsApp</th><th>Actions</th></tr>
+<table id="ptable"><tr><th>Remind</th><th>Party</th><th>Baaki</th><th>Overdue</th><th>WhatsApp</th><th>Actions</th></tr>
 {''.join(rows)}
 </table>
 </div>
@@ -995,8 +922,8 @@ def admin_page(token: str = Query(...), lang: str = Query("english")):
 
 <div class="modal" id="newpartymodal" onclick="if(event.target===this)this.classList.remove('show')">
   <div class="modalbox">
-    <h3>Add a non-Tally party</h3>
-    <div class="hint" style="margin:0 0 6px">A customer you track in ASVA only (not in Tally). Same reminders and payment handling.</div>
+    <h3>Add a customer not in Tally</h3>
+    <div class="hint" style="margin:0 0 6px">A customer you track in ASVA only. Same reminders and payment handling.</div>
     <label style="font-weight:600;display:block;margin:10px 0 5px">Party name</label>
     <input id="nb_name" type="text" maxlength="120" placeholder="Ramesh Traders"
       style="width:100%;padding:11px 12px;font-size:1em;border:1px solid #EAEAEA;border-radius:8px;box-sizing:border-box">
@@ -1006,21 +933,6 @@ def admin_page(token: str = Query(...), lang: str = Query("english")):
     <div style="margin-top:18px;text-align:right">
       <button onclick="document.getElementById('newpartymodal').classList.remove('show')">Cancel</button>
       <button id="nb_save" style="background:#0a7d33;color:#fff;border:0">Create</button>
-    </div>
-  </div>
-</div>
-
-<div class="modal" id="termmodal" onclick="if(event.target===this)this.classList.remove('show')">
-  <div class="modalbox">
-    <h3>Credit days &amp; reminder schedule</h3>
-    <div id="termparty" style="font-weight:700;margin-bottom:8px"></div>
-    <div class="row" style="margin:6px 0"><label style="min-width:auto;font-weight:600">Credit days</label>
-      <input id="termdays" type="number" min="1" max="730" style="width:90px;padding:8px;font-size:1em"> din</div>
-    <div class="hint" style="margin:0 0 8px">Tally se aaya hua, ya galat/khaali ho to yahan set karein.</div>
-    <div class="msgprev" id="termsched">...</div>
-    <div style="margin-top:12px;text-align:right">
-      <button onclick="document.getElementById('termmodal').classList.remove('show')">Close</button>
-      <button id="termsave" onclick="saveTerms()" style="background:#0a7d33;color:#fff;border:0">Save</button>
     </div>
   </div>
 </div>
@@ -1097,30 +1009,26 @@ const SETUP_PROBLEM = {setup_problem_js};
 const HAS_PARTIES = {has_parties_js};
 const LANG = {lang!r};
 
-// Sync time + Tally status + Reload live in the app's top bar now (global).
+// Sync time + Tally status live in the app's top bar now (global).
 // Here we only auto re-render when the 5-min auto-sync brings new data - and
-// never while the owner is mid-edit (their next Save/Reload picks it up).
+// never while the owner is mid-search.
 const SYNCED_AT = {synced_iso!r};   // ISO of last sync at page load (or "")
-let DIRTY = false;
 // window.__ASVA_DIRTY__ is read by the desktop shell before it reloads this
-// webview on a background Tally sync. "Busy" = the owner is mid-task and a reload
-// would yank the ground from under them: either ticked-but-unsaved reminder boxes
-// (DIRTY), OR an active search (typed text or the search box focused). While busy,
-// the shell skips reloading this page, so a 5-minute sync never wipes a selection
-// or throws them back to the top of an un-searched list.
+// webview on a background Tally sync. "Busy" = an active search (typed text or
+// the search box focused) or a dialog open. Ticks save at once, so they never
+// make the page busy.
 function _searchActive() {{
   var q = document.getElementById('q');
   return !!(q && (q.value || document.activeElement === q));
 }}
 function updateBusy() {{
-  try {{ window.__ASVA_DIRTY__ = DIRTY || _searchActive() || _asvaBusy(); }} catch (e) {{}}
+  try {{ window.__ASVA_DIRTY__ = _searchActive() || _asvaBusy(); }} catch (e) {{}}
 }}
-function markDirty() {{ DIRTY = true; updateBusy(); }}
 setInterval(async () => {{
   try {{
     const r = await fetch('/admin/sync-status?token=' + encodeURIComponent(TOKEN));
     const s = await r.json();
-    if (s.last_synced_at && s.last_synced_at !== SYNCED_AT && !DIRTY && !_searchActive()) location.reload();
+    if (s.last_synced_at && s.last_synced_at !== SYNCED_AT && !_searchActive() && !_asvaBusy()) location.reload();
   }} catch (e) {{}}
 }}, 90000);
 
@@ -1138,13 +1046,22 @@ function applyFilter() {{
 document.getElementById('q').addEventListener('input', () => {{ applyFilter(); updateBusy(); }});
 document.getElementById('q').addEventListener('focus', updateBusy);
 document.getElementById('q').addEventListener('blur', updateBusy);
-function setAll(v) {{
-  markDirty();
-  document.querySelectorAll('tr[data-name]').forEach(r => {{
-    if (r.style.display !== 'none') r.querySelector('.cb').checked = v;
-  }});
+// Each tick saves the moment it changes; a failed save puts the tick back.
+async function saveTick(cb) {{
+  const msg = document.getElementById('msg');
+  cb.disabled = true;
+  let ok = false;
+  try {{
+    const r = await fetch('/admin/set-reminder', {{method:'POST', headers:{{'Content-Type':'application/json'}},
+      body: JSON.stringify({{token: TOKEN, client_id: cb.value, enabled: cb.checked}})}});
+    ok = r.ok;
+  }} catch (e) {{ ok = false; }}
+  cb.disabled = false;
+  if (!ok) cb.checked = !cb.checked;
+  msg.textContent = ok ? (cb.checked ? 'Reminders on' : 'Reminders off') : 'Could not save. Check your connection and try again.';
+  setTimeout(() => {{ if (msg.textContent.indexOf('Could not') < 0) msg.textContent = ''; }}, 2500);
 }}
-document.querySelectorAll('.cb').forEach(c => c.addEventListener('change', markDirty));
+document.querySelectorAll('.cb').forEach(c => c.addEventListener('change', () => saveTick(c)));
 function sortRows() {{
   const key = document.getElementById('sort').value;
   OWING_ONLY = (key === 'name_owe');   // this option also filters to debtors
@@ -1159,17 +1076,6 @@ function sortRows() {{
   if (tb) rows.forEach(r => tb.appendChild(r));
   applyFilter();   // re-apply so the owing-only filter takes/releases effect
 }}
-async function save() {{
-  const enabled = [...document.querySelectorAll('.cb:checked')].map(c => c.value);
-  document.getElementById('msg').textContent = 'Saving...';
-  const r = await fetch('/admin/save', {{method:'POST', headers:{{'Content-Type':'application/json'}},
-    body: JSON.stringify({{token: TOKEN, enabled_ids: enabled}})}});
-  const d = await r.json();
-  document.getElementById('msg').textContent =
-    r.ok ? `✓ Saved - ${{d.enabled}} ON, ${{d.disabled}} OFF` : 'Save failed';
-  if (r.ok) {{ DIRTY = false; updateBusy(); }}
-}}
-
 // sub-tabs filter the party table: Tally vs Non-Tally
 document.querySelectorAll('.subtabs button').forEach(b => b.onclick = () => {{
   document.querySelectorAll('.subtabs button').forEach(x => x.classList.toggle('on', x === b));
@@ -1187,7 +1093,7 @@ function recountTabs() {{
   document.querySelectorAll('tr[data-src]').forEach(r => {{
     if (n[r.dataset.src] !== undefined) n[r.dataset.src]++;
   }});
-  const label = {{tally: 'Tally bills', nontally: 'Non-Tally bills', exclude: 'Do-not-chase'}};
+  const label = {{tally: 'Tally bills', nontally: 'Not in Tally', exclude: 'Don’t remind'}};
   document.querySelectorAll('.subtabs button[data-sub]').forEach(b => {{
     const k = b.dataset.sub;
     if (label[k]) b.textContent = label[k] + ' (' + n[k].toLocaleString('en-IN') + ')';
@@ -1196,7 +1102,7 @@ function recountTabs() {{
 async function toggleExclude(btn) {{
   const cid = btn.dataset.cid, exclude = btn.dataset.exclude === '1', party = btn.dataset.party;
   const ask = exclude
-    ? party + ' ko do-not-chase list me daalein? Reminders band ho jayenge.'
+    ? party + ' ko Don’t remind list me daalein? Reminders band ho jayenge.'
     : party + ' ko wapas laayein? Woh phir se chase list me aa jayega.';
   if (!confirm(ask)) return;
   const row = btn.closest('tr');
@@ -1211,15 +1117,18 @@ async function toggleExclude(btn) {{
   btn.disabled = false;
   if (!ok) {{
     if (row && wasSrc) row.dataset.src = wasSrc;
-    btn.textContent = exclude ? 'Exclude' : 'Bring back';
+    btn.textContent = exclude ? 'Don’t remind' : 'Bring back';
     alert('That did not go through. Check the connection and try again.');
     return;
   }}
   if (row) row.dataset.src = exclude ? 'exclude' : (row.dataset.home || 'tally');
   btn.dataset.exclude = exclude ? '0' : '1';
-  btn.textContent = exclude ? 'Bring back' : 'Exclude';
+  btn.textContent = exclude ? 'Bring back' : 'Don’t remind';
   const cb = row && row.querySelector('input.cb');
-  if (cb) cb.checked = !exclude;        // an excluded party is never chased
+  // An excluded party is never chased: show it unticked and locked. The server
+  // keeps its reminder setting, so bringing it back restores the real tick.
+  if (cb && exclude) {{ cb.dataset.was = cb.checked ? '1' : '0'; cb.checked = false; cb.disabled = true; }}
+  if (cb && !exclude) {{ if (cb.dataset.was) cb.checked = cb.dataset.was === '1'; cb.disabled = false; }}
   recountTabs();
   applyFilter();                         // the row leaves the tab you are on
 }}
@@ -1324,6 +1233,12 @@ document.getElementById('imp_go').onclick = doImportNumbers;
 // customers at all. Everything routine lives on Today, which is the home
 // screen - saying it twice just crowded this page.
 function goPayments() {{ location.href = '/admin/payments?token=' + encodeURIComponent(TOKEN); }}
+// One banner at a time. Highest first: cannot read customers / none imported,
+// then reminders held back by a missed hour, then the server's one banner.
+let BIG_PROBLEM = false;
+function onlyBanner(id) {{
+  ['srvbanner', 'catchband'].forEach(b => {{ const e = document.getElementById(b); if (e && b !== id) e.style.display = 'none'; }});
+}}
 async function buildToday() {{
   const el = document.getElementById('todaycard'); if (!el) return;
   const rows = [];
@@ -1334,12 +1249,14 @@ async function buildToday() {{
     el.innerHTML = '<div style="font-weight:700;margin-bottom:6px;color:#9F2F2D">ASVA cannot read your customers</div>'
       + '<div style="line-height:1.6">' + SETUP_PROBLEM + '</div>'
       + '<div style="margin-top:10px;color:#787774">Nothing has been changed in Tally. Send this message to ASVA support and we will fix the setup.</div>';
+    BIG_PROBLEM = true; onlyBanner('todaycard');
     return;
   }}
   if (!rows.length && !HAS_PARTIES) {{
     el.innerHTML = '<div style="font-weight:700;margin-bottom:6px;color:#9F2F2D">No customers imported yet</div>'
       + '<div style="line-height:1.6">ASVA has not received a single customer from Tally, so there is nothing to chase. '
       + 'Open Tally, keep your company loaded, then press <b>Get latest from Tally</b>.</div>';
+    BIG_PROBLEM = true; onlyBanner('todaycard');
     return;
   }}
   // Everything else (payments to post, paid-claims, missing numbers) is the
@@ -1412,7 +1329,7 @@ async function checkCatchup() {{
   try {{
     const r = await fetch('/admin/catchup-status?token=' + encodeURIComponent(TOKEN));
     const d = await r.json();
-    if (!d.pending) return;
+    if (!d.pending || BIG_PROBLEM) return;
     const inr = n => '₹' + Math.round(n).toLocaleString('en-IN');
     const hrs = (d.missed_hours || []).map(h => (h < 10 ? '0' : '') + h + ':00').join(', ');
     const band = document.getElementById('catchband');
@@ -1421,6 +1338,7 @@ async function checkCatchup() {{
       '<button class="cbsend" onclick="catchup(\\'send\\')">Abhi bhejein</button>' +
       '<button class="cbskip" onclick="catchup(\\'skip\\')">Aaj skip karein</button>';
     band.style.display = 'block';
+    onlyBanner('catchband');
   }} catch (e) {{}}
 }}
 async function catchup(action) {{
@@ -1436,129 +1354,6 @@ async function catchup(action) {{
 }}
 checkCatchup();
 
-// ── Batch assignment: one control, two scopes ──────────────────
-// The chip in the Batch column opens this list and saves on the pick - no
-// dropdown to change, no Apply to remember, and nothing to tick first. Opened
-// from the column header instead, it assigns every row currently shown, so the
-// search box and the tabs ARE the bulk selection.
-function esc(s){{ return String(s==null?'':s).replace(/[&<>]/g, m => ({{'&':'&amp;','<':'&lt;','>':'&gt;'}}[m])); }}
-const BATCHES = {batch_meta};
-const BTINT = ['#eaf7ee','#e1f3fe','#fbf3db','#fdebec','#eee9fb'];
-const BINK  = ['#0a5d28','#1f6c9f','#8a6100','#9f2f2d','#54399c'];
-let BPOP_TARGET = null;      // a chip element, or null = every row shown
-
-function shownChips() {{
-  return [...document.querySelectorAll('#ptable tr[data-name]')]
-    .filter(r => r.style.display !== 'none')
-    .map(r => r.querySelector('.bchip')).filter(Boolean);
-}}
-function openBatchPop(chip, anchor) {{
-  BPOP_TARGET = chip;
-  const pop = document.getElementById('bpop');
-  const cur = chip ? parseInt(chip.dataset.b) : -1;
-  const n = chip ? 1 : shownChips().length;
-  document.getElementById('bpophd').textContent = chip
-    ? 'Batch for this party'
-    : 'Put all ' + n + ' parties shown into';
-  document.getElementById('bpoplist').innerHTML = BATCHES.map(b =>
-    '<button class="bpopitem' + (b.i === cur ? ' cur' : '') + '" data-i="' + b.i + '">' +
-    '<b>' + (b.i + 1) + '.</b> ' + esc(b.name) +
-    '<span class="bl">' + esc(b.lbl) + '</span></button>').join('');
-  [...pop.querySelectorAll('.bpopitem')].forEach(it =>
-    it.onclick = () => pickBatch(parseInt(it.dataset.i)));
-  // Place it under whatever was clicked, pulled back inside the window.
-  const r = anchor.getBoundingClientRect();
-  pop.classList.add('show');
-  const w = pop.offsetWidth;
-  pop.style.left = Math.max(8, Math.min(r.left + window.scrollX, window.innerWidth - w - 10)) + 'px';
-  pop.style.top = (r.bottom + window.scrollY + 6) + 'px';
-}}
-function closeBatchPop() {{
-  document.getElementById('bpop').classList.remove('show');
-  BPOP_TARGET = null;
-}}
-document.addEventListener('click', ev => {{
-  if (ev.target.closest('#bpop') || ev.target.closest('.bchip') || ev.target.closest('.bhead')) return;
-  closeBatchPop();
-}});
-document.addEventListener('keydown', ev => {{ if (ev.key === 'Escape') closeBatchPop(); }});
-
-function paintChip(chip, i) {{
-  const b = BATCHES[i] || {{i: i, name: 'Batch ' + (i + 1)}};
-  chip.dataset.b = i;
-  chip.innerHTML = '<b>' + (i + 1) + '</b> ' + esc(b.name);
-  chip.style.background = BTINT[i % 5];
-  chip.style.color = BINK[i % 5];
-}}
-async function pickBatch(i) {{
-  const chips = BPOP_TARGET ? [BPOP_TARGET] : shownChips();
-  const bulk = !BPOP_TARGET;
-  closeBatchPop();
-  if (!chips.length) return;
-  if (bulk && !confirm('Put all ' + chips.length + ' parties shown into batch ' +
-      (i + 1) + ' (' + (BATCHES[i] || {{}}).name + ')?')) return;
-  const ids = chips.map(ch => ch.dataset.cid);
-  chips.forEach(ch => ch.classList.add('saving'));
-  const msg = document.getElementById('msg');
-  msg.textContent = 'Saving...';
-  try {{
-    const r = await fetch('/admin/assign-batch', {{method:'POST', headers:{{'Content-Type':'application/json'}},
-      body: JSON.stringify({{token: TOKEN, client_ids: ids, batch: i}})}});
-    if (!r.ok) throw new Error('http');
-    chips.forEach(ch => paintChip(ch, i));
-    msg.textContent = chips.length === 1
-      ? 'Saved'
-      : chips.length + ' parties → batch ' + (i + 1);
-  }} catch (e) {{
-    msg.textContent = 'Could not save. Check your connection and try again.';
-  }}
-  chips.forEach(ch => ch.classList.remove('saving'));
-  setTimeout(() => {{ if (msg.textContent.indexOf('Could not') < 0) msg.textContent = ''; }}, 3000);
-}}
-document.querySelectorAll('.bchip').forEach(ch =>
-  ch.onclick = (ev) => {{ ev.stopPropagation(); openBatchPop(ch, ch); }});
-
-
-// ── Per-party credit days + read-only reminder schedule ──────────────
-const BASE_CADENCE = {base_cadence_json};   // reminder timing is ASVA's logic
-let TERM_CID = null;
-function schedText(cd) {{
-  cd = cd || 30;
-  const days = BASE_CADENCE.map(d => Math.max(1, Math.min(cd, Math.round(d * cd / 30))));
-  const uniq = [...new Set(days)];
-  // Must stay the same arithmetic as party_repeat_days() in reminder_sweep.py.
-  // These two formulas disagreed for months: this screen scaled on the party's
-  // credit days and said 14, while the engine scaled on the BILL's stored term,
-  // which Tally left at 0, so it actually sent every 7.
-  const ov = Math.max(7, Math.round(7 * cd / 30));
-  return 'Reminders go out on these days after the bill:\\n  day ' + uniq.join(', ') + '\\n' +
-         'Then one overdue reminder every ' + ov + ' days, for this party as a\\n' +
-         'whole however many bills are open, up to 300 days past due.\\n' +
-         'After that ASVA stops and asks you to escalate.\\n\\n' +
-         '(ASVA sets the timing. You only set the credit days.)';
-}}
-function openTerms(btn) {{
-  TERM_CID = btn.dataset.cid;
-  const cd = parseInt(btn.dataset.cd) || 30;
-  document.getElementById('termparty').textContent = btn.dataset.party;
-  document.getElementById('termdays').value = cd;
-  document.getElementById('termsched').textContent = schedText(cd);
-  document.getElementById('termmodal').classList.add('show');
-}}
-document.getElementById('termdays').addEventListener('input', e =>
-  document.getElementById('termsched').textContent = schedText(parseInt(e.target.value)));
-document.querySelectorAll('.termbtn').forEach(b => b.onclick = () => openTerms(b));
-async function saveTerms() {{
-  const days = parseInt(document.getElementById('termdays').value);
-  if (!(days >= 1 && days <= 730)) {{ alert('Credit days 1 se 730 ke beech likhein.'); return; }}
-  const btn = document.getElementById('termsave'); btn.disabled = true; btn.textContent = '...';
-  try {{
-    const r = await fetch('/admin/set-credit-days', {{method:'POST', headers:{{'Content-Type':'application/json'}},
-      body: JSON.stringify({{token: TOKEN, client_id: TERM_CID, days: days}})}});
-    if (r.ok) {{ location.reload(); }}
-    else {{ btn.disabled = false; btn.textContent = 'Save'; alert('Save failed'); }}
-  }} catch (e) {{ btn.disabled = false; btn.textContent = 'Save'; alert('Save failed'); }}
-}}
 </script></body></html>"""
     return HTMLResponse(_ui_translate(html, lang))
 
@@ -1640,10 +1435,10 @@ function renderBatches(){
   var listEl = document.getElementById('batchlist');
   var headerHtml = '<div class="batch-headers">'
     +'<div class="hcol-num">#</div>'
-    +'<div class="hcol-name">Batch Name</div>'
+    +'<div class="hcol-name">Group name</div>'
     +'<div class="hcol-lang">Language</div>'
-    +'<div class="hcol-upi">Payment Account</div>'
-    +'<div class="hcol-time">Send Time</div>'
+    +'<div class="hcol-upi">Payment account</div>'
+    +'<div class="hcol-time">Send time</div>'
     +'<div class="hcol-disc">Discount</div>'
     +'<div class="hcol-acts"></div>'
     +'</div>';
@@ -1671,10 +1466,10 @@ function collectBatches(){
       disc:parseFloat(r.querySelector('.bdisc').value)||0};
   });
 }
-function addBatch(){ if(BATCHES.length>=5){return;} BATCHES=collectBatches(); var dh=(BATCHES[0]&&BATCHES[0].hour!=null)?BATCHES[0].hour:11; BATCHES.push({name:'Batch '+(BATCHES.length+1),lang:'english',upi:'',hour:dh,disc:0}); renderBatches(); }
+function addBatch(){ if(BATCHES.length>=5){return;} BATCHES=collectBatches(); var dh=(BATCHES[0]&&BATCHES[0].hour!=null)?BATCHES[0].hour:11; BATCHES.push({name:'Group '+(BATCHES.length+1),lang:'english',upi:'',hour:dh,disc:0}); renderBatches(); }
 removeBatch = function(i){ BATCHES=collectBatches(); BATCHES.splice(i,1); renderBatches(); }
-function saveBatches(){
-  var msg=document.getElementById('batchmsg'); msg.textContent='Saving...';
+function saveBatches(msgId){
+  var msg=document.getElementById(msgId||'batchmsg'); msg.textContent='Saving...';
   fetch('/admin/batches',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({token:TOKEN,batches:collectBatches()})})
     .then(function(r){return r.json().then(function(d){return {ok:r.ok,d:d};});})
     .then(function(x){ if(x.ok){ BATCHES=x.d.batches; renderBatches(); msg.textContent='Saved'; } else { msg.textContent='Save failed'; } })
@@ -1689,6 +1484,20 @@ function previewBatch(i){
   // URL, and a cached reply is the other way a preview looks stuck.
   fetch('/admin/preview?'+p.toString(),{cache:'no-store'}).then(function(r){return r.json();}).then(function(d){box.textContent=d.message||'Preview not available.';}).catch(function(){box.textContent='Preview failed.';});
 }
+// The simple time and language at the top ARE group 1's: they mirror its row
+// in the Advanced list both ways, so there is one value and one save.
+function row0(cls){ return document.querySelector('#batchlist .brow .'+cls); }
+function syncSimple(){
+  var b=BATCHES[0]||{};
+  document.getElementById('stime').innerHTML=hourOpts(b.hour);
+  document.getElementById('slang').innerHTML=bopts(LANGS,b.lang||'english');
+  ['btime','blang'].forEach(function(c){ var e=row0(c); if(e) e.addEventListener('change', function(){
+    document.getElementById(c==='btime'?'stime':'slang').value=e.value; }); });
+}
+var _render0=renderBatches;
+renderBatches=function(){ _render0(); syncSimple(); };
+['stime','slang'].forEach(function(id){ document.getElementById(id).addEventListener('change', function(){
+  var e=row0(id==='stime'?'btime':'blang'); if(e) e.value=this.value; }); });
 renderBatches();
 """
 
@@ -1789,7 +1598,9 @@ renderBatches();
   .brm:hover {{ background: #fdebec; }}
   .bprev {{ padding: 7px 12px; }}
 
-  #savebatch{{background:#0a7d33;color:#fff;border:0;border-radius:6px;padding:9px 18px;font-size:1em}}
+  #savebatch,#savesimple{{background:#0a7d33;color:#fff;border:0;border-radius:6px;padding:9px 18px;font-size:1em}}
+  #simplemsg{{color:#0a7d33;font-weight:600}}
+  details.adv>summary{{cursor:pointer;font-weight:600;font-size:1.05rem}}
   #batchmsg{{color:#0a7d33;font-weight:600}}
   .guide{{background:#f4f9fd;border-left:3px solid #bfe2f7;border-radius:0 8px 8px 0;padding:9px 14px;margin:0 0 14px;font-size:.88em;line-height:1.6;color:#4a6b82}}
   details.guide summary{{cursor:pointer;font-weight:600;outline:none}}
@@ -1797,25 +1608,32 @@ renderBatches();
 {_NAV_CSS}
  </style></head><body>
  <div class="wrap">
- {_topnav(token, lang, "reminders")}
+ {_topnav(token, lang, "reminders", biz=biz)}
  <h2>Reminders</h2>
- <div class="sub">Batch = language + UPI + time ka ek group. Dashboard me har party ko batch dein; message apne aap jaate hain.</div>
+ <div class="sub">Pick when reminders go and in which language. ASVA does the rest.</div>
 
  <div class="card">
-  <h3>Reminder batches</h3>
-  <details class="guide"><summary>Reminder kaise chalta hai (sab automatic):</summary>
+  <div class="row"><label for="stime">Send reminders at</label><select id="stime"></select></div>
+  <div class="row"><label for="slang">Customer language</label><select id="slang"></select></div>
+  <div style="margin-top:14px;display:flex;gap:10px;align-items:center"><button id="savesimple" onclick="saveBatches('simplemsg')">Save</button><span id="simplemsg" role="status"></span></div>
+  <details class="guide" style="margin-top:16px"><summary>Reminder kaise chalta hai (sab automatic):</summary>
 1. Naya bill = credit period ke andar vinamra yaad (30 din me 5 baar).<br>
 2. Due date ke baad = har ~7 din me overdue message, jab tak payment na aaye (max 200 din). Lambi credit walon ko utna hi lamba gap.<br>
 3. Phir ASVA aapko bolega: ab khud call karein.<br>
 4. Jis din party SELECT karo, ginti usi din se - overdue party ko usi din overdue message jata hai.<br>
 Ek party = EK message: saare bills jodkar, total + QR ke saath.</details>
+ </div>
+
+ <details class="card adv">
+  <summary>Advanced</summary>
+  <div class="hint" style="margin:10px 0 12px">Groups give some customers a different time, language, payment account or early-pay discount. Group 1 is everyone not put in another group. Change a party's group on its page.</div>
   <div id="batchlist"></div>
   <div style="margin-top:14px;display:flex;gap:10px;align-items:center;flex-wrap:wrap">
-    <button type="button" class="btn2" onclick="addBatch()">+ Batch add karein</button>
-    <button id="savebatch" onclick="saveBatches()">Save batches</button>
-    <span id="batchmsg"></span>
+    <button type="button" class="btn2" onclick="addBatch()">+ Add group</button>
+    <button id="savebatch" onclick="saveBatches()">Save groups</button>
+    <span id="batchmsg" role="status"></span>
   </div>
- </div>
+ </details>
 
  <div class="card">
   <h3>Closed days</h3>
@@ -1840,13 +1658,13 @@ Ek party = EK message: saare bills jodkar, total + QR ke saath.</details>
   </label>
   <div class="hint">Leave this unticked and a reminder due on a closed day waits for the next working day. Tick it if you trade through Sundays and festivals.</div>
   <div style="margin-top:14px">
-   <label for="defcd">Credit days when Tally does not say</label>
+   <label for="defcd">Days to pay when Tally does not say</label>
    <select id="defcd">
     <option value="30">30 days</option>
     <option value="45">45 days</option>
     <option value="60">60 days</option>
    </select>
-   <div class="hint">Tally only stores a credit period on some ledgers. This fills the blanks. A party whose days you set yourself, or that Tally does report, is never changed.</div>
+   <div class="hint">Tally only stores days to pay on some accounts. This fills the blanks. A party whose days you set yourself, or that Tally does report, is never changed.</div>
   </div>
   <div style="margin-top:10px"><button id="savehol" onclick="saveHolidays()">Save</button><span id="setmsg"></span></div>
  </div>
@@ -3322,7 +3140,7 @@ async def admin_record_payment(payload: RecordPaymentPayload):
     # synthetic TEXT-... voucher (dedup key), so 'empty voucher' misses them.
     bills = [b for b in bills if (b.get("source") or "tally") != "tally"]
     if not bills:
-        return {"applied": 0, "detail": "Koi non-Tally open bill nahi mila."}
+        return {"applied": 0, "detail": "Is customer ka koi open bill nahi mila."}
 
     remaining = amount
     applied = 0.0
@@ -3951,12 +3769,17 @@ def admin_party(token: str = Query(...), client_id: str = Query(...), lang: str 
         bopts = ''.join(
             f'<option value="{i}"{" selected" if i == cur_batch else ""}>{i + 1}. {esc(b["name"])}</option>'
             for i, b in enumerate(pbatches))
-        batch_html = (f'<div class="row" style="margin-top:10px">Batch: '
+        batch_html = (f'<div class="row" style="margin-top:10px"><label for="pbatch">Group:</label> '
                       f'<select id="pbatch" onchange="assignBatch()">{bopts}</select> '
                       f'<span class="muted">(is party ke reminder ki language, UPI aur time)</span></div>')
     else:
-        batch_html = ('<div class="row" style="margin-top:10px"><span class="muted">'
-                      'Batch: 1 (Standard). Alag batches Reminders tab me banayein.</span></div>')
+        batch_html = ""
+    # Days to pay lives here, not on the party list: one party, one place.
+    batch_html += (f'<div class="row" style="margin-top:10px"><label for="pdays">Days to pay:</label> '
+                   f'<input id="pdays" type="number" min="1" max="730" value="{cd_val or 30}" '
+                   f'style="width:80px;padding:6px 8px;font:inherit"> '
+                   f'<button id="pdayssave" onclick="saveDays()">Save</button> '
+                   f'<span class="muted">Comes from Tally. Change it here if it is wrong or empty.</span></div>')
 
     phone = c.get("whatsapp_number")
     phone_html = esc(phone) if phone else '<span style="color:#c0392b">number nahi hai</span>'
@@ -3974,8 +3797,8 @@ def admin_party(token: str = Query(...), client_id: str = Query(...), lang: str 
     is_excl = bool(c.get("excluded"))
     toggle_label = "Reminder OFF karein" if rem_on else "Reminder ON karein"
     toggle_cls = "danger" if rem_on else "primary"
-    src_tag = "Tally" if is_tally else "Non-Tally"
-    rem_hint = ("ASVA is party ke credit days ke hisaab se khud reminder bhejta hai."
+    src_tag = "Tally party" if is_tally else "Customer not in Tally"
+    rem_hint = ("ASVA is party ke days to pay ke hisaab se khud reminder bhejta hai."
                 if rem_on else
                 "Reminders abhi OFF hain. ON karne par schedule niche dikhega.")
 
@@ -4040,15 +3863,15 @@ def admin_party(token: str = Query(...), client_id: str = Query(...), lang: str 
         log.exception("risk advisory failed for %s (party page continues)", client_id)
 
     body = f"""
-<a href="/admin?token={token}&lang={lang}" class="back">&#8592; Dashboard</a>
+<a href="/admin?token={token}&lang={lang}" class="back">&#8592; Parties</a>
 <h1>{esc(c['name'])}</h1>
-<div class="muted">{src_tag} party &middot; {biz['business_name']}</div>
+<div class="muted">{src_tag} &middot; {biz['business_name']}</div>
 {party_actions}
 
 <div class="grid">
   <div class="card kpi"><div class="n">{_inr(open_total)}</div><div class="l">Total baaki</div></div>
   <div class="card kpi"><div class="n">{len(open_bills)}</div><div class="l">Open bills</div></div>
-  <div class="card kpi"><div class="n">{cd_val or '-'}</div><div class="l">Credit days</div></div>
+  <div class="card kpi"><div class="n">{cd_val or '-'}</div><div class="l">Days to pay</div></div>
   <div class="card kpi"><div class="n" style="font-size:1rem;color:{next_color}">{next_label}</div><div class="l">{next_kpi_l}</div></div>
 </div>
 
@@ -4068,9 +3891,9 @@ def admin_party(token: str = Query(...), client_id: str = Query(...), lang: str 
   </div>
   <div class="hint" id="remhint">{rem_hint}</div>
   <div class="remrow" style="margin-top:12px;padding-top:12px;border-top:1px solid #eee">
-    <div>Do-not-chase list: <b style="color:{'#8a6100' if is_excl else '#6b7770'}">{'YES - never chased' if is_excl else 'no'}</b>
-      <div class="hint">{'This party is excluded: no reminders, and not shown in your chase list.' if is_excl else 'If this party will never pay, exclude them so they stop appearing in your chase list.'}</div></div>
-    <button id="excltoggle" class="{'primary' if is_excl else 'danger'}" onclick="toggleExcl()">{'Bring back' if is_excl else 'Exclude'}</button>
+    <div>Don’t remind: <b style="color:{'#8a6100' if is_excl else '#6b7770'}">{'Yes, never reminded' if is_excl else 'No'}</b>
+      <div class="hint">{'This party gets no reminders and is not on your list.' if is_excl else 'If this party will never pay, stop reminding them so they leave your list.'}</div></div>
+    <button id="excltoggle" class="{'primary' if is_excl else 'danger'}" onclick="toggleExcl()">{'Bring back' if is_excl else 'Don’t remind'}</button>
   </div>
   {'''<div class="remrow" style="margin-top:12px;padding-top:12px;border-top:1px solid #eee">
     <div>Confirm balance with customer
@@ -4091,7 +3914,7 @@ def admin_party(token: str = Query(...), client_id: str = Query(...), lang: str 
     <div class="hint" style="margin:0 0 12px">A firmer, one-time letter for a customer who is well past due. You send it; ASVA never does this on its own.</div>
     <div class="scroll">
       <div id="escmeta" style="font-weight:700;color:#1d2420;font-size:.95rem;margin-bottom:8px"></div>
-      <div style="font-size:.72rem;text-transform:uppercase;letter-spacing:.05em;color:#9a9a94;margin-bottom:5px">This exact message will be sent</div>
+      <div style="font-size:.72rem;font-weight:600;color:#9a9a94;margin-bottom:5px">This exact message will be sent</div>
       <div id="escpreview" style="white-space:pre-wrap;background:#f7f6f3;border:1px solid #eaeaea;border-radius:8px;padding:12px;font-size:.9rem;line-height:1.5"></div>
       <div class="hint" style="margin-top:10px">Sent once, from your own WhatsApp number, to this customer only. ASVA does not repeat it or get harsher on its own. Their reply comes straight to you.</div>
     </div>
@@ -4123,7 +3946,7 @@ def admin_party(token: str = Query(...), client_id: str = Query(...), lang: str 
     <input id="bm_amt" type="text" inputmode="numeric" placeholder="12500">
     <label>Bill date</label>
     <input id="bm_date" type="date">
-    <label>Due date (optional - else credit days)</label>
+    <label>Due date (optional, else days to pay)</label>
     <input id="bm_due" type="date">
     <label>Bill number (leave empty = automatic)</label>
     <input id="bm_inv" type="text" placeholder="e.g. INV-105">
@@ -4197,7 +4020,7 @@ let REM_ON = {str(bool(rem_on)).lower()};
 let EXCL = {str(bool(is_excl)).lower()};
 async function toggleExcl() {{
   const want = !EXCL;
-  const msg = want ? PNAME + ' ko do-not-chase list me daalein? Reminders band ho jayenge.'
+  const msg = want ? PNAME + ' ko Don’t remind list me daalein? Reminders band ho jayenge.'
                    : PNAME + ' ko wapas chase list me laayein?';
   if (!confirm(msg)) return;
   const btn = document.getElementById('excltoggle'); btn.disabled = true;
@@ -4281,14 +4104,25 @@ async function ntPost(url, body) {{
     alert(d.detail || 'Could not save. Please try again.');
   }} catch (e) {{ alert('Could not save. Please try again.'); }}
 }}
+async function saveDays() {{
+  const days = parseInt(document.getElementById('pdays').value);
+  if (!(days >= 1 && days <= 730)) {{ alert('Write a number of days from 1 to 730.'); return; }}
+  const btn = document.getElementById('pdayssave'); btn.disabled = true; btn.textContent = 'Saving...';
+  try {{
+    const r = await fetch('/admin/set-credit-days', {{method:'POST', headers:{{'Content-Type':'application/json'}},
+      body: JSON.stringify({{token: TOKEN, client_id: CID, days: days}})}});
+    if (r.ok) {{ location.reload(); return; }}
+  }} catch (e) {{}}
+  btn.disabled = false; btn.textContent = 'Save'; alert('Could not save. Please try again.');
+}}
 async function assignBatch() {{
   const sel = document.getElementById('pbatch'); if (!sel) return;
   sel.disabled = true;
   try {{
     const r = await fetch('/admin/assign-batch', {{method:'POST', headers:{{'Content-Type':'application/json'}},
       body: JSON.stringify({{token: TOKEN, client_ids: [CID], batch: parseInt(sel.value)}})}});
-    if (r.ok) location.reload(); else alert('Batch assign fail');
-  }} catch (e) {{ alert('Batch assign fail'); }}
+    if (r.ok) location.reload(); else alert('Could not change the group. Please try again.');
+  }} catch (e) {{ alert('Could not change the group. Please try again.'); }}
   sel.disabled = false;
 }}
 async function toggleRem() {{
@@ -4438,7 +4272,7 @@ async function delParty() {{
  .modalbox{background:#fff;max-width:460px;width:100%;border-radius:14px;padding:20px 22px;box-sizing:border-box;max-height:88vh;display:flex;flex-direction:column;overflow:hidden}
  .modalbox h3{margin:0 0 4px}
  .modalbox>.scroll{overflow-y:auto;margin:0 -22px;padding:0 22px;min-height:0}
- .modalbox label{display:block;font-size:.78rem;color:#787774;margin:14px 0 5px;text-transform:uppercase;letter-spacing:.04em}
+ .modalbox label{display:block;font-size:.88rem;color:#787774;margin:14px 0 5px;font-weight:600}
  .modalbox input{font:inherit;padding:11px 12px;border:1px solid #EAEAEA;border-radius:8px;width:100%;box-sizing:border-box}
  .mbtns{display:flex;justify-content:flex-end;gap:10px;margin-top:20px}
  /* The legal card: one heading, one sentence, one row of buttons. */
@@ -4452,7 +4286,7 @@ async function delParty() {{
  .lst{color:#787774;font-size:.88rem;line-height:1.5;margin-top:2px}
  .lmore{margin-top:14px;border-top:1px solid #F0F0EE;padding-top:12px}
  .lmore summary{cursor:pointer;color:#1f6c9f;font-size:.88rem}
- .tag{font-size:.75rem;border-radius:9999px;padding:2px 9px;text-transform:uppercase;letter-spacing:.04em;white-space:nowrap}
+ .tag{font-size:.75rem;border-radius:9999px;padding:2px 9px;font-weight:600;white-space:nowrap}
  .tag.ok{background:#edf3ec;color:#346538}
  .tag.warn{background:#fbf3db;color:#956400}
  .tag.due{background:#fdebec;color:#9f2f2d}
@@ -4466,7 +4300,7 @@ async function delParty() {{
  .latechip{display:inline-block;margin-left:6px;font-size:.72rem;font-weight:700;padding:1px 7px;border-radius:9999px;background:#FDEBEC;color:#9F2F2D}
 """
     nav = _topnav(token, lang, "dashboard",
-                  self_url=f"/admin/party?client_id={client_id}")
+                  self_url=f"/admin/party?client_id={client_id}", biz=biz)
     return HTMLResponse(_ui_translate(
         f'<!doctype html><meta charset="utf-8">'
         f'<title>{esc(biz.get("business_name") or "ASVA")} - {esc(c["name"])}</title>{_FAVICON}'
@@ -4484,11 +4318,11 @@ _CSS = """
  .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:14px;margin:22px 0}
  .card{background:#fff;border:1px solid #EAEAEA;border-radius:12px;padding:22px}
  .kpi .n{font-size:1.8rem;font-weight:700;letter-spacing:-0.02em;font-variant-numeric:tabular-nums}
- .kpi .l{color:#787774;font-size:.78rem;text-transform:uppercase;letter-spacing:.05em;margin-top:5px}
+ .kpi .l{color:#787774;font-size:.85rem;font-weight:600;margin-top:5px}
  h2{font-size:1rem;font-weight:600;margin:26px 0 10px}
  table{width:100%;border-collapse:collapse;background:#fff;border:1px solid #EAEAEA;border-radius:12px;overflow:hidden}
  th,td{padding:11px 14px;text-align:left;border-bottom:1px solid #EAEAEA;font-size:.92rem}
- th{color:#787774;font-weight:600;font-size:.76rem;text-transform:uppercase;letter-spacing:.04em}
+ th{color:#787774;font-weight:600;font-size:.85rem;font-weight:600}
  td.n,th.n{text-align:right;font-variant-numeric:tabular-nums}
  tr:last-child td{border-bottom:0}
  .age{display:flex;align-items:center;gap:12px;margin:9px 0}
@@ -4497,7 +4331,7 @@ _CSS = """
  .barwrap{flex:1;height:10px;background:#EDEDEA;border-radius:6px;overflow:hidden}
  .barwrap>i{display:block;height:100%;background:#9F2F2D}
  input{font:inherit;padding:10px 12px;border:1px solid #EAEAEA;border-radius:8px;background:#fff;width:100%;box-sizing:border-box}
- label{display:block;font-size:.78rem;color:#787774;margin:16px 0 5px;text-transform:uppercase;letter-spacing:.04em}
+ label{display:block;font-size:.88rem;color:#787774;margin:16px 0 5px;font-weight:600}
  button{font:inherit;background:#0a7d33;color:#fff;border:0;border-radius:8px;padding:11px 20px;cursor:pointer;transition:background 150ms ease,transform 120ms ease-out}
  button:hover{background:#086b2b}
  button:active{transform:scale(.97)}
@@ -4525,6 +4359,8 @@ _TODAY_CSS = """
  .side .hcard{margin-top:14px}
  .side .hcard .n{font-size:1.5rem}
  .side .sec{margin-top:22px}
+ .xline{display:block;text-decoration:none;color:inherit;background:#fbf3db;border:1px solid #f0dfa8;border-radius:12px;padding:12px 16px}
+ .xline b{color:#8a6100}
  .xrow .note{color:#787774;font-size:.8rem;margin-left:6px}
  .xrow .ago{color:#787774;font-size:.78rem;white-space:nowrap}
  .xmore{color:#787774;font-size:.84rem;padding:10px 16px;border-top:1px solid #EAEAEA}
@@ -4542,7 +4378,7 @@ _TODAY_CSS = """
  .hero{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:14px;margin:12px 0 0}
  .glance{margin-top:26px}
  .hcard{background:#fff;border:1px solid #EAEAEA;border-radius:14px;padding:20px}
- .hcard .l{color:#787774;font-size:.74rem;text-transform:uppercase;letter-spacing:.05em}
+ .hcard .l{color:#787774;font-size:.85rem;font-weight:600}
  .hcard .n{font-size:2rem;font-weight:700;letter-spacing:-.02em;font-variant-numeric:tabular-nums;margin-top:6px;line-height:1}
  .hcard .s{color:#787774;font-size:.82rem;margin-top:7px;line-height:1.4}
  .hcard.accent{background:#EDF3EC;border-color:#cfe4d0}
@@ -4608,7 +4444,10 @@ def admin_today(token: str = Query(...), lang: str = Query("english")):
                  f'href="/admin/whatsapp?token={_h(token)}&lang={_h(lang)}">'
                  f'Keep reminders going when this computer is off: move WhatsApp to '
                  f'ASVA&#39;s server (2 minutes) &rarr;</a>')
-    body = warmup_banner + wa_banner + """<div id="thead"><h1 class="hi">Loading...</h1></div>
+    # One banner at a time: unfinished setup, then the warm-up note, then the
+    # WhatsApp move. The next one shows once the one above it is gone.
+    banner = _setup_left(token, lang) or warmup_banner or wa_banner
+    body = banner + """<div id="thead"><h1 class="hi">Loading...</h1></div>
 <div id="tflash" class="flash"></div>
 <div id="twrap"><div class="sk" style="margin-top:18px"><i></i><i></i><i></i></div></div>
 
@@ -4778,25 +4617,11 @@ function render(){
   // "every party with no number"). Opens an inline add-number panel - no leaving
   // this page.
 
-  // ── Money expected: taps on the pay page. Small by design: only open
-  // taps, one per customer, five at most, "opened but did not tap" as one
-  // muted line. Intent, never "paid" - the owner checks the bank, then posts.
-  const X=(t.expected&&t.expected.items)||[], XM=(t.expected&&t.expected.more)||0, XO=(t.expected&&t.expected.opened_only)||0;
-  let expSec='';
-  if(X.length||XO){
-    const xRows = X.map(x=>(
-      '<div class="crow xrow"><div class="cmain"><div class="nm">'+esc(x.display)+
-        (x.note?'<span class="note">'+esc(x.note)+'</span>':'')+'</div>'+
-        '<div class="mt">'+TT('tapped Pay')+' <span class="ago">'+ago(x.at)+'</span> \u00b7 '+TT('look for this amount in your bank or UPI app')+'</div></div>'+
-      '<div class="camt">'+fmt(x.amount)+'</div>'+
-      '<div class="cacts"><a class="rem" style="text-decoration:none" href="/admin/payments?token='+encodeURIComponent(TOKEN)+'&lang='+LANG+'&focus='+encodeURIComponent(x.id)+'">'+TT('Received')+'</a>'+
-        '<button class="op" onclick=\\'dismissTap('+JSON.stringify(x.id)+',this)\\'>'+TT('Not received')+'</button></div></div>'
-    )).join('');
-    let foot='';
-    if(XM) foot += '<div class="xmore">'+XM+' '+TT('more on')+' <a href="/admin/payments?token='+encodeURIComponent(TOKEN)+'&lang='+LANG+'">'+TT('Payments')+'</a></div>';
-    if(XO) foot += '<div class="xmore">'+XO+' '+TT(XO>1?'others opened your payment link today but did not tap Pay yet.':'other opened your payment link today but did not tap Pay yet.')+'</div>';
-    expSec = '<div class="sec"><h2>'+TT('Money expected')+'</h2><div class="sub">'+TT('They tapped Pay on your link. Check it came in, then post it to Tally.')+'</div><div class="clist">'+xRows+foot+'</div></div>';
-  }
+  // ── Money expected: the full list lives on Payments. Today only says how
+  // many taps wait there, in one line, so the morning screen stays short.
+  const XN=((t.expected&&t.expected.items)||[]).length + ((t.expected&&t.expected.more)||0);
+  const expSec = XN ? ('<a class="sec xline" href="/admin/payments?token='+encodeURIComponent(TOKEN)+'&lang='+LANG+'">'
+    + '<b>'+XN+'</b> '+TT(XN>1?'payments to check':'payment to check')+' &rarr;</a>') : '';
 
   // ── Needs a decision: only what the owner alone can settle ───────
   const D=t.decisions||[];
@@ -4822,19 +4647,6 @@ function render(){
       '<div class="sec"><h2>'+TT('Said they will pay')+'</h2><div class="clist">'+promRows+'</div></div>'+
       '<div class="sec"><h2>'+TT('Where your money is stuck')+'</h2><div class="card">'+ageRows+'</div></div>'+
     '</div></div>';
-}
-function ago(iso){
-  if(!iso) return '';
-  const m = Math.round((Date.now() - new Date(iso).getTime())/60000);
-  if(m < 2) return TT('just now');
-  if(m < 60) return m+' '+TT('min ago');
-  const h = Math.round(m/60); if(h < 24) return h+' '+TT('hr ago');
-  const d = Math.round(h/24); return d===1 ? TT('yesterday') : d+' '+TT('days ago');
-}
-async function dismissTap(id, btn){
-  if(btn){ btn.disabled=true; }
-  try{ await fetch('/admin/pay-signals/dismiss',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({token:TOKEN,id:id})}); }catch(e){}
-  load();
 }
 async function remind(party, btn){
   if(btn){ btn.disabled=true; btn.textContent=TT('Sending...'); }
@@ -4896,7 +4708,7 @@ setInterval(load, 30000);
         f'<title>{title} - Today</title>{_FAVICON}'
         f'<meta name="viewport" content="width=device-width,initial-scale=1">'
         f'<style>{_CSS}{_TODAY_CSS}</style>'
-        f'<div class="wrap">{_topnav(token, lang, "today")}{_setup_left(token, lang)}{body}</div>',
+        f'<div class="wrap">{_topnav(token, lang, "today", biz=biz)}{body}</div>',
         lang))
 
 
@@ -5523,7 +5335,7 @@ def admin_analytics(token: str = Query(...), lang: str = Query("english")):
         f'<h1>Analytics</h1><div class="muted">{biz["business_name"]}</div>'
         f'<div class="grid">{kpi_html}</div>'
         f'<h2>Collections (last 6 months)</h2><div class="card">{coll_html}</div>'
-        f'<h2>Aging (kitne din se baaki)</h2><div class="card">{age_html}</div>'
+        f'<h2>How old the dues are</h2><div class="card">{age_html}</div>'
         f'<h2>Sabse zyada baaki (top 12)</h2>'
         f'<table><tr><th>Party</th><th class="n">Baaki</th><th class="n">Overdue</th></tr>{rows_html}</table>'
     )
@@ -5531,7 +5343,7 @@ def admin_analytics(token: str = Query(...), lang: str = Query("english")):
         f'<!doctype html><meta charset="utf-8">'
         f'<title>{biz.get("business_name") or "ASVA"} - Analytics</title>{_FAVICON}'
         f'<meta name="viewport" content="width=device-width,initial-scale=1">'
-        f'<style>{_CSS}</style><div class="wrap">{_topnav(token, lang, "analytics")}{body}</div>',
+        f'<style>{_CSS}</style><div class="wrap">{_topnav(token, lang, "analytics", biz=biz)}{body}</div>',
         lang))
 
 
@@ -5568,7 +5380,7 @@ def admin_payments(token: str = Query(...), lang: str = Query("english")):
     <div class="hint" id="cfocr" style="margin:2px 0 8px"></div>
     <label>Amount received</label>
     <input id="cfamt" type="number" min="1" step="0.01" inputmode="decimal">
-    <label>Deposit into (Tally account)</label>
+    <label for="cfdep">Paid into (Cash / Bank)</label>
     <select id="cfdep"></select>
     <label>Date of entry</label>
     <input id="cfdate" type="date">
@@ -5878,7 +5690,7 @@ setInterval(load, 15000);   // reflect posted/failed status as the agent works
         f'<title>{title} - Payments</title>{_FAVICON}'
         f'<meta name="viewport" content="width=device-width,initial-scale=1">'
         f'<style>{_CSS}{_PAYMENTS_CSS}</style>'
-        f'<div class="wrap">{_topnav(token, lang, "payments")}{body}</div>',
+        f'<div class="wrap">{_topnav(token, lang, "payments", biz=biz)}{body}</div>',
         lang))
 
 
@@ -6274,7 +6086,8 @@ def admin_pending_cancel(payload: PendingCancelPayload):
 def admin_accounts(token: str = Query(...), lang: str = Query("english")):
     db = require_db()
     biz = (db.table("businesses")
-           .select("id, business_name, upi_vpa, upi_vpa_2, upi_vpa_3, bank_account_name, bank_account_no, bank_ifsc, bank_name, share_data")
+           .select("id, business_name, plan, plan_expires_on, upi_vpa, upi_vpa_2, upi_vpa_3, bank_account_name, "
+                   "bank_account_no, bank_ifsc, bank_name, share_data")
            .eq("agent_token", token).limit(1).execute())
     if not biz.data:
         raise HTTPException(status_code=401, detail="Invalid token")
@@ -6297,9 +6110,12 @@ def admin_accounts(token: str = Query(...), lang: str = Query("english")):
 
     mail_chk = "checked" if mail_on else ""
     mail_addr = val("reply_email")
+    # Sending from the shop's own address is set up on /admin/mailbox; this card
+    # keeps only what that page does not have: the on/off switch and where
+    # replies go when no mailbox is connected.
     mail_card = f"""<div class="card" style="margin-top:16px;max-width:560px">
  <h3 style="margin:0 0 4px">E-mail reminders</h3>
- <div class="hint" style="margin:0">Customers with an e-mail in their Tally ledger also get the reminder by e-mail, with the bill list and the pay link. It is sent in your shop's name; when they reply, the reply comes to your address below.</div>
+ <div class="hint" style="margin:0">Customers with an e-mail in Tally also get the reminder by e-mail, with the bill list and the pay link. <a href="/admin/mailbox?token={_h(token)}">Send them from your own e-mail</a>.</div>
  <label style="display:flex;align-items:center;gap:10px;cursor:pointer;margin:16px 0 0;font-weight:600">
    <input type="checkbox" id="mailon" {mail_chk} style="width:18px;height:18px"> Send reminders by e-mail too
  </label>
@@ -6308,18 +6124,22 @@ def admin_accounts(token: str = Query(...), lang: str = Query("english")):
  <div style="margin-top:18px"><button onclick="saveMail()">Save</button><span id="mmsg" class="okmsg"></span></div>
 </div>""" if mail_ready else ""
 
-    body = f"""<h1>Accounts &amp; Payment</h1>
+    # Extra UPI IDs and the bank fold away; open when any of them is filled in.
+    more_open = " open" if any(b.get(k) for k in ("upi_vpa_2", "upi_vpa_3", "bank_account_no",
+                                                   "bank_account_name", "bank_ifsc", "bank_name")) else ""
+    body = f"""<style>details.more2{{margin-top:14px}}details.more2>summary{{cursor:pointer;color:#1f6c9f;font-weight:600}}</style>
+<h1>Settings</h1>
 <div class="muted">{b['business_name']}</div>
 <div class="card" style="margin-top:20px;max-width:560px">
- <label>UPI ID 1 (Default - reminder me QR + link isi ka jayega)</label>
+ <label for="upi">UPI ID (reminder me QR + link isi ka jayega)</label>
  <input id="upi" value="{val('upi_vpa')}" placeholder="e.g. yourshop@okhdfcbank">
- 
+ <div class="hint" style="margin-top:8px">UPI set hai to har reminder me pay-link + QR apne aap lagta hai.</div>
+ <details class="more2"{more_open}><summary>Add another UPI ID or a bank account</summary>
  <label>UPI ID 2 (Optional)</label>
  <input id="upi2" value="{val('upi_vpa_2')}" placeholder="e.g. yourshop@oksbi">
  
  <label>UPI ID 3 (Optional)</label>
  <input id="upi3" value="{val('upi_vpa_3')}" placeholder="e.g. yourshop@okaxis">
- <div class="hint" style="margin-top:8px">UPI set hai to har reminder me pay-link + QR apne aap lagta hai.</div>
  
  <label style="margin-top:20px">Bank account name</label>
  <input id="ban" value="{val('bank_account_name')}" placeholder="Your business name">
@@ -6330,6 +6150,7 @@ def admin_accounts(token: str = Query(...), lang: str = Query("english")):
  <label>Bank name</label>
  <input id="bank" value="{val('bank_name')}" placeholder="State Bank of India">
  <div class="hint">UPI na ho to reminder me ye bank details (A/C + IFSC) bheji jayengi.</div>
+ </details>
  <div style="margin-top:18px"><button onclick="save()">Save</button><span id="msg" class="okmsg"></span></div>
 </div>
 <div class="card" style="margin-top:16px;max-width:560px">
@@ -6418,9 +6239,9 @@ async function save() {{
 </script>"""
     return HTMLResponse(_ui_translate(
         f'<!doctype html><meta charset="utf-8">'
-        f'<title>{b.get("business_name") or "ASVA"} - Accounts</title>{_FAVICON}'
+        f'<title>{b.get("business_name") or "ASVA"} - Settings</title>{_FAVICON}'
         f'<meta name="viewport" content="width=device-width,initial-scale=1">'
-        f'<style>{_CSS}</style><div class="wrap">{_topnav(token, lang, "accounts")}{body}</div>',
+        f'<style>{_CSS}</style><div class="wrap">{_topnav(token, lang, "accounts", biz=b)}{body}</div>',
         lang))
 
 

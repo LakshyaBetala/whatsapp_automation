@@ -429,7 +429,7 @@ function header(title, sub, back){
 }
 function tabs(){
   var items = [['today','Today',I.today], ['parties','Parties',I.people],
-               ['money','Money',I.money], ['setup','Setup',I.gear]];
+               ['money','Payments',I.money], ['setup','Settings',I.gear]];   // same names as the PC
   if ((S.team || {}).allowed) items.splice(2, 0, ['team','Team',I.bag]);   // its own page
   var needs = S.sum && S.sum.stage === 'pick';
   return '<nav class="tabs">' + items.map(function(it){
@@ -1424,7 +1424,7 @@ function paintParty(){
           '<button class="sw ' + (d.reminders_on ? 'on' : '') + '" role="switch"'
           + ' aria-checked="' + (d.reminders_on ? 'true' : 'false')
           + '" aria-label="Reminders" onclick="toggleRem(this)"></button>')
-   + srow('Credit days', (d.credit_days || 30) + ' days to pay after a bill',
+   + srow('Days to pay', (d.credit_days || 30) + ' days to pay after a bill',
           '<button class="btn" style="min-height:40px;padding:9px 13px" onclick="termsView()">Change</button>')
    + srow('WhatsApp number', d.whatsapp ? esc(prettyPhone(d.whatsapp)) : 'none saved, so ASVA cannot reach them',
           '<button class="btn" style="min-height:40px;padding:9px 13px" onclick="numberView()">'
@@ -1432,11 +1432,11 @@ function paintParty(){
    + srow('E-mail', d.email ? esc(d.email) : 'none saved, so no e-mail reminders',
           '<button class="btn" style="min-height:40px;padding:9px 13px" onclick="emailView()">'
           + (d.email ? 'Change' : 'Add') + '</button>')
-   + srow('Do not chase', d.excluded ? 'this party is on the do-not-chase list'
+   + srow('Don’t remind', d.excluded ? 'this party gets no reminders'
                                      : 'keep them out of every list and reminder',
           '<button class="sw ' + (d.excluded ? 'on' : '') + '" role="switch"'
           + ' aria-checked="' + (d.excluded ? 'true' : 'false')
-          + '" aria-label="Do not chase" onclick="toggleExcl(this)"></button>')
+          + '" aria-label="Don’t remind" onclick="toggleExcl(this)"></button>')
    + '</div>';
 
   var book = '<div class="sect">Book something</div>'
@@ -1487,7 +1487,7 @@ async function toggleExcl(el){
   el.classList.toggle('on', next); el.setAttribute('aria-checked', next ? 'true' : 'false');
   try { await post('exclude', {client_id: CUR.id, on: next});
         CUR.excluded = next;
-        toast(next ? 'Moved to do-not-chase' : 'Back in the normal list');
+        toast(next ? 'Moved to Don’t remind' : 'Back in the normal list');
         refresh(); }
   catch (e) { el.classList.toggle('on', !next); toast('Could not save: ' + e.message); }
 }
@@ -1541,7 +1541,7 @@ function billView(){
     });
 }
 function termsView(){
-  formPage('Credit days', CUR.name,
+  formPage('Days to pay', CUR.name,
     '<div><label class="fl" for="cd">Days this party gets to pay</label>'
     + '<input id="cd" type="number" inputmode="numeric" min="0" max="365" value="'
     + esc(CUR.credit_days || 30) + '"></div>',
@@ -1550,7 +1550,7 @@ function termsView(){
       if (!(dys >= 0 && dys <= 365)) return toast('Enter a number between 0 and 365.');
       var done = busy(btn, 'Saving...');
       try { await post('terms', {client_id: CUR.id, days: dys});
-            toast('Credit days saved'); await refresh(); partyView(CUR.id); }
+            toast('Days to pay saved'); await refresh(); partyView(CUR.id); }
       catch (e) { toast('Could not save: ' + e.message); done(); }
     });
 }
