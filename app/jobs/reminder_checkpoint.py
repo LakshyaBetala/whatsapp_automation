@@ -126,6 +126,56 @@ def _at_risk_lines(db, business_id: str, today: date) -> list[str]:
     return lines
 
 
+SILENT_DAYS, SILENT_SHOWN = 21, 3
+
+
+def is_silent(sends: list, paid: bool, promised: bool) -> bool:
+    """Messages are not working on this customer: 3+ reminders in the window, 2+ of them reached the phone
+    (delivered or read), and no payment and no promise since. A call from the owner is the next step: the one
+    escalation reminders alone can't do. sends: delivery statuses in the window. Pure; unit tested."""
+    reached = sum(1 for s in sends if s in ("delivered", "read"))
+    return len(sends) >= 3 and reached >= 2 and not paid and not promised
+
+
+def _silent_lines(db, business_id: str, today: date) -> list[str]:
+    """Owner-only: who ignores every reminder (is_silent), biggest first. Best-effort: any failure = no lines."""
+    from datetime import timedelta
+    since = (today - timedelta(days=SILENT_DAYS)).isoformat()
+    try:
+        rows = (db.table("messages").select("client_id, created_at, delivery_status")
+                .eq("business_id", business_id).eq("type", MessageType.reminder.value)
+                .neq("template_name", "cadence_marker").gte("created_at", since).execute()).data or []
+        sends: dict = {}
+        for r in rows:
+            if r.get("client_id"):
+                sends.setdefault(r["client_id"], []).append(r)
+        cands = [c for c, ss in sends.items() if len(ss) >= 3]
+        if not cands:
+            return []
+        paid = {r["client_id"] for r in (db.table("tally_receipts").select("client_id")
+                .eq("business_id", business_id).in_("client_id", cands).gte("receipt_date", since)
+                .execute()).data or []}
+        promised = {r["client_id"] for r in (db.table("payment_promises").select("client_id")
+                    .eq("business_id", business_id).in_("client_id", cands).gte("created_at", since)
+                    .execute()).data or []}
+        silent = [c for c in cands if is_silent([s.get("delivery_status") or "" for s in sends[c]],
+                                                c in paid, c in promised)]
+        if not silent:
+            return []
+        names = {r["id"]: r.get("name") or "A customer" for r in (
+            db.table("clients").select("id, name").in_("id", silent).execute()).data or []}
+    except Exception:
+        log.debug("silent-party lines failed for %s", business_id, exc_info=True)
+        return []
+    silent.sort(key=lambda c: -len(sends[c]))
+    lines = ["Not answering any reminder (a call from you works better):"]
+    for c in silent[:SILENT_SHOWN]:
+        opened = sum(1 for s in sends[c] if s.get("delivery_status") == "read")
+        lines.append(f"- {names.get(c, 'A customer')}: {len(sends[c])} reminders"
+                     + (f", opened {opened}" if opened else "") + ", no reply or payment")
+    return lines
+
+
 def _message(items: list[dict], risky: list[str] | None = None) -> str:
     shown = items[:MAX_LIST]
     total = sum(i["amount"] for i in items)
@@ -179,6 +229,8 @@ async def run() -> None:
 
             items = await _due_parties(db, biz, today)
             risky = _at_risk_lines(db, biz["id"], today)
+            silent = _silent_lines(db, biz["id"], today)
+            risky = risky + ([""] if risky and silent else []) + silent
             if not (items or risky) or not biz.get("whatsapp_number"):
                 checkpoint.set_today(db, biz["id"], items)   # nothing to send -> done for today
                 continue

@@ -90,3 +90,12 @@ def test_a_confirmed_send_keeps_whatsapps_id(monkeypatch):
     db = _DB()
     assert outbox.ack(db, "biz-A", "w1", "sent", message_id="3EB0ABC")
     assert ({"delivery_status": "sent", "aisensy_message_id": "3EB0ABC"}, {"id": "m1"}) in db.log
+
+
+def test_a_customer_who_ignores_every_reminder_is_a_call_for_the_owner():
+    from app.jobs.reminder_checkpoint import is_silent
+    assert is_silent(["read", "delivered", "read"], paid=False, promised=False)
+    assert not is_silent(["read", "delivered"], paid=False, promised=False)              # too few yet
+    assert not is_silent(["sent", "sent", "delivered"], paid=False, promised=False)      # phone off: not ignoring
+    assert not is_silent(["read", "read", "read"], paid=True, promised=False)            # paid something
+    assert not is_silent(["read", "read", "read"], paid=False, promised=True)            # gave a date

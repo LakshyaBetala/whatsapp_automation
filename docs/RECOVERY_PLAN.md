@@ -52,6 +52,24 @@ Everyone sends reminders. The difference is everything around the reminder:
 | "This bill is wrong" on the pay page | Disputes are a silent cause of non-payment; surface them to the owner the same day | Next |
 | AI voice call for long-overdue parties | A polite call in Hindi or Tamil after WhatsApp and email fail; paid add-on, daytime only, with opt-out | Later |
 
+### The recovery engine: one step past everything on the market
+
+Other tools schedule reminders. ASVA decides **the next best step for each customer, every morning**, from what that
+customer actually did, and climbs a ladder only when the step below has failed:
+
+| Step | When | Who does it | Status |
+|---|---|---|---|
+| 1. Email reminder with the pay page | Every overdue party, on the schedule | ASVA, free | Live (free tier built today) |
+| 2. WhatsApp reminder, timed to their pay day | Paid shops | ASVA | Live |
+| 3. One follow-up if it reached the phone but wasn't opened | 2 to 4 days after | ASVA | Built today |
+| 4. Promise tracking, and a call alert when a usually-broken promise is due | They picked a date | ASVA, then the owner | Live |
+| 5. "Not answering any reminder: call them yourself" | 3+ reminders, 2+ reached, no reply, no payment, no promise | The owner (morning message) | Built today |
+| 6. Visit task for the salesman who owns the party | After the owner's call list | Salesman app | Next |
+| 7. AI voice call in their language | Long overdue and silent | ASVA, paid add-on | Later |
+| 8. Formal letter | Only when the owner says LETTER | The owner | Live (never automatic) |
+
+Every step is proven with a holdout, so we can say how many days sooner people paid.
+
 ### Unread follow-up: the rules (so it never nags)
 
 - Only if the last reminder **reached the phone** but wasn't opened. One tick means the phone is off, and a repeat
