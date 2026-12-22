@@ -394,6 +394,7 @@ async function api(path){
   var r = await fetch('/m/api/' + path + (path.indexOf('?')<0?'?':'&')
                       + 'token=' + encodeURIComponent(TOKEN), {cache:'no-store'});
   if (r.status === 401) { logout(); throw new Error('unauthorised'); }
+  if (r.status === 402) throw new Error('locked');
   if (!r.ok) throw new Error('http ' + r.status);
   return r.json();
 }
@@ -496,9 +497,22 @@ async function boot(){
   if (!TOKEN) return loginView();
   shell('ASVA', '', skeleton());
   try { S.sum = await api('summary'); }
-  catch (e) { if (String(e.message) !== 'unauthorised')
+  catch (e) { if (String(e.message) === 'locked') return lockedView();
+              if (String(e.message) !== 'unauthorised')
                 shell('ASVA','', errBox('boot()')); return; }
   go(TAB);
+}
+function lockedView(){
+  document.body.classList.add('noTabs');
+  app.innerHTML = '<div class="login fade"><div class="lm">' + MARK + '</div>'
+   + '<h1>The ASVA app is an add-on</h1>'
+   + '<p>Your plan is Tally Voice. Add the ASVA app for Rs 199 a month + GST to see dues, insights and reports '
+   + 'on your phone, and to add salesmen.</p>'
+   + '<p>Tally Voice and your reminders keep working.</p>'
+   + '<div class="acts"><a class="btn btn-pri" href="https://tryasva.com/pricing" target="_blank" rel="noopener">See the add-on</a>'
+   + '<a class="btn btn-wa" href="https://wa.me/919344110272?text=' + encodeURIComponent('Please add the ASVA app to my shop')
+   + '" target="_blank" rel="noopener">Ask on WhatsApp</a></div>'
+   + '<p><a href="#" onclick="logout();return false">Use another shop</a></p></div>';
 }
 
 // ── 1. TODAY ─────────────────────────────────────────────────────────────

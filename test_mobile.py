@@ -816,3 +816,18 @@ def test_setup_code_reuses_the_live_one(monkeypatch):
     assert c.post("/m/api/setup-code", json={"token": "tok-good"}).json()["code"] == "NEWC-ODE1"
     assert c.post("/m/api/setup-code", json={"token": "tok-good"}).json()["code"] == "LIVE-CODE"
     assert minted == ["biz1"]
+
+
+def test_a_tally_voice_only_shop_sees_the_add_on_not_the_app(monkeypatch):
+    from app.services import subscription
+    monkeypatch.setattr(promises, "held_now", lambda db, bids: {})
+    monkeypatch.setattr(subscription, "free_pilot_active", lambda *a: False)
+    db = _db(_clients(), _bills())
+    db.tables["businesses"] = [dict(BIZ, plan="starter", price_version="2026-12v", plan_expires_on="2099-01-01",
+                                    subscription_status="active")]
+    c = _client(monkeypatch, db)
+    assert c.get("/m/api/summary?token=tok-good").status_code == 402
+    assert c.get("/m/api/today?token=tok-good").status_code == 200           # Tally Voice's morning card still reads
+    db.tables["businesses"][0]["plan"] = "growth"
+    assert c.get("/m/api/summary?token=tok-good").status_code == 200
+    assert "lockedView" in c.get("/m").text

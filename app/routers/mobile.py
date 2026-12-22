@@ -327,7 +327,19 @@ def _schedule(db, biz: dict, client: dict, open_bills: list, today) -> dict:
 # ── Read-only API ───────────────────────────────────────────────────────────
 @router.get("/api/summary")
 def api_summary(token: str = Query("")):
-    return JSONResponse(_build_summary(require_db(), _biz(token)))
+    db, biz = require_db(), _biz(token)
+    # The phone app starts here: locked without the ASVA app add-on (services/plans.owner_app). Only this call:
+    # Tally Voice on the PC uses /api/today and /api/voice/* and keeps working.
+    # shortcut: the other /api/* calls stay open to the shop's own token; gate them too if someone scripts around it.
+    from app.services import plans
+    try:
+        row = (db.table("businesses").select("plan, price_version, plan_expires_on, subscription_status")
+               .eq("id", biz["id"]).limit(1).execute().data or [{}])[0]
+    except Exception:
+        row = {}                                         # cannot look: never lock a shop over our own hiccup
+    if row and not plans.owner_app(row):
+        return JSONResponse({"locked": True}, status_code=402)
+    return JSONResponse(_build_summary(db, biz))
 
 
 @router.get("/api/party")

@@ -197,3 +197,17 @@ def test_the_price_list_says_what_is_included():
     assert [p["voice"] for p in body["plans"]] == [1500, 1500] and [p["salesmen"] for p in body["plans"]] == [0, 0]
     assert {r["item"]: r["price"] for r in body["refills"]} == {k: r["price"] for k, r in REFILLS.items()} == {
         "voice": 129, "messages": 199, "messages_2000": 749}
+
+
+def test_the_owner_app_is_the_add_on_on_the_voice_list(monkeypatch):
+    from app.services import subscription
+    monkeypatch.setattr(subscription, "free_pilot_active", lambda *a: False)
+    ahead = AHEAD
+    shop = lambda **k: {"plan": "starter", "price_version": "2026-12vy", "plan_expires_on": ahead,
+                        "subscription_status": "active", **k}
+    assert not plans.owner_app(shop())                                         # Tally Voice alone
+    assert plans.owner_app(shop(plan="growth"))                                # + the ASVA app
+    assert plans.owner_app(shop(plan="pro", subscription_status="trial"))      # a trial has everything
+    assert not plans.owner_app(shop(plan="growth", plan_expires_on="2026-01-01"))   # lapsed: the free tier
+    assert plans.owner_app(shop(price_version="2026-12b"))                    # older lists keep their app
+    assert plans.owner_app(shop(price_version=None))

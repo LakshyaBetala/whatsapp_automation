@@ -48,6 +48,18 @@ def feature(biz: dict, name: str):
     return FEATURES[plan_of(biz)][name]
 
 
+def owner_app(biz: dict) -> bool:
+    """The owner app is the ASVA app add-on on the voice list (2026-12v): Tally Voice alone, or a lapsed shop, has it
+    locked. A trial has everything; every older list keeps the app it always had. biz needs plan, price_version,
+    plan_expires_on, subscription_status."""
+    if subs.free_pilot_active() or biz.get("price_version") not in (PRICE_VOICE_MONTHLY, PRICE_VOICE_YEARLY):
+        return True
+    live = subs.live_status(biz.get("plan_expires_on")) in ("active", "grace")
+    if live and biz.get("subscription_status") == "trial":
+        return True
+    return live and plan_of(biz) != Plan.starter
+
+
 def salesmen_allowed(db, biz: dict) -> int:
     """The plan's salesmen plus the ones bought one by one (businesses.extra_salesmen, migration 075)."""
     n = feature(biz, "salesmen")
