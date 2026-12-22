@@ -1,6 +1,6 @@
 # ASVA: engineering plan (from 22 Dec 2026)
 
-P0 = do first, P1 = next two weeks, P2 = later. Each task on its own branch with a PR into `order-desk`.
+P0 = do first, P1 = next two weeks, P2 = later. Each task on its own branch with a PR into `main`.
 
 ## P0
 

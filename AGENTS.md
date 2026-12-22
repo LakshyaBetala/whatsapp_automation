@@ -64,9 +64,13 @@ Baseline 22 Dec: 1,861 passed, 2 skipped. A fix adds one test that fails without
 
 ## Branching and pull requests
 
-- Working branch: `order-desk` (what production is built from). `main` is old. Feature branches
-  `feature/<topic>` or `fix/<topic>` from `order-desk`, PR back into it.
-- Handover snapshot: `handover/2026-12-22`. Do not merge it wholesale; land its pieces through reviewed PRs.
+- **`main` is the one branch** (22 Dec 2026: order-desk, phone-first, voice-asva-routes, the Codex PRs and the
+  handover work are all merged into it). `order-desk` is kept equal to `main` only so older branches still
+  resolve; do not open PRs into it.
+- Work on `feature/<topic>` or `fix/<topic>` from `main`, PR back into `main`. CI (`.github/workflows/tests.yml`)
+  runs pytest on pushes and PRs to `main`. A push to `main` does NOT deploy anything.
 - No force pushes, no rewriting shared history, no merging your own PR without a second agent's review for
   changes in routers/tally.py, services/whatsapp.py, services/plans.py or migrations.
 - PR description: what changed, tests run (counts), whether a migration or deploy is needed.
+- Note: phone-first's own salesman router and migration 072_salesmen.sql were intentionally NOT merged
+  (the Team app /s with migrations 073-076 replaces them).
