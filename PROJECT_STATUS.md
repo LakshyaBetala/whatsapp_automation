@@ -37,8 +37,9 @@ Routers in `app/routers/` stay thin; logic in `app/services/`. Read CLAUDE.md fo
 
 - **Uncommitted work-in-progress** (now on branch `handover/2026-12-22`, commit c3ad7fe, unreviewed):
   order desk, phone bills, rate book, trade vocabulary, voice routes, billing service, migrations 069-071.
-- **Production differs from git**: 8 files run in production that are in no commit; copies are in
-  `docs/live-snapshot-2026-12-22/` (see its README). Must be merged by hand before the next deploy.
+- **Production = main dc0275c (deployed 22 Dec 2026, 07:47 server time).** The 8 live-only files were older
+  than main, so main replaced them; the old copies stay in `docs/live-snapshot-2026-12-22/` and in the VM backup
+  `~/asva-backup-20261222-074729.tgz`.
 - New price lists are on the live server but sold only after mail (Amazon SES) is set up.
 - `phone-first` branch (self sign-up in WhatsApp, phone WhatsApp linking, redesign): 5 local commits, now pushed;
   51 files behind `order-desk`, not ported.
@@ -47,7 +48,7 @@ Routers in `app/routers/` stay thin; logic in `app/services/`. Read CLAUDE.md fo
 ## Known bugs and limitations
 
 - `migrations/068_order_desk.sql` was edited after being applied on production; production has the old version.
-- Migrations 070 and 071 are NOT applied on production; 068, 069, 072-076 are.
+- Migrations 068-076 are all applied on production (070 and 071 on 22 Dec).
 - CLAUDE.md says deploy = Railway / local laptop: out of date. Production is the GCP VM (deploy/GCP_RUNBOOK.md).
 - Cloudflare caches `/logo.png` for 4 h, so logo changes show late.
 - Google Cloud free trial ends about 18 Jan 2027; if billing is not upgraded by ~10 Jan, the VM stops.
@@ -58,8 +59,10 @@ Routers in `app/routers/` stay thin; logic in `app/services/`. Read CLAUDE.md fo
 ## Deployment status
 
 - Production: `server-asva@asva-vps:/home/server-asva/asva`, `systemctl restart asva-backend`, behind Cloudflare.
-- Deploys so far are hot-fixes of single files with dated backups (`<file>.<YYYYMMDD-HHMMSS>`), then a restart.
-  `deploy/push_release.sh` exists but must not be used until production and git are reconciled.
+- 22 Dec 2026: deployed a `git archive` of main dc0275c (app, tally_agent, migrations, requirements.txt),
+  backup first, health check with automatic rollback. Health OK after 4 s; /m, /s, both APKs, assetlinks 200.
+- Deploy from a `git archive` of a pushed commit, never from a working tree. `deploy/push_release.sh` zips the
+  working tree: do not use it.
 - Migrations are run by hand (psql with SUPABASE_DB_URL), then `notify pgrst, 'reload schema'`.
 
 ## Testing status (22 Dec 2026, tree of `handover/2026-12-22`)
