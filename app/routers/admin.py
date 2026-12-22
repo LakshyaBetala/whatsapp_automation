@@ -5188,7 +5188,7 @@ def admin_pick(token: str = Query(...), lang: str = Query("english"),
                f'This adds to them.</div>' if on_now else '')
     rows_html = "".join(rows)
     body = f"""
-<div style="font-weight:800;letter-spacing:.18em;font-size:.78rem;color:#0a7d33">ASVA</div>
+<a href="/admin?token={_h(token)}&amp;lang={_h(lang)}" style="color:#0a7d33;font-weight:600;text-decoration:none">&larr; Back</a>
 <h1 style="margin:6px 0 4px">Who should ASVA chase?</h1>
 <div class="muted" style="max-width:600px">These are the customers who owe you the
 most, for the longest. ASVA will remind only the ones you leave ticked and will

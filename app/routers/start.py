@@ -112,7 +112,8 @@ def start_page(token: str = Query(...), lang: str = Query("english"), app: int =
     first = next((s["key"] for s in must if not s["done"]), "")
     ready = done == len(must)
     shop = escape(names.clean_business(biz["business_name"] or ""))
-    head = ('<header>' + ('<a href="/m" aria-label="Back to ASVA"><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg></a>' if app else "")
+    back = "/m" if app else f"/admin?token={escape(token)}&amp;lang={escape(lang)}"   # desktop Today opens it in place: it needs a way back too
+    head = (f'<header><a href="{back}" aria-label="Back to ASVA"><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg></a>'
             + f'<div><b>Quick setup</b><small>{shop}</small></div><img src="/logo.png" alt=""></header>')
     title = "Your shop is ready" if ready else f"{len(must) - done} step{'' if len(must) - done == 1 else 's'} to go"
     sub = ("ASVA is watching your dues. The extras below are yours whenever you want them." if ready else

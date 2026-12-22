@@ -74,3 +74,8 @@ def test_phone_view_has_no_code_to_scan(shop):
 def test_a_database_fault_never_breaks_today(shop, monkeypatch):
     monkeypatch.setattr(admin, "_all_parties", lambda *a: 1 / 0)
     assert start.left(*shop) == 0
+
+
+def test_setup_always_has_a_way_back(shop):
+    assert 'href="/admin?token=tok&amp;lang=english" aria-label="Back to ASVA"' in start.start_page("tok", "english", 0).body.decode()
+    assert 'href="/m" aria-label="Back to ASVA"' in start.start_page("tok", "english", 1).body.decode()
