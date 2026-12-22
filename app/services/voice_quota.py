@@ -16,7 +16,7 @@ import math
 from app.models import REFILLS, plan_limits
 
 log = logging.getLogger(__name__)
-PER_DAY = {"trial": 200, "free": 30}
+PER_DAY = {"trial": 100, "free": 10}       # docs/PRICING-2026-12-23.md
 _day: dict = {}                  # (business, day) -> spoken today; shortcut: this process only, as the daily cap before it
 
 

@@ -50,7 +50,7 @@ def test_heartbeat_active_business(monkeypatch):
     hb = lic.build_heartbeat(db=None, biz=biz, today=today)
 
     assert hb["status"] == "active"
-    assert hb["plan"] == "pro" and hb["plan_label"] == "Recover" and hb["price"] == 1499
+    assert hb["plan"] == "pro" and hb["plan_label"] == "Voice + ASVA team" and hb["price"] == 1499
     assert hb["days_left"] == 24
     assert hb["messages_used"] == 270 and hb["messages_limit"] == 4000
     assert hb["messages_remaining"] == 4000 - 270
@@ -287,7 +287,7 @@ def test_new_plan_table():
     assert [PLAN_LIMITS[p]["price"] for p in trio] == [699, 999, 1499]
     assert [PLAN_LIMITS[p]["debtors"] for p in trio] == [100, 250, 500]
     assert [PLAN_LIMITS[p]["messages"] for p in trio] == [900, 2250, 4000]
-    assert [PLAN_LABELS[p] for p in trio] == ["Lite", "Collect", "Recover"]
+    assert [PLAN_LABELS[p] for p in trio] == ["Tally Voice", "Voice + ASVA app", "Voice + ASVA team"]
     assert all(plan_has_bot(p) for p in Plan)
     assert recommend_plan(100) == Plan.starter and recommend_plan(101) == Plan.growth
     assert recommend_plan(251) == Plan.pro and recommend_plan(501) == Plan.max
@@ -328,6 +328,7 @@ def test_debtor_cap_notice():
     from app.services.license import debtor_cap_notice
     assert debtor_cap_notice(240, Plan.growth) is None
     msg = debtor_cap_notice(320, Plan.growth)
-    assert "320" in msg and "250" in msg and "70" in msg and "Recover" in msg
+    assert "320" in msg and "250" in msg and "70" in msg and "Voice + ASVA team" in msg
     assert "—" not in msg and "–" not in msg
     assert "Custom" in debtor_cap_notice(800, Plan.pro)
+    assert debtor_cap_notice(320, Plan.starter, "2026-12v") is None                 # the voice list has no debtor limit

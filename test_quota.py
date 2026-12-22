@@ -134,12 +134,12 @@ def test_existing_monthly_shop_is_unchanged():
     assert db.rpcs[0][1]["p_limit"] == 2250
 
 
-def test_yearly_trial_is_capped_at_500():
+def test_yearly_trial_is_capped_at_100():
     db = FakeDB(biz(price_version=PRICE_YEARLY, subscription_status="trial",
                     plan_expires_on=(dt.date.today() + dt.timedelta(days=15)).isoformat()),
                 {"allowed": True, "count": 1, "source": "plan"})
     send(db, plan=Plan.pro)
-    assert db.rpcs[0][1]["p_limit"] == 500
+    assert db.rpcs[0][1]["p_limit"] == 100              # 23 Dec 2026: 100 WhatsApp messages in the trial
 
 
 def test_trial_that_began_last_month_counts_last_month(monkeypatch):
@@ -151,9 +151,9 @@ def test_trial_that_began_last_month_counts_last_month(monkeypatch):
     monkeypatch.setattr(subs, "date", Nov5)
     db = FakeDB(biz(price_version=PRICE_YEARLY, subscription_status="trial",
                     plan_expires_on="2026-11-10"),          # started 26 Oct
-                {"allowed": True, "count": 1, "source": "plan"}, usage={"2026-10-01": 120})
+                {"allowed": True, "count": 1, "source": "plan"}, usage={"2026-10-01": 40})
     assert send(db, plan=Plan.pro).get("queued")
-    assert db.rpcs == [("consume_message_quota", {"p_business_id": BIZ, "p_limit": 380})]
+    assert db.rpcs == [("consume_message_quota", {"p_business_id": BIZ, "p_limit": 60})]
 
 
 def test_addon_message_sends_once_the_allowance_is_used():
@@ -182,7 +182,7 @@ def test_owner_is_told_once_at_80_and_100_percent(count, fires, text):
         send(db)
     assert alert.await_count == (1 if fires else 0)
     if fires:
-        assert text in alert.await_args.args[1] and "Rs 399 + GST" in alert.await_args.args[1]
+        assert text in alert.await_args.args[1] and "Rs 149 + GST" in alert.await_args.args[1]
 
 
 def test_monthly_shops_get_no_allowance_alerts():
@@ -227,11 +227,10 @@ def test_trial_end_message_quotes_the_yearly_price(pay_setup, monkeypatch):
     db = MagicMock()
     db.table.return_value.select.return_value.execute.return_value = _R([row])
     monkeypatch.setattr(job, "require_db", lambda: db)
-    monkeypatch.setattr(job, "active_debtor_count", lambda *a: 200)
     with patch.object(job.whatsapp, "notify_owner", AsyncMock()) as note:
         asyncio.run(job.run())
     msg = note.await_args.args[1]
-    assert "Collect at Rs 10,999 a year + GST" in msg and "&v=2026-12y" in msg        # the list on sale, not the old default
+    assert "Tally Voice at Rs 2,999 a year + GST" in msg and "&v=2026-12vy" in msg    # the list on sale, not the old default
 
 
 def test_heartbeat_reports_the_yearly_allowance_and_addons(monkeypatch):
@@ -258,4 +257,7 @@ def test_ops_addon_adds_packs_atomically(monkeypatch):
                                            "packs": 0}).status_code == 400
     ok = client.post("/ops/addon", json={"admin_key": "opskey", "business_id": BIZ, "packs": 2})
     assert ok.json()["addon_messages"] == 2000
+    assert db.rpcs == [("add_message_addon", {"p_business_id": BIZ, "p_messages": 1000})]     # 2 packs of 500
+    db.rpcs.clear()
+    client.post("/ops/addon", json={"admin_key": "opskey", "business_id": BIZ, "item": "messages_2000"})
     assert db.rpcs == [("add_message_addon", {"p_business_id": BIZ, "p_messages": 2000})]

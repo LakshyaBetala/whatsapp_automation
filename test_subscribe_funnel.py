@@ -108,5 +108,5 @@ def test_register_gives_the_14_day_trial(monkeypatch):
 def test_pay_page_names_the_plan_and_period(monkeypatch):
     monkeypatch.setattr(settings, "operator_upi_id", "asva@ybl")
     yearly = client.get("/pay", params={"plan": "growth", "v": PRICE_YEARLY}).text
-    assert "Collect plan, 1 year" in yearly and "am=10999" in yearly
+    assert "Voice + ASVA app plan, 1 year" in yearly and "am=10999" in yearly
     assert "1 month" in client.get("/pay", params={"plan": "growth"}).text

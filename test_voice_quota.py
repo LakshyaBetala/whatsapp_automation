@@ -109,16 +109,16 @@ def test_used_up_then_a_refill_then_spent_one_by_one(shop, monkeypatch):
     mobile._voice_talk.clear()
     assert speak(shop) == 429
     r = shop.web.post("/ops/addon", json={"admin_key": "k", "business_id": uid, "packs": 1, "item": "voice"})
-    assert r.status_code == 200 and shop.biz["addon_voice"] == 2500
-    assert speak(shop) == 200 and shop.biz["addon_voice"] == 2499      # at once, not after 5 minutes
-    assert shop.web.get("/m/api/voice/plan", params={"token": "tok"}).json()["talk"]["left"] == 2499
+    assert r.status_code == 200 and shop.biz["addon_voice"] == 1000
+    assert speak(shop) == 200 and shop.biz["addon_voice"] == 999      # at once, not after 5 minutes
+    assert shop.web.get("/m/api/voice/plan", params={"token": "tok"}).json()["talk"]["left"] == 999
 
 
 def test_the_owner_hears_it_once_at_80_percent(shop):
     shop.t["usage"] = [{"business_id": "b1", "period_month": voice_quota._month(), "voice_count": 1198}]
     for _ in range(4):
         assert speak(shop) == 200
-    assert len(shop.told) == 1 and "1,200 of this month's 1,500" in shop.told[0] and "Rs 249 + GST" in shop.told[0]
+    assert len(shop.told) == 1 and "1,200 of this month's 1,500" in shop.told[0] and "Rs 99 + GST" in shop.told[0]
 
 
 def test_an_old_refill_is_gone_and_a_live_one_counts(shop):
@@ -154,14 +154,14 @@ def test_trial_and_free_have_a_number_a_day(shop, monkeypatch):
     voice_quota._day.clear()
     mobile._voice_talk.clear()
     got = shop.web.get("/m/api/voice/plan", params={"token": "tok"}).json()
-    assert got["plan"] == "free" and got["talk"]["limit"] == 30 and got["talk"]["per"] == "day"
+    assert got["plan"] == "free" and got["talk"]["limit"] == 10 and got["talk"]["per"] == "day"
 
 
 def test_your_plan_page_and_a_refill_order(shop, monkeypatch):
     shop.biz.update(plan="growth", business_name="Gupta <b>", addon_messages=0, extra_salesmen=2)
     shop.t["usage"] = [{"business_id": "b1", "period_month": voice_quota._month(), "voice_count": 812, "message_count": 40}]
     page = shop.web.get("/admin/plan", params={"token": "tok"}).text
-    assert "Collect plan" in page and "Rs 6,999 a year + GST" in page and "812 of 3,250" in page and "of 1,000" in page
+    assert "Voice + ASVA app plan" in page and "Rs 6,999 a year + GST" in page and "812 of 3,250" in page and "of 1,000" in page
     assert "0 of 3<" in page and "Gupta <b>" not in page and "—" not in page      # 1 salesman in the plan + 2 bought
     noted = []
     monkeypatch.setattr(buy, "record", lambda *a: noted.append(a))
@@ -170,7 +170,7 @@ def test_your_plan_page_and_a_refill_order(shop, monkeypatch):
     r = shop.web.post("/admin/plan/refill", data={"token": "tok", "item": "voice"}, follow_redirects=False)
     assert r.status_code == 303 and "tok" not in r.headers["location"] and "b1" in noted[0][2]
     pay = shop.web.get(r.headers["location"]).text
-    assert "2,500 voice commands" in pay and "&#8377;249" in pay and "am=294" in pay and "we add it" in pay
+    assert "1,000 voice commands" in pay and "&#8377;99" in pay and "am=117" in pay and "we add it" in pay
     assert shop.web.post("/admin/plan/refill", data={"token": "tok", "item": "gold"}).status_code == 400
 
 
@@ -180,7 +180,7 @@ def test_a_trial_and_a_lapsed_shop_see_the_plans_not_refills(shop):
     assert "Free trial" in page and "/admin/plan/refill" not in page and "See the plans" in page
     shop.biz["plan_expires_on"] = "2026-01-01"
     page = shop.web.get("/admin/plan", params={"token": "tok"}).text
-    assert "Free plan" in page and "0 of 30" in page and "/admin/plan/refill" not in page
+    assert "Free plan" in page and "0 of 10" in page and "e-mail, free" in page and "/admin/plan/refill" not in page
 
 
 def test_extra_salesmen_only_on_a_plan_that_has_salesmen(shop):
@@ -192,5 +192,6 @@ def test_extra_salesmen_only_on_a_plan_that_has_salesmen(shop):
 
 def test_the_price_list_says_what_is_included():
     body = TestClient(main.app).get("/api/prices").json()
-    assert [p["voice"] for p in body["plans"]] == [1500, 3250, 5000] and [p["salesmen"] for p in body["plans"]] == [0, 1, 10]
-    assert {r["item"]: r["price"] for r in body["refills"]} == {k: r["price"] for k, r in REFILLS.items()} == {"voice": 249, "messages": 399}
+    assert [p["voice"] for p in body["plans"]] == [1500, 1500] and [p["salesmen"] for p in body["plans"]] == [0, 1]
+    assert {r["item"]: r["price"] for r in body["refills"]} == {k: r["price"] for k, r in REFILLS.items()} == {
+        "voice": 99, "messages": 149, "messages_2000": 549}

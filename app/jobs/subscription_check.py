@@ -15,10 +15,9 @@ from __future__ import annotations
 import logging
 
 from app.db import require_db
-from app.models import PLAN_LABELS, plan_limits, price_text, recommend_plan
+from app.models import PLAN_LABELS, Plan, price_text
 from app.services import subscription as subs
 from app.services import plans, whatsapp
-from app.services.license import active_debtor_count
 
 log = logging.getLogger(__name__)
 
@@ -51,18 +50,14 @@ async def run() -> None:
             # equality on days left).
             if stored == "trial" and left in (2, 0):
                 version = plans.on_sale()[1]              # nothing bought yet: the prices on sale today
-                n = active_debtor_count(db, biz["id"])
-                rec = recommend_plan(n)
-                price = price_text(rec, version)
+                rec = Plan.starter                        # voice first (23 Dec 2026): every shop starts with Tally Voice
                 when = "today" if left == 0 else "in 2 days"
-                plan_line = (f"your plan is {PLAN_LABELS[rec]} at {price} "
-                             f"(covers {plan_limits(rec, version)['debtors']:,} debtors)"
-                             if price else "message us for a Custom plan")
                 rec_pay = subs.renewal_payment_line(rec.value, version)
                 await whatsapp.notify_owner(
                     biz["id"],
-                    f"{name}: your ASVA free trial ends {when}. You have {n:,} active "
-                    f"debtors, so {plan_line}." + (("\n\n" + rec_pay) if rec_pay else ""))
+                    f"{name}: your ASVA free trial ends {when}. Reminders by e-mail stay free, and Tally Voice "
+                    f"keeps 10 commands a day. To keep it fully on: {PLAN_LABELS[rec]} at {price_text(rec, version)}."
+                    + (("\n\n" + rec_pay) if rec_pay else ""))
             # Paid plan: heads-up 7, 3 and 1 days before expiry.
             elif live in ("trial", "active") and left in (7, 3, 1):
                 await whatsapp.notify_owner(

@@ -10,7 +10,7 @@ from fastapi.testclient import TestClient
 sys.modules.setdefault("weasyprint", MagicMock())
 
 from app.config import settings  # noqa: E402
-from app.models import PRICE_LAUNCH_YEARLY, PRICE_MAIL_YEARLY  # noqa: E402
+from app.models import PRICE_VOICE_YEARLY  # noqa: E402
 from app.routers import signup  # noqa: E402
 from app.services import mailer, plans, signups, wa_server  # noqa: E402
 from test_team import DB  # noqa: E402
@@ -119,7 +119,7 @@ def test_the_bot_number_answers_it_and_the_shop_number_never_does(web, monkeypat
 
 def test_a_new_shop_is_quoted_the_prices_on_sale(web, monkeypatch):
     db, c = web
-    for on, want in ((False, PRICE_LAUNCH_YEARLY), (True, PRICE_MAIL_YEARLY)):
+    for on, want in ((False, PRICE_VOICE_YEARLY), (True, PRICE_VOICE_YEARLY)):      # voice first: mail or not
         monkeypatch.setattr(mailer, "configured", lambda on=on: on)
         c.post("/start/new", data=GOOD)
         signups.heard(db, PHONE, f"START ASVA {word()}", None)

@@ -27,7 +27,7 @@ from decimal import Decimal
 
 from app.config import settings
 from app.db import require_db
-from app.models import PLAN_LIMITS, Lang, MessageType, Plan
+from app.models import PLAN_LIMITS, Lang, MessageType, Plan, debtor_cap
 from app.services import checkpoint, promises, rhythm, whatsapp
 from app.services.templates import inr
 
@@ -557,7 +557,7 @@ async def run() -> None:
     biz_resp = (
         db.table("businesses")
         .select(
-            "id, business_name, whatsapp_number, plan, blackout_dates, "
+            "id, business_name, whatsapp_number, plan, price_version, blackout_dates, "
             "reminders_enabled, upi_vpa, reminder_cadence, weekly_off_day, "
             "send_on_holidays, "
             "reminder_style, reminder_custom_line, reminder_hour, msg_language, "
@@ -684,10 +684,7 @@ async def run() -> None:
     # plan covers them.
     debtor_caps: dict[str, int] = {}
     for bid, b in businesses.items():
-        try:
-            debtor_caps[bid] = int(PLAN_LIMITS[Plan(b.get("plan") or "starter")]["debtors"])
-        except (ValueError, KeyError):
-            debtor_caps[bid] = int(PLAN_LIMITS[Plan.starter]["debtors"])
+        debtor_caps[bid] = debtor_cap(b)
     covered = _covered_parties(ordered, debtor_caps)
 
     for (biz_id, client_id), p in ordered:

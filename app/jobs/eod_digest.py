@@ -297,7 +297,7 @@ async def _build_digest(business_id: str, business: dict) -> dict | None:
             plan = Plan(business.get("plan") or "starter")
         except ValueError:
             plan = Plan.starter
-        note = debtor_cap_notice(active_debtor_count(db, business_id), plan)
+        note = debtor_cap_notice(active_debtor_count(db, business_id), plan, business.get("price_version"))
         if note:
             action_lines += "\n\n" + note
     except Exception:
@@ -390,7 +390,7 @@ async def run() -> None:
 
     biz_resp = (
         db.table("businesses")
-        .select("id, business_name, whatsapp_number, plan, eod_enabled, "
+        .select("id, business_name, whatsapp_number, plan, price_version, eod_enabled, "
                 "plan_expires_on, digest_hour, owner_language, last_seen")
         .eq("eod_enabled", True)
         .execute()
@@ -486,7 +486,7 @@ async def preview(business_id: str) -> dict:
     db = require_db()
     biz_resp = (
         db.table("businesses")
-        .select("id, business_name, whatsapp_number, plan, eod_enabled")
+        .select("id, business_name, whatsapp_number, plan, price_version, eod_enabled")
         .eq("id", business_id)
         .single()
         .execute()

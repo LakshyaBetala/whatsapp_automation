@@ -57,8 +57,8 @@ def plan_page(token: str = Query(...), lang: str = Query("english"), app: int = 
     until = str(biz.get("plan_expires_on") or "")[:10]
     until = _dt.date.fromisoformat(until).strftime("%d %B %Y").lstrip("0") if until else ""
     if not live:
-        head, sub = "Free plan", ("You can ask by voice and see your dues on the phone. Reminders, bills by voice and "
-                                  "salesmen are off.")
+        head, sub = "Free plan", ("Reminders by e-mail, free, and 10 voice commands a day. WhatsApp reminders and "
+                                  "salesmen are add-ons.")
     elif trial:
         head, sub = "Free trial", f"Everything is on until {until}."
     else:
@@ -95,7 +95,7 @@ def plan_page(token: str = Query(...), lang: str = Query("english"), app: int = 
             + (f'<h2>Used so far</h2><div class="card l">{rows}</div>' if rows else "")
             + (f'<h2>Refills</h2><div class="card l">{fills}</div>' if fills else "")
             + ("" if live and not trial else '<h2>Plans</h2><div class="card l"><form class="fill" action="https://tryasva.com/pricing">'
-               "<div><b>See the plans</b><p>Lite, Collect and Recover, by the month or the year.</p></div><button>Open</button></form></div>"))
+               "<div><b>See the plans</b><p>Tally Voice from Rs 299 a month. The ASVA app and WhatsApp credits are add-ons.</p></div><button>Open</button></form></div>"))
     return HTMLResponse(admin._ui_translate(
         f'<!doctype html><html lang="en"><meta charset="utf-8"><title>Your plan - ASVA</title>{FONT}{THEME_JS}{admin._FAVICON}'
         '<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">'

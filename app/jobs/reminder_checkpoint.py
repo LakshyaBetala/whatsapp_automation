@@ -17,7 +17,7 @@ from decimal import Decimal
 
 from app.config import settings
 from app.db import require_db
-from app.models import Lang, MessageType, Plan
+from app.models import Lang, MessageType, Plan, debtor_cap
 from app.services import checkpoint, promises, whatsapp
 from app.services import subscription as subs
 from app.services import license as lic
@@ -38,7 +38,6 @@ async def _due_parties(db, biz: dict, today: date) -> list[dict]:
     20 Dec 2026: it said "I plan to remind" far more parties than were then sent."""
     from app.services import rhythm
     from app.services import tally_freshness as fresh
-    from app.models import PLAN_LIMITS
     from app.jobs.reminder_sweep import (_covered_parties, _daily_cap, _last_real_send, _party_priority,
                                          party_due, party_repeat_days)
     bid = biz["id"]
@@ -64,10 +63,7 @@ async def _due_parties(db, biz: dict, today: date) -> list[dict]:
         parties.setdefault(b["client_id"],
                            {"client": b.get("clients") or {}, "bills": []})["bills"].append(b)
     ordered = sorted(parties.items(), key=lambda kv: -_party_priority(kv[1]["bills"], today))
-    try:
-        dcap = int(PLAN_LIMITS[Plan(biz.get("plan") or "starter")]["debtors"])
-    except (ValueError, KeyError):
-        dcap = int(PLAN_LIMITS[Plan.starter]["debtors"])
+    dcap = debtor_cap(biz)
     covered = _covered_parties([((bid, cid), p) for cid, p in ordered], {bid: dcap})
     promised = (promises.held_now(db, [bid]).get(bid, set()) if settings.enable_promise_capture else set())
     pay_days = (rhythm.for_businesses(db, [bid], today) if settings.pay_day_timing else {})
@@ -204,7 +200,7 @@ async def run() -> None:
     today = now.date()
 
     biz_rows = (db.table("businesses")
-                .select("id, business_name, whatsapp_number, plan, reminders_enabled, "
+                .select("id, business_name, whatsapp_number, plan, price_version, reminders_enabled, "
                         "reminder_cadence, reminder_hour, overdue_repeat_days, "
                         "overdue_max_repeats, plan_expires_on, checkpoint_date, last_seen, "
                         "weekly_off_day, send_on_holidays, blackout_dates, created_at")

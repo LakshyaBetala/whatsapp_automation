@@ -130,6 +130,12 @@ PRICE_MAIL_YEARLY = "2026-12by"
 PRICE_FULL_MONTHLY = "2026-12c"
 PRICE_FULL_YEARLY = "2026-12cy"
 FOUNDER_SHOPS = 50
+# 2026-12v = voice first (docs/PRICING-2026-12-23.md): Tally Voice alone, or with the ASVA app add-on (owner app,
+# one salesman). No WhatsApp messages included: they are bought as credits (REFILLS). Sold from 23 Dec 2026;
+# Recover (pro) is not sold on it, extra salesmen are bought one by one. Older shops keep their own list.
+PRICE_VOICE_MONTHLY = "2026-12v"
+PRICE_VOICE_YEARLY = "2026-12vy"
+VOICE_PLAN_COMMANDS = 1500
 
 
 def _mail_list(lite: int, collect: int, recover: int) -> dict[Plan, dict[str, int]]:
@@ -138,14 +144,23 @@ def _mail_list(lite: int, collect: int, recover: int) -> dict[Plan, dict[str, in
     return {p: {**PLAN_LIMITS[p], **o, "voice": VOICE_A_MONTH[p]} for p, o in own.items()}
 
 
+def _voice_list(voice: int, with_app: int) -> dict[Plan, dict[str, int]]:
+    own = {Plan.starter: {"price": voice}, Plan.growth: {"price": with_app}, Plan.pro: {"price": with_app}}
+    # No debtor limit that matters: WhatsApp is paid per message, e-mail is free.
+    return {**{p: {**PLAN_LIMITS[p], **o, "debtors": PLAN_LIMITS[Plan.max]["debtors"], "messages": 0,
+                   "voice": VOICE_PLAN_COMMANDS} for p, o in own.items()},
+            Plan.max: {**PLAN_LIMITS[Plan.max], "voice": VOICE_A_MONTH[Plan.max]}}
+
+
 _PRICE_LISTS = {PRICE_YEARLY: PLAN_LIMITS_YEARLY, PRICE_LAUNCH_YEARLY: PLAN_LIMITS_LAUNCH_YEARLY,
                 PRICE_LAUNCH_MONTHLY: PLAN_LIMITS_LAUNCH_MONTHLY,
                 PRICE_MAIL_YEARLY: _mail_list(4999, 6999, 9999), PRICE_MAIL_MONTHLY: _mail_list(499, 699, 999),
-                PRICE_FULL_YEARLY: _mail_list(4999, 7999, 12999), PRICE_FULL_MONTHLY: _mail_list(499, 799, 1299)}
+                PRICE_FULL_YEARLY: _mail_list(4999, 7999, 12999), PRICE_FULL_MONTHLY: _mail_list(499, 799, 1299),
+                PRICE_VOICE_YEARLY: _voice_list(2999, 4998), PRICE_VOICE_MONTHLY: _voice_list(299, 498)}
 
 
 def is_yearly(price_version: str | None) -> bool:
-    return price_version in (PRICE_YEARLY, PRICE_LAUNCH_YEARLY, PRICE_MAIL_YEARLY, PRICE_FULL_YEARLY)
+    return price_version in (PRICE_YEARLY, PRICE_LAUNCH_YEARLY, PRICE_MAIL_YEARLY, PRICE_FULL_YEARLY, PRICE_VOICE_YEARLY)
 
 
 def messages_included(price_version: str | None) -> bool:
@@ -153,13 +168,14 @@ def messages_included(price_version: str | None) -> bool:
     return price_version in _PRICE_LISTS
 
 
-ADDON_MESSAGES = 1000
-ADDON_PRICE = 399             # + GST
-# Bought once, used after the month's own number, good for a year (migration 075).
-REFILLS = {"voice": {"label": "2,500 voice commands", "count": 2500, "price": 249},
-           "messages": {"label": "1,000 WhatsApp messages", "count": ADDON_MESSAGES, "price": ADDON_PRICE}}
-EXTRA_SALESMAN_PRICE = 99     # a month, + GST, on Collect and Recover
-TRIAL_MESSAGE_CAP = 500       # the whole trial, on the yearly price list
+ADDON_MESSAGES = 500
+ADDON_PRICE = 149             # + GST
+# Bought once, used after the month's own number, good for a year (migration 075). 23 Dec 2026 sizes.
+REFILLS = {"voice": {"label": "1,000 voice commands", "count": 1000, "price": 99},
+           "messages": {"label": "500 WhatsApp messages", "count": ADDON_MESSAGES, "price": ADDON_PRICE},
+           "messages_2000": {"label": "2,000 WhatsApp messages", "count": 2000, "price": 549}}
+EXTRA_SALESMAN_PRICE = 99     # a month, + GST, with the ASVA app add-on
+TRIAL_MESSAGE_CAP = 100       # the whole trial, on the yearly price list
 # Owner-facing sends (from ASVA's own number) never count against a shop's allowance.
 OWNER_MESSAGE_TYPES = frozenset({MessageType.eod_digest, MessageType.owner_alert, MessageType.bot_reply,
                                  MessageType.welcome, MessageType.monthly_pnl, MessageType.low_stock})
@@ -168,6 +184,15 @@ OWNER_MESSAGE_TYPES = frozenset({MessageType.eod_digest, MessageType.owner_alert
 def plan_limits(plan: Plan, price_version: str | None = None) -> dict[str, int]:
     """A shop's limits and price. Unknown or missing version = the monthly list."""
     return _PRICE_LISTS.get(price_version, PLAN_LIMITS)[plan]
+
+
+def debtor_cap(biz: dict) -> int:
+    """How many parties a shop's plan reminds, on its own price list."""
+    try:
+        plan = Plan(biz.get("plan") or "starter")
+    except ValueError:
+        plan = Plan.starter
+    return int(plan_limits(plan, biz.get("price_version")).get("debtors", PLAN_LIMITS[plan]["debtors"]))
 
 
 def price_text(plan: Plan, price_version: str | None = None) -> str:
@@ -245,9 +270,9 @@ def resolve_default_credit_days(business: dict | None) -> int:
 
 # Owner-facing plan labels (the enum values stay stable in the DB).
 PLAN_LABELS: dict[Plan, str] = {
-    Plan.starter: "Lite",
-    Plan.growth: "Collect",
-    Plan.pro: "Recover",
+    Plan.starter: "Tally Voice",
+    Plan.growth: "Voice + ASVA app",
+    Plan.pro: "Voice + ASVA team",
     Plan.max: "Custom",
 }
 

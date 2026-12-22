@@ -178,11 +178,11 @@ def _plan_of(biz: dict) -> Plan:
         return Plan.starter
 
 
-def debtor_cap_notice(active: int, plan: Plan) -> Optional[str]:
+def debtor_cap_notice(active: int, plan: Plan, price_version: Optional[str] = None) -> Optional[str]:
     """Owner-facing line when the shop has more active debtors than its plan
     covers (the reminder sweep messages only the top `cap` by priority).
     None when within the cap."""
-    cap = int(PLAN_LIMITS[plan]["debtors"])
+    cap = int(plan_limits(plan, price_version)["debtors"])
     if active <= cap:
         return None
     nxt = recommend_plan(active)

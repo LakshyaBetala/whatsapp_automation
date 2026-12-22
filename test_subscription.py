@@ -98,7 +98,7 @@ def _sc_setup(monkeypatch, biz, left, live="active", debtors=200):
     monkeypatch.setattr(sc.subs, "free_pilot_active", lambda: False)
     monkeypatch.setattr(sc.subs, "days_left", lambda exp, today=None: left)
     monkeypatch.setattr(sc.subs, "effective_status", lambda exp, today=None: live)
-    monkeypatch.setattr(sc, "active_debtor_count", lambda db, bid: debtors)
+    monkeypatch.setattr(sc, "active_debtor_count", lambda db, bid: debtors, raising=False)
 
     class Q:
         def select(self, *a): return self
@@ -115,8 +115,8 @@ def test_trial_notice_names_the_plan_by_debtors(monkeypatch):
            "subscription_status": "trial", "plan_expires_on": "2026-10-22"}
     sc, sent = _sc_setup(monkeypatch, biz, left=2)
     asyncio.run(sc.run())
-    assert sent and "trial" in sent[0] and "Collect" in sent[0]
-    assert "999" in sent[0] and "200" in sent[0]
+    assert sent and "trial" in sent[0] and "Tally Voice at Rs 2,999 a year" in sent[0]      # voice first, any book size
+    assert "e-mail stay free" in sent[0]
     assert "—" not in sent[0] and "–" not in sent[0]
 
 

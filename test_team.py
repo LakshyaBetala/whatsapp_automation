@@ -347,7 +347,7 @@ def test_team_page_renders(db, monkeypatch, plan, lang):
         assert "&lt;pipe&gt;" in html_part and "<pipe>" not in html_part and "Bills to approve" in html_part
         assert ("Where now" in html_part) == (plan == "pro")
     else:
-        assert "Collect" in text and "/team/api/add" in text  # script is shared; the add form is not shown
+        assert "ASVA app add-on" in text and "/team/api/add" in text  # script is shared; the add form is not shown
     if _NODE:
         for js in _scripts(text):
             ok, err = _parses(js)

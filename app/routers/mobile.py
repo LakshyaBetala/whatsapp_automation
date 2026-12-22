@@ -1186,7 +1186,7 @@ async def _voice_hedged(body: dict, models: list):
 
 # ── Tally Voice plans (20 Dec 2026): a trial, then free (look-ups only) or with ASVA ────────
 # Bills made by voice. A paying shop's bills are never capped, only how much it speaks (services/voice_quota.py).
-VOICE_BILLS_A_DAY = {"trial": 10, "free": 0}
+VOICE_BILLS_A_DAY = {"trial": 20, "free": 2}
 _VOICE_FREE_INTENTS = "look-ups"                    # the agent decides what free means; the bill cap is counted here
 _voice_plan_lock = __import__("threading").Lock()
 

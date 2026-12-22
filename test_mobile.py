@@ -702,11 +702,11 @@ def test_voice_plan_paid_then_one_trial_then_free(monkeypatch, tmp_path):
     assert plan({"plan_expires_on": ahead, "subscription_status": "active"})["plan"] == "paid"
     t = plan({"plan_expires_on": "2026-12-27", "subscription_status": "trial"})     # ASVA's own trial: its days
     talk = t.pop("talk")
-    assert talk["limit"] == 200 and talk["per"] == "day"
-    assert t == {"plan": "trial", "days_left": 7, "bills_cap": 10, "bills_left": 10}
+    assert talk["limit"] == 100 and talk["per"] == "day"
+    assert t == {"plan": "trial", "days_left": 7, "bills_cap": 20, "bills_left": 20}
     lapsed = {"plan_expires_on": behind, "subscription_status": "suspended"}        # over: no second trial for voice
-    assert {k: v for k, v in plan(lapsed).items() if k != "talk"} == {"plan": "free", "days_left": 0, "bills_cap": 0,
-                                                           "bills_left": 0}
+    assert {k: v for k, v in plan(lapsed).items() if k != "talk"} == {"plan": "free", "days_left": 0, "bills_cap": 2,
+                                                           "bills_left": 2}
     monkeypatch.setattr(mobile, "require_db", lambda: None)                         # the database is down
     assert mobile._voice_plan("biz1", today)["plan"] == "paid"
     (tmp_path / "biz1").mkdir()

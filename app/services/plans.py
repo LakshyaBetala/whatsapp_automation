@@ -1,8 +1,8 @@
 """What each plan adds, beyond its party and message limits (models.PLAN_LIMITS).
 
-Lite (starter): reminders and bills by e-mail, payments into Tally, phone app, Tally Voice.
-Collect (growth): + the same on WhatsApp, and one salesman with the salesman app.
-Recover (pro): + a team of 10 salesmen, and where they are and where each visit was logged.
+Tally Voice (starter): voice in Tally, reminders by e-mail, WhatsApp by bought credits. No salesmen.
+Voice + ASVA app (growth): + one salesman with the salesman app (more bought one by one).
+Voice + ASVA team (pro, the older Recover, not sold since 23 Dec): 10 salesmen, where each visit was logged.
 
 The trial runs on Recover (license.create_business), so a new shop sees everything.
 Only features added after the 2026-12 launch prices are gated here: nothing an existing
@@ -11,15 +11,11 @@ shop already uses is taken away.
 from __future__ import annotations
 
 import logging
-import time
 
-from app.db import get_client
-from app.models import (FOUNDER_SHOPS, PRICE_FULL_MONTHLY, PRICE_FULL_YEARLY, PRICE_LAUNCH_MONTHLY, PRICE_LAUNCH_YEARLY,
-                        PRICE_MAIL_MONTHLY, PRICE_MAIL_YEARLY, Plan, plan_limits)
+from app.models import PRICE_VOICE_MONTHLY, PRICE_VOICE_YEARLY, Plan, plan_limits
 from app.services import subscription as subs
 
 log = logging.getLogger(__name__)
-_left = {"n": FOUNDER_SHOPS, "at": float("-inf")}            # the public price page asks often: counted every 5 minutes
 
 FEATURES: dict[Plan, dict] = {
     Plan.starter: {"salesmen": 0, "visit_location": False},
@@ -28,31 +24,13 @@ FEATURES: dict[Plan, dict] = {
     Plan.max: {"salesmen": 50, "visit_location": True},
 }
 
-UPGRADE_FOR = {"salesmen": "Collect", "visit_location": "Recover"}
+UPGRADE_FOR = {"salesmen": "the ASVA app add-on", "visit_location": "Voice + ASVA team"}
 
 
 def on_sale() -> tuple[str, str]:
-    """(monthly, yearly) price lists sold now. The list whose Lite is e-mail only goes on sale by itself when
-    the mail service is set up: a plan that could send nothing is never sold."""
-    from app.services import mailer
-    if not mailer.configured():
-        return PRICE_LAUNCH_MONTHLY, PRICE_LAUNCH_YEARLY
-    return (PRICE_MAIL_MONTHLY, PRICE_MAIL_YEARLY) if founders_left() else (PRICE_FULL_MONTHLY, PRICE_FULL_YEARLY)
-
-
-def founders_left() -> int:
-    """Founder places not taken: shops that paid for Collect or Recover at those prices (a trial takes none).
-    When it cannot be counted the last number stands: a buyer is never asked the higher price by our mistake."""
-    db = get_client()
-    if db is not None and time.monotonic() - _left["at"] > 300:
-        _left["at"] = time.monotonic()
-        try:
-            paid = (db.table("businesses").select("id", count="exact").in_("price_version", [PRICE_MAIL_MONTHLY, PRICE_MAIL_YEARLY])
-                    .in_("plan", [Plan.growth.value, Plan.pro.value]).eq("subscription_status", "active").limit(1).execute())
-            _left["n"] = max(0, FOUNDER_SHOPS - int(paid.count or 0))
-        except Exception as e:
-            log.warning("founder places not counted (%s)", type(e).__name__)
-    return _left["n"]
+    """(monthly, yearly) price lists sold now: voice first since 23 Dec 2026 (models.PRICE_VOICE_*). Every plan on
+    it works without the mail service (voice is the product; WhatsApp credits are bought), so it is always sold."""
+    return PRICE_VOICE_MONTHLY, PRICE_VOICE_YEARLY
 
 
 def plan_of(biz: dict) -> Plan:
