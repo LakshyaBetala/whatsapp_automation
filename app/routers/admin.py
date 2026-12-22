@@ -6111,7 +6111,8 @@ def admin_pending_cancel(payload: PendingCancelPayload):
 def admin_accounts(token: str = Query(...), lang: str = Query("english")):
     db = require_db()
     biz = (db.table("businesses")
-           .select("id, business_name, upi_vpa, upi_vpa_2, upi_vpa_3, bank_account_name, bank_account_no, bank_ifsc, bank_name, share_data")
+           .select("id, business_name, plan, plan_expires_on, upi_vpa, upi_vpa_2, upi_vpa_3, bank_account_name, "
+                   "bank_account_no, bank_ifsc, bank_name, share_data")
            .eq("agent_token", token).limit(1).execute())
     if not biz.data:
         raise HTTPException(status_code=401, detail="Invalid token")
@@ -6134,9 +6135,12 @@ def admin_accounts(token: str = Query(...), lang: str = Query("english")):
 
     mail_chk = "checked" if mail_on else ""
     mail_addr = val("reply_email")
+    # Sending from the shop's own address is set up on /admin/mailbox; this card
+    # keeps only what that page does not have: the on/off switch and where
+    # replies go when no mailbox is connected.
     mail_card = f"""<div class="card" style="margin-top:16px;max-width:560px">
  <h3 style="margin:0 0 4px">E-mail reminders</h3>
- <div class="hint" style="margin:0">Customers with an e-mail in their Tally ledger also get the reminder by e-mail, with the bill list and the pay link. It is sent in your shop's name; when they reply, the reply comes to your address below.</div>
+ <div class="hint" style="margin:0">Customers with an e-mail in Tally also get the reminder by e-mail, with the bill list and the pay link. <a href="/admin/mailbox?token={_h(token)}">Send them from your own e-mail</a>.</div>
  <label style="display:flex;align-items:center;gap:10px;cursor:pointer;margin:16px 0 0;font-weight:600">
    <input type="checkbox" id="mailon" {mail_chk} style="width:18px;height:18px"> Send reminders by e-mail too
  </label>
@@ -6145,18 +6149,22 @@ def admin_accounts(token: str = Query(...), lang: str = Query("english")):
  <div style="margin-top:18px"><button onclick="saveMail()">Save</button><span id="mmsg" class="okmsg"></span></div>
 </div>""" if mail_ready else ""
 
-    body = f"""<h1>Settings</h1>
+    # Extra UPI IDs and the bank fold away; open when any of them is filled in.
+    more_open = " open" if any(b.get(k) for k in ("upi_vpa_2", "upi_vpa_3", "bank_account_no",
+                                                   "bank_account_name", "bank_ifsc", "bank_name")) else ""
+    body = f"""<style>details.more2{{margin-top:14px}}details.more2>summary{{cursor:pointer;color:#1f6c9f;font-weight:600}}</style>
+<h1>Settings</h1>
 <div class="muted">{b['business_name']}</div>
 <div class="card" style="margin-top:20px;max-width:560px">
- <label>UPI ID 1 (Default - reminder me QR + link isi ka jayega)</label>
+ <label for="upi">UPI ID (reminder me QR + link isi ka jayega)</label>
  <input id="upi" value="{val('upi_vpa')}" placeholder="e.g. yourshop@okhdfcbank">
- 
+ <div class="hint" style="margin-top:8px">UPI set hai to har reminder me pay-link + QR apne aap lagta hai.</div>
+ <details class="more2"{more_open}><summary>Add another UPI ID or a bank account</summary>
  <label>UPI ID 2 (Optional)</label>
  <input id="upi2" value="{val('upi_vpa_2')}" placeholder="e.g. yourshop@oksbi">
  
  <label>UPI ID 3 (Optional)</label>
  <input id="upi3" value="{val('upi_vpa_3')}" placeholder="e.g. yourshop@okaxis">
- <div class="hint" style="margin-top:8px">UPI set hai to har reminder me pay-link + QR apne aap lagta hai.</div>
  
  <label style="margin-top:20px">Bank account name</label>
  <input id="ban" value="{val('bank_account_name')}" placeholder="Your business name">
@@ -6167,6 +6175,7 @@ def admin_accounts(token: str = Query(...), lang: str = Query("english")):
  <label>Bank name</label>
  <input id="bank" value="{val('bank_name')}" placeholder="State Bank of India">
  <div class="hint">UPI na ho to reminder me ye bank details (A/C + IFSC) bheji jayengi.</div>
+ </details>
  <div style="margin-top:18px"><button onclick="save()">Save</button><span id="msg" class="okmsg"></span></div>
 </div>
 <div class="card" style="margin-top:16px;max-width:560px">
@@ -6257,7 +6266,7 @@ async function save() {{
         f'<!doctype html><meta charset="utf-8">'
         f'<title>{b.get("business_name") or "ASVA"} - Settings</title>{_FAVICON}'
         f'<meta name="viewport" content="width=device-width,initial-scale=1">'
-        f'<style>{_CSS}</style><div class="wrap">{_topnav(token, lang, "accounts", biz=biz)}{body}</div>',
+        f'<style>{_CSS}</style><div class="wrap">{_topnav(token, lang, "accounts", biz=b)}{body}</div>',
         lang))
 
 
