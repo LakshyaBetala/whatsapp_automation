@@ -368,7 +368,6 @@
     <button class="nav" data-v="accounts" data-ic="S">Settings<small>UPI and bank</small></button>
     <div class="side-foot">
       <button class="nav sub" data-v="setup" data-ic="W">WhatsApp</button>
-      <button class="nav sub" data-v="analytics" data-ic="G">Reports</button>
       <button class="nav" id="reloadbtn" onclick="reloadData()" style="color:#9fb7a6;font-size:.85rem"
         title="Fetches fresh data from Tally now (2-3 min)">Tally refresh<small>Fresh data from Tally</small></button>
       <div id="statusbtn" onclick="toggleStatus()">
@@ -1571,41 +1570,25 @@ const TOUR = [
     en: { t: 'Overdue days', b: 'How many days past the due date. Red = overdue - chase these first.' },
     hi: { t: 'Overdue din', b: 'Due date se kitne din upar. Laal = overdue - inhe pehle chase karein.' } },
 
-  { view: 'dash', wv: 'wv-dash', wvsel: '.termbtn',
-    en: { t: 'Credit days', b: 'How many days you give this customer before a bill is "due". Tap to change it - the due dates and the reminder schedule recompute automatically.' },
-    hi: { t: 'Credit days', b: 'Bill "due" hone se pehle is customer ko kitne din dete hain. Tap karke badlein - due date aur reminder schedule apne aap set ho jaate hain.' } },
-
-  { view: 'dash', wv: 'wv-dash', wvsel: '.rbadge',
-    en: { t: 'Next reminder', b: 'When ASVA will next message this customer - automatically, on its own. "OFF" means reminders are off for them.' },
-    hi: { t: 'Agla reminder', b: 'ASVA is customer ko agli baar kab message karega - apne aap. "OFF" matlab unke reminder band hain.' } },
-
   { view: 'dash', wv: 'wv-dash', wvsel: '.cb',
-    en: { t: 'Reminder ON / OFF', b: 'This tick turns automatic reminders on or off for that customer. After changing several, press "Save list".' },
-    hi: { t: 'Reminder ON / OFF', b: 'Yeh tick us customer ke auto reminder on/off karta hai. Kai badlein to "Save list" dabaayein.' } },
-
-  { view: 'dash', wv: 'wv-dash', wvsel: '.bsel',
-    en: { t: 'Batch', b: 'Which batch this customer uses - deciding the language, send time and UPI on their reminders. Change it right here per customer.' },
-    hi: { t: 'Batch', b: 'Yeh customer kaunsa batch use karta hai - jo unke reminder ki bhasha, time aur UPI decide karta hai. Yahin per-customer badlein.' } },
+    en: { t: 'Reminder on or off', b: 'This tick turns automatic reminders on or off for that customer. It saves the moment you tick it.' },
+    hi: { t: 'Reminder on ya off', b: 'Yeh tick us customer ke auto reminder on/off karta hai. Tick karte hi save ho jaata hai.' } },
 
   { view: 'dash', wv: 'wv-dash', wvsel: '.sendbtn',
     en: { t: 'Send now', b: 'Send that one customer a reminder immediately, without waiting for the schedule. You always stay in control of who gets messaged.' },
     hi: { t: 'Send now', b: 'Us ek customer ko turant reminder bhejein, schedule ke bina. Kis ko message jaaye, control hamesha aapke paas.' } },
 
   { view: 'dash', wv: 'wv-dash', wvsel: '.subtabs',
-    en: { t: 'Tally / Non-Tally / Do-not-chase', b: 'Switch between customers synced from Tally, ones you added in ASVA, and the do-not-chase list (parties you never want reminded).' },
-    hi: { t: 'Tally / Non-Tally / Do-not-chase', b: 'Tally se aaye, ASVA me khud jode, aur do-not-chase list (jinhe kabhi reminder nahi) ke beech switch karein.' } },
+    en: { t: 'Tally, not in Tally, don\u2019t remind', b: 'Switch between customers from Tally, customers you added in ASVA, and the ones you never want reminded.' },
+    hi: { t: 'Tally, Tally ke bahar, reminder nahi', b: 'Tally se aaye, ASVA me khud jode, aur jinhe kabhi reminder nahi, inke beech switch karein.' } },
 
-  { view: 'dash', wv: 'wv-dash', wvsel: '.addparty',
-    en: { t: 'Add a non-Tally party', b: 'Add a customer you track only in ASVA: create them with a number, add bills by date, and record payments - same reminders and tracking as Tally customers.' },
-    hi: { t: 'Non-Tally party jodein', b: 'Sirf ASVA me track karne wala customer jodein: number ke saath banayein, date se bill daalein, payment record karein - wahi reminders.' } },
+  { view: 'dash', wv: 'wv-dash', wvsel: '.more',
+    en: { t: 'Add a customer not in Tally', b: 'Under More: add a customer you track only in ASVA, or fill missing WhatsApp numbers from your phone contacts. Same reminders as Tally customers.' },
+    hi: { t: 'Tally ke bahar ka customer jodein', b: 'Sirf ASVA me track karne wala customer jodein: number ke saath banayein, date se bill daalein, payment record karein - wahi reminders.' } },
 
   { view: 'payments', sel: '.nav[data-v="payments"]',
     en: { t: 'Payments - post to Tally', b: 'When a customer pays, it lands here. Check the amount, then confirm it into Tally in one tap - it writes the receipt for you. Nothing posts without your confirm.' },
     hi: { t: 'Payments - Tally me post', b: 'Jab customer pay kare, yahan aata hai. Amount check karke ek tap me Tally me confirm - receipt khud ban jaata hai. Aapke confirm bina kuch post nahi hota.' } },
-
-  { view: 'analytics', sel: '.nav[data-v="analytics"]',
-    en: { t: 'Reports', b: 'Your business numbers: total outstanding, how much you recovered this month, and your oldest dues - so you can see progress at a glance.' },
-    hi: { t: 'Reports', b: 'Aapke business ke numbers: total outstanding, is mahine kitna recover hua, aur sabse purane baaki - progress ek nazar me.' } },
 
   { sel: '#phonebtn',
     en: { t: 'ASVA on your phone', b: 'Tap this to show a QR - scan it with your phone to open ASVA there (view only): live dues and one-tap call, wherever you are.' },

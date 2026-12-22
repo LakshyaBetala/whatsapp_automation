@@ -429,7 +429,7 @@ function header(title, sub, back){
 }
 function tabs(){
   var items = [['today','Today',I.today], ['parties','Parties',I.people],
-               ['money','Money',I.money], ['setup','Setup',I.gear]];
+               ['money','Payments',I.money], ['setup','Settings',I.gear]];   // same names as the PC
   if ((S.team || {}).allowed) items.splice(2, 0, ['team','Team',I.bag]);   // its own page
   var needs = S.sum && S.sum.stage === 'pick';
   return '<nav class="tabs">' + items.map(function(it){

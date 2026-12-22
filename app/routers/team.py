@@ -282,7 +282,7 @@ def team_page(token: str = Query(...), lang: str = Query("english"), app: int = 
                  f'<section class="pane" id="p-today">{activity}</section>')
     else:
         panes = f'<div style="margin-top:20px">{main}</div>'
-    nav = "" if app else admin._topnav(token, lang, "team")
+    nav = "" if app else admin._topnav(token, lang, "team", biz=biz)
     head = (f'<header><a href="/m" aria-label="Back to ASVA"><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg></a><div><b>Team</b>'
             f'<small>{escape(names.clean_business(biz["business_name"] or ""))}</small></div><img src="/logo.png" alt=""></header>') if app else ""
     body = f"""<h1>Team</h1><div class="muted">{escape(biz['business_name'] or '')}</div>

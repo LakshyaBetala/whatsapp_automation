@@ -425,7 +425,6 @@ _NAV_CSS = """
  .topnav .sp{flex:1}
  .topnav a.lang{border:1px solid #EAEAEA;color:#1f6c9f;font-size:.85rem}
  .topnav a.lang.on{background:#0a7d33;color:#fff;border-color:#0a7d33}
- .topnav .ver{color:#b5b5b0;font-size:.72rem;padding:0 4px;align-self:center}
  /* Inside the desktop app the sidebar navigates and the app's own top bar
     carries Tally status + reload + language, so the whole in-page nav is
     hidden - no redundant strip on top of every page. */
@@ -434,15 +433,25 @@ _NAV_CSS = """
  :focus-visible{outline:2px solid #0a7d33;outline-offset:2px}
 """
 
+# The same five names as the desktop sidebar and the phone app. Analytics and
+# Team still have their pages; Team is reached from Today when a shop has it.
 _NAV_PAGES = [
     ("today", "Today", "/admin/today"),
-    ("dashboard", "Dashboard", "/admin"),
-    ("reminders", "Reminders", "/admin/reminders"),
+    ("dashboard", "Parties", "/admin"),
     ("payments", "Payments", "/admin/payments"),
-    ("analytics", "Analytics", "/admin/analytics"),
-    ("team", "Team", "/admin/team"),
-    ("accounts", "Accounts", "/admin/accounts"),
+    ("reminders", "Reminders", "/admin/reminders"),
+    ("accounts", "Settings", "/admin/accounts"),
 ]
+
+
+def _plan_has_salesmen(biz: dict | None) -> bool:
+    if not biz:
+        return False
+    try:
+        from app.services import plans
+        return bool(plans.feature(biz, "salesmen"))
+    except Exception:            # a plan name this build does not know: no Team link
+        return False
 
 
 def _vparts(v: str) -> tuple:
@@ -588,17 +597,22 @@ def _subscription_line(biz: dict) -> str:
             'Reminders are OFF. Renew to resume instantly.</div>')
 
 
-def _topnav(token: str, lang: str, active: str, self_url: str | None = None) -> str:
+def _topnav(token: str, lang: str, active: str, self_url: str | None = None,
+            biz: dict | None = None) -> str:
     """The one navigation bar every admin page shares: page links with the
     active page highlighted, plus a language switch. self_url overrides where
-    the language switch lands (e.g. stay on the same party page)."""
+    the language switch lands (e.g. stay on the same party page). Team shows
+    only on the team page itself or when biz's plan has salesmen."""
     cur = i18n.norm(lang)
     q = f"token={token}&lang={cur}"
+    pages = list(_NAV_PAGES)
+    if active == "team" or _plan_has_salesmen(biz):
+        pages.insert(4, ("team", "Team", "/admin/team"))
     links = "".join(
         f'<a class="pg {"on" if key == active else ""}" href="{path}?{q}">{label}</a>'
-        for key, label, path in _NAV_PAGES)
+        for key, label, path in pages)
     # self_url: path (+ its own params) WITHOUT token/lang - we append those.
-    base = self_url or next((p for k, _, p in _NAV_PAGES if k == active), "/admin")
+    base = self_url or next((p for k, _, p in pages if k == active), f"/admin/{active}")
     sep = "&" if "?" in base else "?"
     # Three real choices, the active one highlighted - not a blind cycle toggle.
     langpills = "".join(
@@ -612,10 +626,7 @@ def _topnav(token: str, lang: str, active: str, self_url: str | None = None) -> 
             f'document.documentElement.classList.add("in-app")</script>'
             f'<nav class="topnav"><span class="brand">ASVA</span>{links}'
             f'<span class="sp"></span>'
-            f'<a class="lang keep" href="#" onclick="location.reload();return false" '
-            f'title="Page fresh karein">&#8635; Reload</a>'
-            f'{langpills}'
-            f'<span class="ver">v{settings.app_version}</span></nav>')
+            f'{langpills}</nav>')
 
 
 @router.get("/admin", response_class=HTMLResponse)
@@ -774,7 +785,7 @@ def admin_page(token: str = Query(...), lang: str = Query("english")):
     bar_color = "#c0392b" if over_cap else "#0a7d33"
 
     html = f"""<!doctype html><html><head><meta charset="utf-8">
-<title>{biz['business_name']} - Dashboard</title>{_FAVICON}
+<title>{biz['business_name']} - Parties</title>{_FAVICON}
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <style>
  body{{font-family:'SF Pro Display','Helvetica Neue',system-ui,sans-serif;margin:16px auto;max-width:1440px;padding:0 14px;background:#F7F6F3;color:#2F3437}}
@@ -862,7 +873,7 @@ def admin_page(token: str = Query(...), lang: str = Query("english")):
  }}
 {_NAV_CSS}
 </style></head><body>
-{_topnav(token, lang, "dashboard")}
+{_topnav(token, lang, "dashboard", biz=biz)}
 {update_banner_html}
 {pick_banner_html}
 <div class="catchband" id="catchband"></div>
@@ -1573,7 +1584,7 @@ renderBatches();
 {_NAV_CSS}
  </style></head><body>
  <div class="wrap">
- {_topnav(token, lang, "reminders")}
+ {_topnav(token, lang, "reminders", biz=biz)}
  <h2>Reminders</h2>
  <div class="sub">Batch = language + UPI + time ka ek group. Dashboard me har party ko batch dein; message apne aap jaate hain.</div>
 
@@ -3821,7 +3832,7 @@ def admin_party(token: str = Query(...), client_id: str = Query(...), lang: str 
         log.exception("risk advisory failed for %s (party page continues)", client_id)
 
     body = f"""
-<a href="/admin?token={token}&lang={lang}" class="back">&#8592; Dashboard</a>
+<a href="/admin?token={token}&lang={lang}" class="back">&#8592; Parties</a>
 <h1>{esc(c['name'])}</h1>
 <div class="muted">{src_tag} party &middot; {biz['business_name']}</div>
 {party_actions}
@@ -4258,7 +4269,7 @@ async function delParty() {{
  .latechip{display:inline-block;margin-left:6px;font-size:.72rem;font-weight:700;padding:1px 7px;border-radius:9999px;background:#FDEBEC;color:#9F2F2D}
 """
     nav = _topnav(token, lang, "dashboard",
-                  self_url=f"/admin/party?client_id={client_id}")
+                  self_url=f"/admin/party?client_id={client_id}", biz=biz)
     return HTMLResponse(_ui_translate(
         f'<!doctype html><meta charset="utf-8">'
         f'<title>{esc(biz.get("business_name") or "ASVA")} - {esc(c["name"])}</title>{_FAVICON}'
@@ -4688,7 +4699,7 @@ setInterval(load, 30000);
         f'<title>{title} - Today</title>{_FAVICON}'
         f'<meta name="viewport" content="width=device-width,initial-scale=1">'
         f'<style>{_CSS}{_TODAY_CSS}</style>'
-        f'<div class="wrap">{_topnav(token, lang, "today")}{_setup_left(token, lang)}{body}</div>',
+        f'<div class="wrap">{_topnav(token, lang, "today", biz=biz)}{_setup_left(token, lang)}{body}</div>',
         lang))
 
 
@@ -5323,7 +5334,7 @@ def admin_analytics(token: str = Query(...), lang: str = Query("english")):
         f'<!doctype html><meta charset="utf-8">'
         f'<title>{biz.get("business_name") or "ASVA"} - Analytics</title>{_FAVICON}'
         f'<meta name="viewport" content="width=device-width,initial-scale=1">'
-        f'<style>{_CSS}</style><div class="wrap">{_topnav(token, lang, "analytics")}{body}</div>',
+        f'<style>{_CSS}</style><div class="wrap">{_topnav(token, lang, "analytics", biz=biz)}{body}</div>',
         lang))
 
 
@@ -5670,7 +5681,7 @@ setInterval(load, 15000);   // reflect posted/failed status as the agent works
         f'<title>{title} - Payments</title>{_FAVICON}'
         f'<meta name="viewport" content="width=device-width,initial-scale=1">'
         f'<style>{_CSS}{_PAYMENTS_CSS}</style>'
-        f'<div class="wrap">{_topnav(token, lang, "payments")}{body}</div>',
+        f'<div class="wrap">{_topnav(token, lang, "payments", biz=biz)}{body}</div>',
         lang))
 
 
@@ -6100,7 +6111,7 @@ def admin_accounts(token: str = Query(...), lang: str = Query("english")):
  <div style="margin-top:18px"><button onclick="saveMail()">Save</button><span id="mmsg" class="okmsg"></span></div>
 </div>""" if mail_ready else ""
 
-    body = f"""<h1>Accounts &amp; Payment</h1>
+    body = f"""<h1>Settings</h1>
 <div class="muted">{b['business_name']}</div>
 <div class="card" style="margin-top:20px;max-width:560px">
  <label>UPI ID 1 (Default - reminder me QR + link isi ka jayega)</label>
@@ -6210,9 +6221,9 @@ async function save() {{
 </script>"""
     return HTMLResponse(_ui_translate(
         f'<!doctype html><meta charset="utf-8">'
-        f'<title>{b.get("business_name") or "ASVA"} - Accounts</title>{_FAVICON}'
+        f'<title>{b.get("business_name") or "ASVA"} - Settings</title>{_FAVICON}'
         f'<meta name="viewport" content="width=device-width,initial-scale=1">'
-        f'<style>{_CSS}</style><div class="wrap">{_topnav(token, lang, "accounts")}{body}</div>',
+        f'<style>{_CSS}</style><div class="wrap">{_topnav(token, lang, "accounts", biz=biz)}{body}</div>',
         lang))
 
 
