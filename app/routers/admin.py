@@ -4359,6 +4359,8 @@ _TODAY_CSS = """
  .side .hcard{margin-top:14px}
  .side .hcard .n{font-size:1.5rem}
  .side .sec{margin-top:22px}
+ .xline{display:block;text-decoration:none;color:inherit;background:#fbf3db;border:1px solid #f0dfa8;border-radius:12px;padding:12px 16px}
+ .xline b{color:#8a6100}
  .xrow .note{color:#787774;font-size:.8rem;margin-left:6px}
  .xrow .ago{color:#787774;font-size:.78rem;white-space:nowrap}
  .xmore{color:#787774;font-size:.84rem;padding:10px 16px;border-top:1px solid #EAEAEA}
@@ -4615,25 +4617,11 @@ function render(){
   // "every party with no number"). Opens an inline add-number panel - no leaving
   // this page.
 
-  // ── Money expected: taps on the pay page. Small by design: only open
-  // taps, one per customer, five at most, "opened but did not tap" as one
-  // muted line. Intent, never "paid" - the owner checks the bank, then posts.
-  const X=(t.expected&&t.expected.items)||[], XM=(t.expected&&t.expected.more)||0, XO=(t.expected&&t.expected.opened_only)||0;
-  let expSec='';
-  if(X.length||XO){
-    const xRows = X.map(x=>(
-      '<div class="crow xrow"><div class="cmain"><div class="nm">'+esc(x.display)+
-        (x.note?'<span class="note">'+esc(x.note)+'</span>':'')+'</div>'+
-        '<div class="mt">'+TT('tapped Pay')+' <span class="ago">'+ago(x.at)+'</span> \u00b7 '+TT('look for this amount in your bank or UPI app')+'</div></div>'+
-      '<div class="camt">'+fmt(x.amount)+'</div>'+
-      '<div class="cacts"><a class="rem" style="text-decoration:none" href="/admin/payments?token='+encodeURIComponent(TOKEN)+'&lang='+LANG+'&focus='+encodeURIComponent(x.id)+'">'+TT('Received')+'</a>'+
-        '<button class="op" onclick=\\'dismissTap('+JSON.stringify(x.id)+',this)\\'>'+TT('Not received')+'</button></div></div>'
-    )).join('');
-    let foot='';
-    if(XM) foot += '<div class="xmore">'+XM+' '+TT('more on')+' <a href="/admin/payments?token='+encodeURIComponent(TOKEN)+'&lang='+LANG+'">'+TT('Payments')+'</a></div>';
-    if(XO) foot += '<div class="xmore">'+XO+' '+TT(XO>1?'others opened your payment link today but did not tap Pay yet.':'other opened your payment link today but did not tap Pay yet.')+'</div>';
-    expSec = '<div class="sec"><h2>'+TT('Money expected')+'</h2><div class="sub">'+TT('They tapped Pay on your link. Check it came in, then post it to Tally.')+'</div><div class="clist">'+xRows+foot+'</div></div>';
-  }
+  // ── Money expected: the full list lives on Payments. Today only says how
+  // many taps wait there, in one line, so the morning screen stays short.
+  const XN=((t.expected&&t.expected.items)||[]).length + ((t.expected&&t.expected.more)||0);
+  const expSec = XN ? ('<a class="sec xline" href="/admin/payments?token='+encodeURIComponent(TOKEN)+'&lang='+LANG+'">'
+    + '<b>'+XN+'</b> '+TT(XN>1?'payments to check':'payment to check')+' &rarr;</a>') : '';
 
   // ── Needs a decision: only what the owner alone can settle ───────
   const D=t.decisions||[];
@@ -4659,19 +4647,6 @@ function render(){
       '<div class="sec"><h2>'+TT('Said they will pay')+'</h2><div class="clist">'+promRows+'</div></div>'+
       '<div class="sec"><h2>'+TT('Where your money is stuck')+'</h2><div class="card">'+ageRows+'</div></div>'+
     '</div></div>';
-}
-function ago(iso){
-  if(!iso) return '';
-  const m = Math.round((Date.now() - new Date(iso).getTime())/60000);
-  if(m < 2) return TT('just now');
-  if(m < 60) return m+' '+TT('min ago');
-  const h = Math.round(m/60); if(h < 24) return h+' '+TT('hr ago');
-  const d = Math.round(h/24); return d===1 ? TT('yesterday') : d+' '+TT('days ago');
-}
-async function dismissTap(id, btn){
-  if(btn){ btn.disabled=true; }
-  try{ await fetch('/admin/pay-signals/dismiss',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({token:TOKEN,id:id})}); }catch(e){}
-  load();
 }
 async function remind(party, btn){
   if(btn){ btn.disabled=true; btn.textContent=TT('Sending...'); }
@@ -5405,7 +5380,7 @@ def admin_payments(token: str = Query(...), lang: str = Query("english")):
     <div class="hint" id="cfocr" style="margin:2px 0 8px"></div>
     <label>Amount received</label>
     <input id="cfamt" type="number" min="1" step="0.01" inputmode="decimal">
-    <label>Deposit into (Tally account)</label>
+    <label for="cfdep">Paid into (Cash / Bank)</label>
     <select id="cfdep"></select>
     <label>Date of entry</label>
     <input id="cfdate" type="date">

@@ -394,6 +394,8 @@ def translate_html(html: str, lang: str) -> str:
 JS: dict[str, dict[str, str]] = {
     # -- Today: hero cards --
     "Money in yesterday": {"hinglish": "Kal aaya paisa", "hindi": "कल आया पैसा"},
+    "payments to check": {"hinglish": "payments check karne hain", "hindi": "पेमेंट जांचने हैं"},
+    "payment to check": {"hinglish": "payment check karna hai", "hindi": "पेमेंट जांचना है"},
     "Coming in": {"hinglish": "Aane wala", "hindi": "आने वाला"},
     "days": {"hinglish": "din", "hindi": "दिन"},
     "Recovered": {"hinglish": "Wasool hua", "hindi": "वसूल हुआ"},
