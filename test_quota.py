@@ -148,15 +148,12 @@ def test_trial_that_began_last_month_counts_last_month(monkeypatch):
         def today(cls):
             return dt.date(2026, 11, 5)
     monkeypatch.setattr(whatsapp, "date", Nov5)
-    # The suspend check reads its own clock (subscription.live_status); without
-    # this the real date passes the 10 Nov expiry and the send is blocked.
-    from app.services import subscription
-    monkeypatch.setattr(subscription, "date", Nov5)
+    monkeypatch.setattr(subs, "date", Nov5)
     db = FakeDB(biz(price_version=PRICE_YEARLY, subscription_status="trial",
                     plan_expires_on="2026-11-10"),          # started 26 Oct
                 {"allowed": True, "count": 1, "source": "plan"}, usage={"2026-10-01": 120})
-    send(db, plan=Plan.pro)
-    assert db.rpcs[0][1]["p_limit"] == 380
+    assert send(db, plan=Plan.pro).get("queued")
+    assert db.rpcs == [("consume_message_quota", {"p_business_id": BIZ, "p_limit": 380})]
 
 
 def test_addon_message_sends_once_the_allowance_is_used():
