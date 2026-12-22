@@ -628,8 +628,8 @@ async def run() -> None:
     open_bills = bills_resp.data or []
     log.info("Reminder sweep - %d open bills across %d businesses", len(open_bills), len(businesses))
     from app.services import mailer
-    mail_to = mailer.emails_for(db, businesses.keys())          # {client_id: email}; {} until set up
     mail_shops = mailer.shops(db, businesses.keys())
+    mail_to = mailer.emails_for(db, [b for b in businesses if mailer.can_send(mail_shops.get(b, {}))])  # {client_id: email}
     from app.services import plans
     by_mail = plans.mail_only(db, businesses.keys()) | free_mail  # no WhatsApp in the plan, or the free tier
 

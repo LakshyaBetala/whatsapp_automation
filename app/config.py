@@ -222,6 +222,9 @@ class Settings(BaseSettings):
     mail_smtp_port: int = 587
     mail_smtp_user: str = ""
     mail_smtp_pass: str = ""
+    # Fernet key that locks each shop's own mailbox password (migration 078, routers/mailbox.py). Without it a shop
+    # cannot connect its own e-mail. Changing it means every shop connects again.
+    mailbox_key: str = ""
     sentry_dsn: str = ""                   # optional: set to send swallowed errors to Sentry
     # Thresholds for what counts as "needs attention".
     offline_alert_min: int = 20            # shop agent silent this long = offline

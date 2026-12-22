@@ -48,6 +48,11 @@ def steps(db, biz: dict, token: str, app: int = 0) -> list[dict]:
                     "text": {"up": "Connected. Messages go from your own number.",
                              "down": "Disconnected. Scan the code once more to carry on."}.get(
                                  up, "Scan one code with the shop's phone. Messages then go from your own number.")})
+    box = mailer.shops(db, [bid]).get(bid, {}).get("mailbox_user")
+    out.append({"key": "mailbox", "title": "Reminders from your e-mail", "done": True if box else None, "must": False,
+                "href": f"/admin/mailbox?{q}" + ("&app=1" if app else ""), "label": "Open" if box else "Connect",
+                "text": f"Customers with an e-mail get reminders from {box}, free." if box else
+                        "Free: customers with an e-mail in Tally get reminders from your own address."})
     out.append({"key": "pick", "title": "Choose who to remind", "done": on > 0, "must": True,
                 "href": f"/admin/pick?{q}", "label": "Add more" if on else "Choose",
                 "text": f"ASVA is reminding {on} part{'y' if on == 1 else 'ies'}." if on else

@@ -78,6 +78,6 @@ def mail_only(db, business_ids) -> set:
 def mail_reach(db, business_id: str) -> set:
     """Customers a mail-only shop can reach: those with an e-mail address. Empty for every other shop."""
     from app.services import mailer
-    if not mailer.configured() or not mail_only(db, [business_id]):
+    if not mailer.can_send(mailer.shops(db, [business_id]).get(business_id, {})) or not mail_only(db, [business_id]):
         return set()
     return set(mailer.emails_for(db, [business_id]))

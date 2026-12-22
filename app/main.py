@@ -18,7 +18,7 @@ from app import scheduler
 from app.config import settings
 from app import site
 from app.routers import (admin, buy, internal, bills, businesses, clients, downloads, eod,
-                         health, license, mobile, ops, pay, plan, tally, signup, start, team, voice, wa_connect, webhooks)
+                         health, license, mailbox, mobile, ops, pay, plan, tally, signup, start, team, voice, wa_connect, webhooks)
 
 logging.basicConfig(
     level=logging.INFO,
@@ -87,6 +87,7 @@ app.include_router(downloads.router)          # /download - public software down
 app.include_router(signup.router)             # /start - a shop signs itself up and gets its code
 app.include_router(start.router)              # /admin/start - quick setup, each step checked live
 app.include_router(team.router)               # /admin/team + /s/<link> - salesmen
+app.include_router(mailbox.router)            # /admin/mailbox - reminders from the shop's own e-mail
 app.include_router(internal.router)            # /internal/* - localhost-only (WhatsApp manager)
 app.include_router(site.router)               # public marketing site: / , /how-it-works, /features, /pricing, /use-cases, sitemap, robots
 

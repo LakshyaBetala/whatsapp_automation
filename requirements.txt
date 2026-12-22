@@ -19,3 +19,4 @@ qrcode[pil]==8.0
 # Optional error tracking. The app runs fine without it (errorlog.py degrades to
 # the alert_log DB path); set SENTRY_DSN to turn Sentry on.
 sentry-sdk==2.39.0
+cryptography==44.0.0   # locks each shop's own mailbox password (services/mailer.py, migration 078)

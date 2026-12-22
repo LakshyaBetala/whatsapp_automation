@@ -1,12 +1,14 @@
 """Email reminders (20 Dec 2026): the same consolidated reminder as WhatsApp, to a customer's email from Tally.
 
-Sent from ASVA's mail domain (settings.mail_from, e.g. reminders@mail.tryasva.com) with the SHOP's name as the
-sender and the shop's own email as Reply-To, so a customer's reply lands with the shop, not with ASVA. Plain SMTP,
-so any provider works (Amazon SES, Zoho ZeptoMail, Brevo): MAIL_SMTP_HOST / _PORT / _USER / _PASS and MAIL_FROM.
-Off until MAIL_FROM is set. Needs migration 072 (clients.email, businesses.reply_email / email_reminders): before
-it, the lookups below find nothing and nothing is emailed - the sweep never breaks for a missing column.
+Sent from the SHOP's own mailbox when the owner connected it (23 Dec 2026, migration 078, routers/mailbox.py:
+an app password, kept encrypted), so customers see the shop's address and reply to it. Otherwise from ASVA's
+relay (settings.mail_from, e.g. reminders@mail.tryasva.com) with the shop's name and its email as Reply-To.
+Plain SMTP, so any provider works: MAIL_SMTP_HOST / _PORT / _USER / _PASS and MAIL_FROM. A shop with neither sends
+no mail. Needs migration 072 (clients.email, businesses.reply_email / email_reminders): before it, the lookups below
+find nothing and nothing is emailed - the sweep never breaks for a missing column.
 
-shortcut: sending from the shop's OWN Gmail (OAuth, gmail.send) needs Google's app review; this is the first step.
+shortcut: an app password, not Google sign-in (gmail.send needs Google's app review); upgrade once there are
+enough shops to justify the review.
 """
 from __future__ import annotations
 
@@ -29,7 +31,52 @@ _EMAIL = re.compile(r"^[A-Za-z0-9._%+'-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$")
 
 
 def configured() -> bool:
+    """ASVA's own relay is set up."""
     return bool((settings.mail_from or "").strip() and (settings.mail_smtp_host or "").strip())
+
+
+# The common Indian providers; any other is typed by the owner (routers/mailbox.py).
+HOSTS = {"gmail.com": "smtp.gmail.com", "googlemail.com": "smtp.gmail.com", "yahoo.com": "smtp.mail.yahoo.com",
+         "yahoo.in": "smtp.mail.yahoo.com", "yahoo.co.in": "smtp.mail.yahoo.com", "zoho.com": "smtp.zoho.com",
+         "zohomail.in": "smtp.zoho.in", "rediffmail.com": "smtp.rediffmail.com"}
+
+
+def host_for(email: str) -> str:
+    return HOSTS.get((email or "").rsplit("@", 1)[-1].strip().lower(), "")
+
+
+def _lock():
+    key = (settings.mailbox_key or "").strip()
+    if not key:
+        return None
+    try:
+        from cryptography.fernet import Fernet
+        return Fernet(key.encode())
+    except Exception as e:                               # library missing or a bad key: own mailboxes off, never a crash
+        log.warning("mailbox lock unavailable (%s)", type(e).__name__)
+        return None
+
+
+def seal(password: str) -> str:
+    return _lock().encrypt(password.encode()).decode()
+
+
+def box_of(cfg: dict) -> dict | None:
+    """The shop's own mailbox {"user", "password", "host", "port"}, or None (not connected, or not unlockable)."""
+    user, sealed, lock = (cfg or {}).get("mailbox_user"), (cfg or {}).get("mailbox_pass"), _lock()
+    if not (user and sealed and lock):
+        return None
+    try:
+        password = lock.decrypt(sealed.encode()).decode()
+    except Exception:                                    # the key changed: the owner connects again
+        return None
+    return {"user": user, "password": password, "host": cfg.get("mailbox_host") or host_for(user),
+            "port": int(cfg.get("mailbox_port") or 587)}
+
+
+def can_send(cfg: dict) -> bool:
+    """This shop's reminders can go by mail: its own mailbox, or ASVA's relay."""
+    return bool(box_of(cfg)) or configured()
 
 
 def valid(email: str | None) -> bool:
@@ -37,8 +84,9 @@ def valid(email: str | None) -> bool:
 
 
 def emails_for(db, business_ids) -> dict:
-    """{client_id: email} for these shops' customers who have a valid email (from Tally). {} before migration 072."""
-    if not configured() or not business_ids:
+    """{client_id: email} for these shops' customers who have a valid email (from Tally). {} before migration 072.
+    Callers pass only shops that can_send."""
+    if not business_ids:
         return {}
     try:
         rows = (db.table("clients").select("id, email").in_("business_id", list(business_ids))
@@ -49,15 +97,18 @@ def emails_for(db, business_ids) -> dict:
 
 
 def shops(db, business_ids) -> dict:
-    """{business_id: {"reply_email", "email_reminders"}}; a shop not listed has email reminders on, no Reply-To."""
-    if not configured() or not business_ids:
+    """{business_id: {"reply_email", "email_reminders", "mailbox_*"}}; a shop not listed has email reminders on, no
+    Reply-To, no mailbox of its own."""
+    if not business_ids:
         return {}
-    try:
-        rows = (db.table("businesses").select("id, reply_email, email_reminders")
-                .in_("id", list(business_ids)).execute().data or [])
-    except Exception:
-        return {}
-    return {r["id"]: r for r in rows}
+    for cols in ("id, reply_email, email_reminders, mailbox_user, mailbox_pass, mailbox_host, mailbox_port",
+                 "id, reply_email, email_reminders"):             # before migration 078
+        try:
+            rows = db.table("businesses").select(cols).in_("id", list(business_ids)).execute().data or []
+            return {r["id"]: r for r in rows}
+        except Exception:
+            continue
+    return {}
 
 
 def _inr(v) -> str:
@@ -108,33 +159,54 @@ def build(shop: str, customer: str, bills: list, total, oldest_days: int, pay_ur
     return subject, text, html
 
 
+def _smtp(host: str, port: int, user: str, password: str, msg: EmailMessage | None) -> None:
+    """Log in (STARTTLS, or SSL on 465) and send msg; msg None = only check the login. Raises on failure."""
+    ctx = ssl.create_default_context()
+    if port == 465:
+        server = smtplib.SMTP_SSL(host, port, timeout=20, context=ctx)
+    else:
+        server = smtplib.SMTP(host, port, timeout=20)
+        server.starttls(context=ctx)
+    with server:
+        if user:
+            server.login(user, password)
+        if msg is not None:
+            server.send_message(msg)
+
+
+def check_box(user: str, password: str, host: str, port: int = 587) -> str | None:
+    """None when the mailbox lets us in, else what to tell the owner."""
+    try:
+        _smtp(host, port, user, password, None)
+        return None
+    except smtplib.SMTPAuthenticationError:
+        return "The e-mail or the app password is not right."
+    except Exception as e:
+        log.info("mailbox check failed (%s)", type(e).__name__)
+        return f"Could not reach {host}. Check the server name."
+
+
 def send(to: str, subject: str, text: str, html: str, from_name: str, reply_to: str = "",
-         pdf: tuple | None = None) -> bool:
-    """One mail over SMTP (STARTTLS, or SSL on 465). False on any failure; never raises."""
-    if not configured() or not valid(to):
+         pdf: tuple | None = None, box: dict | None = None) -> bool:
+    """One mail: from the shop's own mailbox (box) or ASVA's relay. False on any failure; never raises."""
+    if not valid(to) or not (box or configured()):
         return False
     msg = EmailMessage()
     msg["Subject"] = subject
-    msg["From"] = formataddr((from_name[:70], settings.mail_from.strip()))
+    msg["From"] = formataddr((from_name[:70], box["user"] if box else settings.mail_from.strip()))
     msg["To"] = to.strip()
-    if valid(reply_to):
+    if valid(reply_to) and not box:                      # from their own address, replies reach them anyway
         msg["Reply-To"] = reply_to.strip()
     msg.set_content(text)
     msg.add_alternative(html, subtype="html")
     if pdf:
         msg.add_attachment(base64.b64decode(pdf[1]), maintype="application", subtype="pdf", filename=pdf[0])
     try:
-        port = int(settings.mail_smtp_port or 587)
-        ctx = ssl.create_default_context()
-        if port == 465:
-            server = smtplib.SMTP_SSL(settings.mail_smtp_host, port, timeout=20, context=ctx)
+        if box:
+            _smtp(box["host"], box["port"], box["user"], box["password"], msg)
         else:
-            server = smtplib.SMTP(settings.mail_smtp_host, port, timeout=20)
-            server.starttls(context=ctx)
-        with server:
-            if settings.mail_smtp_user:
-                server.login(settings.mail_smtp_user, settings.mail_smtp_pass)
-            server.send_message(msg)
+            _smtp(settings.mail_smtp_host, int(settings.mail_smtp_port or 587), settings.mail_smtp_user,
+                  settings.mail_smtp_pass, msg)
         return True
     except Exception as e:
         log.warning("Email to customer failed (%s)", type(e).__name__)
@@ -145,9 +217,9 @@ async def send_instead(db, business_id: str, client_id: str | None, message: str
                        pdf_base64: str | None = None, pdf_name: str | None = None) -> dict:
     """A customer's WhatsApp message sent by e-mail, for a plan without WhatsApp. Same answer shape as send_message."""
     to, cfg, shop = None, {}, "Your supplier"
-    if client_id and configured():
-        to = emails_for(db, [business_id]).get(client_id)
+    if client_id:
         cfg = shops(db, [business_id]).get(business_id, {})
+        to = emails_for(db, [business_id]).get(client_id) if can_send(cfg) else None
         rows = db.table("businesses").select("business_name").eq("id", business_id).limit(1).execute().data or []
         shop = names.clean_business((rows[0] if rows else {}).get("business_name") or "") or shop
     if not to or cfg.get("email_reminders") is False:
@@ -159,7 +231,7 @@ async def send_instead(db, business_id: str, client_id: str | None, message: str
             f"<p style='color:#777;font-size:13px'>Reply to this mail to reach {escape(shop)}.</p></body></html>")
     subject = f"{'Bill' if pdf_base64 else 'Message'} from {shop}"
     ok = await asyncio.to_thread(send, to, subject, text, page, shop, cfg.get("reply_email") or "",
-                                 (pdf_name or "bill.pdf", pdf_base64) if pdf_base64 else None)
+                                 (pdf_name or "bill.pdf", pdf_base64) if pdf_base64 else None, box_of(cfg))
     return {"sent": ok, "by": "email", "message_id": None, "delivery_status": "sent" if ok else "failed",
             "reason": None if ok else "send_failed", "db_id": None}
 
@@ -179,7 +251,8 @@ async def send_reminder(biz: dict, shop_cfg: dict, client: dict, email: str, bil
         except Exception:
             pay_url = ""
     subject, text, html = build(shop, client.get("name") or "Customer", bills, total, oldest_days, pay_url)
-    ok = await asyncio.to_thread(send, email, subject, text, html, shop, shop_cfg.get("reply_email") or "")
+    ok = await asyncio.to_thread(send, email, subject, text, html, shop, shop_cfg.get("reply_email") or "", None,
+                                 box_of(shop_cfg))
     if ok:
         log.info("Email reminder sent for %s", biz.get("id"))
     return ok
