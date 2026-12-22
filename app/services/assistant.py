@@ -208,6 +208,44 @@ _NUDGE_HI = (
     "reply karein, hum guide kar denge.")
 
 
+async def _first_list(db, business_id: str) -> str:
+    """Day-0 value: the parties ASVA will remind first, shown in the welcome itself instead of
+    waiting for tomorrow's checkpoint. Today's checkpoint is stored when today's send hour is
+    still ahead, so PAID 1 / HOLD work on it at once. Empty (and silent) on any failure."""
+    try:
+        from app.jobs import reminder_checkpoint as rc
+        from app.jobs.reminder_sweep import IST, _biz_hour
+        from app.services import checkpoint
+        from app.services.templates import inr
+        rows = (db.table("businesses")
+                .select("id, plan, reminders_enabled, reminder_cadence, reminder_hour, "
+                        "overdue_repeat_days, overdue_max_repeats, weekly_off_day, "
+                        "send_on_holidays, blackout_dates, created_at")
+                .eq("id", business_id).limit(1).execute()).data
+        if not rows or rows[0].get("reminders_enabled") is False:
+            return ""
+        biz, now = rows[0], _dt.datetime.now(IST)
+        items = await rc._due_parties(db, biz, now.date())
+        if not items:
+            return ""
+        hour = _biz_hour(biz)
+        today = now.hour < hour
+        if today:
+            checkpoint.set_today(db, business_id, items)
+        lines = [f"First reminders: {len(items)} parties ({inr(sum(i['amount'] for i in items))}), "
+                 + (f"at {hour}:00 today." if today else "tomorrow morning, after I show you this list again.")]
+        lines += [f"{n}. {i['name']}  {inr(i['amount'])}  {i['days']} days"
+                  for n, i in enumerate(items[:5], 1)]
+        if len(items) > 5:
+            lines.append(f"...and {len(items) - 5} more.")
+        if today:
+            lines.append("Already paid by any? Reply PAID 1. Reply HOLD to send nothing today.")
+        return "\n".join(lines)
+    except Exception:
+        log.warning("first reminder list skipped", exc_info=True)
+        return ""
+
+
 async def welcome_owner_if_new(db, business_id: str) -> bool:
     """Send the one-time 'you're all set' welcome the first time a shop's Tally
     data syncs. Dedup on businesses.welcomed_at (stamped BEFORE the send so a retry
@@ -227,8 +265,9 @@ async def welcome_owner_if_new(db, business_id: str) -> bool:
         except Exception:
             return False                      # column missing (048 not applied)
         from app.services import whatsapp
-        await whatsapp.notify_owner(str(business_id),
-                                    _WELCOME_EN if _owner_is_english(biz) else _WELCOME_HI)
+        text = _WELCOME_EN if _owner_is_english(biz) else _WELCOME_HI
+        first = await _first_list(db, str(business_id))
+        await whatsapp.notify_owner(str(business_id), text + ("\n\n" + first if first else ""))
         log.info("Sent first-sync welcome to business %s", business_id)
         return True
     except Exception:

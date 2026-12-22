@@ -109,3 +109,41 @@ def test_nudge_skips_shop_that_has_data():
     assert n == 0
     no.assert_not_called()
     assert db.store["businesses"][0]["unsynced_nudge_at"] is None
+
+
+def _first_db(hour):
+    return _DB({"businesses": [
+        {"id": "b1", "whatsapp_number": "9199", "welcomed_at": None, "owner_language": "english",
+         "reminders_enabled": True, "reminder_hour": hour}]})
+
+
+_ITEMS = [{"id": f"c{n}", "name": f"Party {n}", "amount": 1000.0 * n, "days": 40 + n} for n in range(1, 8)]
+
+
+def test_welcome_shows_first_list_and_arms_today_checkpoint():
+    db = _first_db(24)                                  # send hour still ahead today
+    with patch("app.services.whatsapp.notify_owner", new_callable=AsyncMock) as no, \
+         patch("app.jobs.reminder_checkpoint._due_parties", new=AsyncMock(return_value=_ITEMS)):
+        assert asyncio.run(assistant.welcome_owner_if_new(db, "b1")) is True
+    text = no.await_args.args[1]
+    assert "First reminders: 7 parties" in text and "1. Party 1" in text and "...and 2 more." in text
+    assert "Reply PAID 1" in text
+    assert db.store["businesses"][0]["checkpoint_items"] == _ITEMS    # PAID / HOLD work today
+
+
+def test_welcome_after_send_hour_promises_tomorrow_without_checkpoint():
+    db = _first_db(0)
+    with patch("app.services.whatsapp.notify_owner", new_callable=AsyncMock) as no, \
+         patch("app.jobs.reminder_checkpoint._due_parties", new=AsyncMock(return_value=_ITEMS[:2])):
+        asyncio.run(assistant.welcome_owner_if_new(db, "b1"))
+    text = no.await_args.args[1]
+    assert "tomorrow morning" in text and "PAID" not in text
+    assert "checkpoint_items" not in db.store["businesses"][0]
+
+
+def test_welcome_still_goes_when_list_fails():
+    db = _first_db(24)
+    with patch("app.services.whatsapp.notify_owner", new_callable=AsyncMock) as no, \
+         patch("app.jobs.reminder_checkpoint._due_parties", new=AsyncMock(side_effect=RuntimeError)):
+        assert asyncio.run(assistant.welcome_owner_if_new(db, "b1")) is True
+    assert "First reminders" not in no.await_args.args[1]
