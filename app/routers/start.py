@@ -39,7 +39,7 @@ def steps(db, biz: dict, token: str, app: int = 0) -> list[dict]:
         out.append({"key": "mail", "title": "Customers' e-mail addresses", "done": n > 0, "must": True,
                     "href": f"/m?{q}", "label": "Add on phone",
                     "text": f"{n} customer{'' if n == 1 else 's'} can be reached by e-mail." if n else
-                            "Your plan sends by e-mail. Add addresses in the Tally ledger, or on a party in the phone app."})
+                            "Your plan sends by e-mail. Add addresses to the customer accounts in Tally, or on a party in the phone app."})
     else:
         up = mobile._wa_health(biz)["state"]
         up = "up" if up == "unknown" and biz.get("wa_ready") else up      # not checked lately, but it was fine

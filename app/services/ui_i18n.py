@@ -231,9 +231,12 @@ UI: list[tuple[str, str, str]] = [
     ("Preview not available.", "Preview not available.", "प्रीव्यू उपलब्ध नहीं।"),
     ("Preview failed.", "Preview failed.", "प्रीव्यू विफल।"),
     # ---- Party page ----
-    ("ASVA is party ke credit days ke hisaab se khud reminder bhejta hai.",
-     "ASVA sends reminders itself based on this party's credit days.",
-     "ASVA इस पार्टी के क्रेडिट दिनों के हिसाब से खुद रिमाइंडर भेजता है।"),
+    ("ASVA is party ke days to pay ke hisaab se khud reminder bhejta hai.",
+     "ASVA sends reminders itself based on this party's days to pay.",
+     "ASVA इस पार्टी के भुगतान के दिनों के हिसाब से खुद रिमाइंडर भेजता है।"),
+    ("Customer not in Tally", "Customer not in Tally", "टैली के बाहर का ग्राहक"),
+    ("How old the dues are", "How old the dues are", "बकाया कितना पुराना है"),
+    ("Is customer ka koi open bill nahi mila.", "No open bill for this customer.", "इस ग्राहक का कोई खुला बिल नहीं मिला।"),
     ("Reminders abhi OFF hain. ON karne par schedule niche dikhega.",
      "Reminders are OFF. Turn them ON to see the schedule below.",
      "रिमाइंडर अभी बंद हैं। चालू करने पर शेड्यूल नीचे दिखेगा।"),
@@ -288,7 +291,6 @@ UI: list[tuple[str, str, str]] = [
      'हो गया। अब <b>WhatsApp Setup</b> टैब में QR स्कैन करें, फिर डैशबोर्ड में "सब चालू" करके लाइव हो जाएं।'),
     # ---- Analytics ----
     ("Collections (last 6 months)", "Collections (last 6 months)", "कलेक्शन (पिछले 6 महीने)"),
-    ("Aging (kitne din se baaki)", "Aging (days outstanding)", "एजिंग (कितने दिन से बकाया)"),
     ("Sabse zyada baaki (top 12)", "Highest dues (top 12)", "सबसे ज़्यादा बकाया (टॉप 12)"),
     ("Is month aaya", "Received this month", "इस महीने आया"),
     ("Collection rate", "Collection rate", "कलेक्शन दर"),

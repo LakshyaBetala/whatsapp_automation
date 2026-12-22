@@ -1664,7 +1664,7 @@ Ek party = EK message: saare bills jodkar, total + QR ke saath.</details>
     <option value="45">45 days</option>
     <option value="60">60 days</option>
    </select>
-   <div class="hint">Tally only stores a credit period on some ledgers. This fills the blanks. A party whose days you set yourself, or that Tally does report, is never changed.</div>
+   <div class="hint">Tally only stores days to pay on some accounts. This fills the blanks. A party whose days you set yourself, or that Tally does report, is never changed.</div>
   </div>
   <div style="margin-top:10px"><button id="savehol" onclick="saveHolidays()">Save</button><span id="setmsg"></span></div>
  </div>
@@ -3140,7 +3140,7 @@ async def admin_record_payment(payload: RecordPaymentPayload):
     # synthetic TEXT-... voucher (dedup key), so 'empty voucher' misses them.
     bills = [b for b in bills if (b.get("source") or "tally") != "tally"]
     if not bills:
-        return {"applied": 0, "detail": "Koi non-Tally open bill nahi mila."}
+        return {"applied": 0, "detail": "Is customer ka koi open bill nahi mila."}
 
     remaining = amount
     applied = 0.0
@@ -3797,8 +3797,8 @@ def admin_party(token: str = Query(...), client_id: str = Query(...), lang: str 
     is_excl = bool(c.get("excluded"))
     toggle_label = "Reminder OFF karein" if rem_on else "Reminder ON karein"
     toggle_cls = "danger" if rem_on else "primary"
-    src_tag = "Tally" if is_tally else "Non-Tally"
-    rem_hint = ("ASVA is party ke credit days ke hisaab se khud reminder bhejta hai."
+    src_tag = "Tally party" if is_tally else "Customer not in Tally"
+    rem_hint = ("ASVA is party ke days to pay ke hisaab se khud reminder bhejta hai."
                 if rem_on else
                 "Reminders abhi OFF hain. ON karne par schedule niche dikhega.")
 
@@ -3865,7 +3865,7 @@ def admin_party(token: str = Query(...), client_id: str = Query(...), lang: str 
     body = f"""
 <a href="/admin?token={token}&lang={lang}" class="back">&#8592; Parties</a>
 <h1>{esc(c['name'])}</h1>
-<div class="muted">{src_tag} party &middot; {biz['business_name']}</div>
+<div class="muted">{src_tag} &middot; {biz['business_name']}</div>
 {party_actions}
 
 <div class="grid">
@@ -3946,7 +3946,7 @@ def admin_party(token: str = Query(...), client_id: str = Query(...), lang: str 
     <input id="bm_amt" type="text" inputmode="numeric" placeholder="12500">
     <label>Bill date</label>
     <input id="bm_date" type="date">
-    <label>Due date (optional - else credit days)</label>
+    <label>Due date (optional, else days to pay)</label>
     <input id="bm_due" type="date">
     <label>Bill number (leave empty = automatic)</label>
     <input id="bm_inv" type="text" placeholder="e.g. INV-105">
@@ -4121,8 +4121,8 @@ async function assignBatch() {{
   try {{
     const r = await fetch('/admin/assign-batch', {{method:'POST', headers:{{'Content-Type':'application/json'}},
       body: JSON.stringify({{token: TOKEN, client_ids: [CID], batch: parseInt(sel.value)}})}});
-    if (r.ok) location.reload(); else alert('Batch assign fail');
-  }} catch (e) {{ alert('Batch assign fail'); }}
+    if (r.ok) location.reload(); else alert('Could not change the group. Please try again.');
+  }} catch (e) {{ alert('Could not change the group. Please try again.'); }}
   sel.disabled = false;
 }}
 async function toggleRem() {{
@@ -5335,7 +5335,7 @@ def admin_analytics(token: str = Query(...), lang: str = Query("english")):
         f'<h1>Analytics</h1><div class="muted">{biz["business_name"]}</div>'
         f'<div class="grid">{kpi_html}</div>'
         f'<h2>Collections (last 6 months)</h2><div class="card">{coll_html}</div>'
-        f'<h2>Aging (kitne din se baaki)</h2><div class="card">{age_html}</div>'
+        f'<h2>How old the dues are</h2><div class="card">{age_html}</div>'
         f'<h2>Sabse zyada baaki (top 12)</h2>'
         f'<table><tr><th>Party</th><th class="n">Baaki</th><th class="n">Overdue</th></tr>{rows_html}</table>'
     )
