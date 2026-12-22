@@ -5,6 +5,9 @@ P0 = do first, P1 = next two weeks, P2 = later. Each task on its own branch with
 ## P0
 
 ### A1. Reconcile production with git (deadline 24 Dec)
+- 22 Dec finding: every live-only line is an OLDER version of a line `main` has; production has no fix that
+  `main` lacks. Deploying `main` (from `git archive`, not the working tree) closes A1. Schema: 068 and 069 are
+  fully applied; 070 and 071 are the only migrations missing.
 - Diff the 8 files in `docs/live-snapshot-2026-12-22/` against the branch; merge production-only fixes into the
   branch versions; delete the snapshot folder in the same PR.
 - Accept: for every file under app/, tally_agent/, migrations/, the server content equals a commit (line endings
