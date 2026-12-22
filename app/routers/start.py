@@ -68,7 +68,7 @@ def steps(db, biz: dict, token: str, app: int = 0) -> list[dict]:
                     "href": f"/admin/team?{q}" + ("&app=1" if app else ""), "label": "Open" if men else "Add a salesman",
                     "text": f"{men} with the app. Their bills wait for your yes." if men else
                             f"Your plan has room for {limit}. Each one gets an app with only their own parties."})
-    out.append({"key": "voice", "title": "Tally Voice (beta)", "done": None, "must": False, "href": "/download/voice",
+    out.append({"key": "voice", "title": "Tally Voice", "done": None, "must": False, "href": "/download/voice",
                 "label": "Get it", "text": "Hold Ctrl+Space on the shop computer and say the bill. It is typed into Tally."})
     return out
 

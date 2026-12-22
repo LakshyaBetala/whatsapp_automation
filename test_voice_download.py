@@ -15,9 +15,9 @@ def _client(tmp_path, monkeypatch, files=()):
 
 
 def test_voice_page_is_its_own_page_not_a_file(tmp_path, monkeypatch):
-    c = _client(tmp_path, monkeypatch, ["TallyVoice-beta.zip"])
+    c = _client(tmp_path, monkeypatch, ["TallyVoice.zip"])
     r = c.get("/download/voice")
-    assert r.status_code == 200 and "TallyVoice-beta-install.ps1 | iex" in r.text and "Tally Voice" in r.text
+    assert r.status_code == 200 and "TallyVoice-install.ps1 | iex" in r.text and "Tally Voice" in r.text
 
 
 def test_beta_files_are_public_and_apart_from_the_main_ones(tmp_path, monkeypatch):

@@ -170,19 +170,19 @@ def download_latest():
 
 @router.get("/download/voice", response_class=HTMLResponse)
 def download_voice_page():
-    """Tally Voice (beta), separate from ASVA: one command installs it (no admin) and it starts with Windows.
+    """Tally Voice, separate from ASVA: one command installs it (no admin) and it starts with Windows.
     Declared before /download/{name} so 'voice' is this page, not a file."""
     from app.routers.mobile import VOICE_BILLS_A_DAY
     from app.routers.signup import after_trial
     from app.site import WA_TRY, page_shell
     trial = VOICE_BILLS_A_DAY["trial"]
-    ready = os.path.exists(_path("TallyVoice-beta.zip"))
-    cmd = 'powershell -ep bypass -c "irm https://app.tryasva.com/download/TallyVoice-beta-install.ps1 | iex"'
+    ready = os.path.exists(_path("TallyVoice.zip"))
+    cmd = 'powershell -ep bypass -c "irm https://app.tryasva.com/download/TallyVoice-install.ps1 | iex"'
     if ready:
-        size = f"{os.path.getsize(_path('TallyVoice-beta.zip')) / 1e6:.0f} MB"
+        size = f"{os.path.getsize(_path('TallyVoice.zip')) / 1e6:.0f} MB"
         btn = (f'<button class="btn btn-p" onclick="navigator.clipboard.writeText(document.getElementById(\'tvcmd\')'
                f'.innerText);this.innerText=\'Copied: now Win+R, paste, Enter\'">Copy the install command</button>'
-               f'<a class="btn" href="/download/TallyVoice-beta-install.ps1">Download the installer (app {size})</a>')
+               f'<a class="btn" href="/download/TallyVoice-install.ps1">Download the installer (app {size})</a>')
     else:
         btn = f'<a class="btn btn-p" href="{WA_TRY}">Talk to us on WhatsApp</a>'
     body = f"""<div class="wrap">
@@ -220,7 +220,7 @@ def download_voice_page():
 </div>"""
     return HTMLResponse(page_shell(
         path="/download/voice",
-        title="Tally Voice (beta) for Windows | ASVA",
+        title="Tally Voice for Windows | ASVA",
         description="Speak to TallyPrime: bills, balances and stock by voice. Beta build, separate from the ASVA app.",
         body=body))
 
@@ -303,7 +303,7 @@ def download_page(token: str = Query("")):
   <p class="lede">One installer. It reads your TallyPrime and sends bills and reminders on
     WhatsApp from your own number. You need Windows 10 or 11, TallyPrime, and the setup
     code we give you. Nothing else to install.</p>
-  <div class="cta-row">{btn}<a class="btn" href="/download/voice">Tally Voice (beta)</a></div>{note}
+  <div class="cta-row">{btn}<a class="btn" href="/download/voice">Tally Voice</a></div>{note}
  </section>
  <section>
   <div class="sechead"><span class="eyebrow">Setup</span><h2>Three steps, about five minutes</h2></div>
