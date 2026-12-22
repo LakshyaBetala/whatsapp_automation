@@ -194,6 +194,12 @@ CATEGORY_CREDIT_DAYS: dict[str, int] = {
     "pharma": 30,        # medical / pharma distribution - faster cycle
     "textiles": 60,      # cloth / garments - longer credit
     "fmcg": 15,          # groceries / fast-moving - short credit
+    "electronics": 30,   # consumer electronics / mobiles - not electricals
+    "auto_parts": 45,    # spares, tyres, lubricants
+    "building_materials": 30,  # steel, cement, plywood, tiles
+    "agri_inputs": 90,   # fertiliser, seeds, pesticides - paid after harvest
+    "food_grains": 15,   # rice, dal, grain wholesale - daily rates
+    "jewellery": 15,     # gold / silver - daily metal rate, short credit
     "other": 30,
 }
 
@@ -205,6 +211,12 @@ CATEGORY_LABELS: dict[str, str] = {
     "pharma": "Pharma / medical",
     "textiles": "Textiles / garments",
     "fmcg": "FMCG / groceries",
+    "electronics": "Electronics / mobiles",
+    "auto_parts": "Auto parts / tyres",
+    "building_materials": "Steel / cement / plywood",
+    "agri_inputs": "Fertiliser / seeds / pesticides",
+    "food_grains": "Grains / pulses / kirana wholesale",
+    "jewellery": "Jewellery / gold / silver",
     "other": "Other",
 }
 

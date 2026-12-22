@@ -470,25 +470,40 @@ async def run_orders_drain(config: dict) -> tuple[int, bool]:
     posted = 0
     async with httpx.AsyncClient(timeout=60.0, headers={"User-Agent": USER_AGENT}) as http:
         r = await http.post(f"{base}/tally/orders/claim", json={
-            "business_id": config['business_id'], "agent_token": config['agent_token']})
+            "business_id": config['business_id'], "agent_token": config['agent_token'],
+            "can_bill": True})
         if r.status_code != 200:
             return 0, False                     # an older backend: Order Desk not there
         body = r.json()
         for od in body.get("orders", []):
             ok, voucher_id, err = False, None, None
             try:
-                xml = tally_xml.build_sales_order_import(
-                    company, od['party_ledger'], od['date'], od['lines'],
-                    sales_ledger=config.get('sales_ledger') or 'Sales',
-                    order_no=od.get('order_no') or '')
+                if od.get('kind') == 'invoice':
+                    # A bill made on the phone: a Sales Invoice carrying exactly
+                    # the bill the owner approved. Optional (kept out of the
+                    # accounts until he makes it regular in Tally) unless the
+                    # shop has turned that off.
+                    xml = tally_xml.build_sales_invoice_import(
+                        company, od['party_ledger'], od['date'], od['lines'], od.get('bill') or {},
+                        sales_ledger=config.get('sales_ledger') or 'Sales',
+                        godown=config.get('godown') or 'Main Location',
+                        reference=od.get('order_no') or '',
+                        voucher_type=config.get('sales_voucher_type') or 'Sales',
+                        optional=bool(config.get('bills_as_optional', True)))
+                else:
+                    xml = tally_xml.build_sales_order_import(
+                        company, od['party_ledger'], od['date'], od['lines'],
+                        sales_ledger=config.get('sales_ledger') or 'Sales',
+                        godown=config.get('godown') or 'Main Location',
+                        order_no=od.get('order_no') or '')
                 text = tally_xml.sanitize_xml(
                     await post_to_tally(config['tally_host'], config['tally_port'], xml))
                 ok = tally_xml.import_succeeded(text)
                 if ok:
                     voucher_id = tally_xml.parse_import_voucher_id(text)
                 else:
-                    err = ("Tally did not accept the order. Check the party, the item "
-                           "names and the sales ledger, then confirm it again.")
+                    err = ("Tally did not accept the " + ("bill" if od.get('kind') == 'invoice' else "order")
+                           + ". Check the party, the item names and the sales ledger, then confirm it again.")
             except Exception as e:                              # noqa: BLE001
                 err = str(e)[:300]
             try:
@@ -721,13 +736,20 @@ def _vouchers_payload(sales: list, receipts: list) -> list:
                 continue
             if vtype == "Receipt" and not number:
                 number = f"RCPT-{r.get('party', '')[:20]}-{r.get('date', '')}"
-            vouchers.append({
+            voucher = {
                 "voucher_number": number,
                 "voucher_type": vtype,
                 "party_name": r['party'],
                 "amount": r['amount'],
                 "date": r['date'],
-            })
+            }
+            # Sales item lines (Rate Book). Omitted entirely when Tally gave
+            # none, so an older backend that does not know the field is unaffected.
+            if vtype == "Sales" and r.get('lines'):
+                voucher["lines"] = r['lines']
+            if vtype == "Sales" and r.get('charges'):
+                voucher["charges"] = r['charges']     # taxes, coolie, rounding
+            vouchers.append(voucher)
     return vouchers
 
 

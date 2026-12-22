@@ -142,6 +142,7 @@ async def send_message(
     priority: bool = False,
     cloud_template: Optional[tuple[str, list[str]]] = None,
     metered: bool = False,
+    options: Optional[list[str]] = None,
 ) -> dict:
     """Send a WhatsApp message via OpenWA, or via Meta's Cloud API for a shop
     connected through Embedded Signup (``cloud_template`` = (name, fields); see
@@ -224,8 +225,10 @@ async def send_message(
     if settings.meta_signup_enabled and channel == "shop":
         account = cloud_api.account_for(db, business_id)
         if account:
+            # options: choices the customer can tap (official API only; every
+            # other transport sends message_text, which already numbers them).
             wamid, fail_reason = await cloud_api.send(account, to_number, cloud_template,
-                                                      text=message_text)
+                                                      text=message_text, options=options)
             status = "sent" if wamid else "failed"
             row = db.table("messages").insert({
                 "business_id": business_id,

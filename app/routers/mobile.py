@@ -51,6 +51,13 @@ Endpoints:
   GET  /m/api/items?q=         -> the shop's items, for fixing an order line
   POST /m/api/order/confirm    -> approve an order (and only then tell the customer)
   POST /m/api/order/reject     -> it was not an order
+  POST /m/api/order/practice   -> teach ASVA from an old order or a pasted WhatsApp chat
+  POST /m/api/order/done       -> a confirmed order was billed outside Tally, or cancelled
+  GET  /m/api/desk             -> the shop's saved answers and the auto-reply switch
+  POST /m/api/desk/replies     -> switch ASVA answering customers on or off
+  POST /m/api/kb/save          -> save one answer (address, timings, ...) or forget a taught one
+  POST /m/api/question/answer  -> answer (or dismiss) a customer's question
+  GET  /m/api/followups        -> customers who usually order by now and have not
   POST /m/api/items/upload     -> the item list from any software, as CSV
 """
 from __future__ import annotations
@@ -563,7 +570,9 @@ def api_new_party(p: _MNewParty):
 class _MOrderEdit(BaseModel):
     item_id: str | None = None
     qty: float | None = None
-    rate: float | None = None
+    rate: float | None = None          # the LIST rate the owner typed
+    discount: float | None = None      # his % off it for this customer
+    gst_rate: float | None = None      # picked for an item ASVA has no GST rate for
 
 
 class _MOrderConfirm(BaseModel):
@@ -571,11 +580,44 @@ class _MOrderConfirm(BaseModel):
     id: str
     lines: list[_MOrderEdit] = []
     send_reply: bool = True
+    as_bill: bool = False                        # a Sales Invoice, not a Sales Order
+    charges: dict[str, float] | None = None      # {"Coolie Expenses": 75}; None = usual
+
+
+class _MQuickBill(BaseModel):
+    token: str
+    party: str                                   # the customer's id
+    text: str = Field(max_length=6000)
 
 
 class _MPractice(BaseModel):
     token: str
-    text: str = Field("", max_length=4000)
+    text: str = Field("", max_length=300_000)       # one order, or a whole exported chat
+
+
+class _MDone(BaseModel):
+    token: str
+    id: str
+    billed: bool = True
+
+
+class _MOn(BaseModel):
+    token: str
+    on: bool
+
+
+class _MKb(BaseModel):
+    token: str
+    topic: str = ""
+    id: str = ""
+    answer: str = Field("", max_length=700)
+
+
+class _MAnswer(BaseModel):
+    token: str
+    id: str
+    answer: str = Field("", max_length=700)
+    remember: bool = False
 
 
 class _MItems(BaseModel):
@@ -606,12 +648,12 @@ def _owes(db, bid: str, client_ids: set) -> dict:
 
 
 def _order_out(o: dict, owes: dict) -> dict:
+    from app.services import orders
     amt, late = owes.get(o.get("client_id"), (Decimal(0), 0))
     lines = []
     for ln in o.get("lines") or []:
-        q, r = ln.get("qty"), ln.get("rate")
-        lines.append({**ln, "amount": _inr(Decimal(str(q)) * Decimal(str(r)))
-                      if q and r is not None else None})
+        a = orders.line_amount(ln) if ln.get("qty") else None
+        lines.append({**ln, "amount": _inr(a) if a is not None else None})
     return {"id": o["id"], "client_id": o.get("client_id"), "party": o.get("party_display"),
             "said": o.get("raw_text"), "at": o.get("created_at"), "status": o.get("status"),
             "error": o.get("error"), "total": _inr(o["total"]) if o.get("total") else None,
@@ -625,11 +667,12 @@ def api_orders(token: str = Query("")):
     words, the matched items with stock and price, and what that customer owes."""
     biz = _biz(token)
     db = require_db()
-    from app.services import orders
+    from app.services import desk, orders
     f = orders.flags(db, biz["id"])
     if not f["enabled"]:
         return JSONResponse({"enabled": False, "orders": [], "items": 0})
     rows = orders.list_for_owner(db, biz["id"])
+    unbilled = orders.unbilled(db, biz["id"])
     owes = _owes(db, biz["id"], {r.get("client_id") for r in rows})
     try:
         n_items = (db.table("stock_items").select("id", count="exact")
@@ -641,50 +684,55 @@ def api_orders(token: str = Query("")):
                          "setup_orders": orders.SETUP_ORDERS,
                          "replies_month": orders.replies_this_month(db, biz["id"]),
                          "replies_included": orders.REPLIES_INCLUDED,
-                         "orders": [_order_out(o, owes) for o in rows]})
+                         "orders": [_order_out(o, owes) for o in rows],
+                         "unbilled": [{"id": u["id"], "party": u.get("party_display"),
+                                       "total": _inr(u["total"]) if u.get("total") else None,
+                                       "confirmed": orders._ist_day(u.get("confirmed_at"))}
+                                      for u in unbilled],
+                         "auto_reply": f["auto_reply"],
+                         "questions": [{"id": q["id"], "party": q.get("party_display"),
+                                        "question": q.get("question"), "at": q.get("created_at")}
+                                       for q in desk.open_questions(db, biz["id"])]})
 
 
 @router.get("/api/items")
-def api_items(token: str = Query(""), q: str = Query("")):
+def api_items(token: str = Query(""), q: str = Query(""), party: str = Query("")):
+    """Item search for the Fix page. With `party` (a client id), each item is
+    priced the way an order line would be for that customer, so picking a
+    different item shows its real rate before the owner confirms."""
     biz = _biz(token)
+    db = require_db()
     from app.services import orders
-    return JSONResponse({"items": orders.search_items(require_db(), biz["id"], q)})
+    found = orders.search_items(db, biz["id"], q)
+    if party and found:
+        # Same precedence as an order line. A client id from another shop finds
+        # no rate-book rows: price_lines is scoped by this business_id.
+        priced = orders.apply_rates(db, biz["id"], party,
+                                    [{"item_name": it.get("name"), "rate": None} for it in found],
+                                    found)
+        for it, ln in zip(found, priced):
+            it.update(rate=ln.get("rate"), rate_source=ln.get("rate_source"),
+                      rate_on=ln.get("rate_on"))
+    return JSONResponse({"items": found})
 
 
 async def _send_order_reply(db, bid: str, order: dict) -> str:
     """'Order noted' to the customer, from the shop's own number, because the
     owner just confirmed it. Never sent on ASVA's own initiative."""
-    from app.models import Lang, MessageType, Plan
-    from app.services import orders, whatsapp
-    cid = order.get("client_id")
-    c = ((db.table("clients").select("whatsapp_number, language").eq("id", cid)
-          .eq("business_id", bid).limit(1).execute()).data or [{}]) if cid else [{}]
-    phone = c[0].get("whatsapp_number") or ""
-    if not phone:
-        return "no number"
-    b = ((db.table("businesses").select("business_name, plan").eq("id", bid)
+    from app.services import desk, orders
+    b = ((db.table("businesses").select("business_name").eq("id", bid)
           .limit(1).execute()).data or [{}])[0]
-    try:
-        plan = Plan(b.get("plan") or "starter")
-    except ValueError:
-        plan = Plan.starter
-    try:
-        lang = Lang(c[0].get("language") or "hi")
-    except ValueError:
-        lang = Lang.hi
-    # shortcut: two confirms in the same second at the boundary can both go free;
-    # one extra reply, not worth a lock.
-    metered = orders.replies_this_month(db, bid) >= orders.REPLIES_INCLUDED
-    res = await whatsapp.send_message(
-        business_id=bid, to_number=phone,
-        message_text=orders.reply_text(order, names.clean_business(b.get("business_name") or "")),
-        plan=plan, message_type=MessageType.bot_reply, client_id=cid, language=lang,
-        template_name="order_noted", channel="shop", priority=True, metered=metered)
+    res = await desk.say(
+        db, bid, order.get("client_id"),
+        orders.reply_text(order, names.clean_business(b.get("business_name") or "")),
+        "order_noted")
     if res.get("sent") or res.get("queued"):
         orders.mark_replied(db, bid, order["id"])
         return "sent"
     if res.get("reason") == "limit_reached":
         return "not sent: this month's messages are used up"
+    if res.get("reason") == "no number":
+        return "no number"
     return "not sent: " + str(res.get("reason") or "unknown")
 
 
@@ -696,17 +744,57 @@ async def api_order_confirm(p: _MOrderConfirm):
     f = orders.flags(db, biz["id"])
     try:
         o = orders.confirm(db, biz["id"], p.id, [e.model_dump() for e in p.lines],
-                           tally_write=f["tally_write"])
+                           tally_write=f["tally_write"], as_bill=p.as_bill, charges=p.charges)
     except LookupError:
         raise HTTPException(status_code=404, detail="Order not found")
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     if orders.is_practice(o):
         return {"ok": True, "status": o.get("status"), "reply": None, "practice": True}
+    if p.as_bill:
+        # No "order noted": the customer gets the real bill once it is in Tally.
+        return {"ok": True, "status": o.get("status"), "reply": None, "bill": o.get("bill")}
     reply = None
     if p.send_reply and not o.get("reply_sent") and o.get("status") in ("confirmed", "noted"):
         reply = await _send_order_reply(db, biz["id"], o)
     return {"ok": True, "status": o.get("status"), "reply": reply}
+
+
+@router.post("/api/bill/preview")
+def api_bill_preview(p: _MOrderConfirm):
+    """The bill an order would become, with the owner's fixes: lines, GST,
+    charges, rounding, total, and what still blocks it. Saves nothing."""
+    biz = _biz(p.token)
+    from app.services import orders
+    try:
+        return orders.preview_bill(require_db(), biz["id"], p.id,
+                                   [e.model_dump() for e in p.lines], p.charges)
+    except LookupError:
+        raise HTTPException(status_code=404, detail="Order not found")
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@router.post("/api/quickbill")
+def api_quickbill(p: _MQuickBill):
+    """A bill for a customer standing at the counter or on the phone: the owner
+    types the items, they are read and priced exactly like a WhatsApp order,
+    and the card opens for him to check and bill. Nothing is sent to anyone."""
+    biz = _biz(p.token)
+    db = require_db()
+    from app.services import orders
+    if not orders.enabled(db, biz["id"]):
+        raise HTTPException(status_code=409, detail="Orders are not switched on for this shop.")
+    if not p.text.strip():
+        raise HTTPException(status_code=400, detail="Type the items first, like 20 box finolex 2.5.")
+    c = (db.table("clients").select("id, name, business_id").eq("id", p.party)
+         .eq("business_id", biz["id"]).limit(1).execute()).data or []
+    if not c:
+        raise HTTPException(status_code=404, detail="That customer is not in this shop.")
+    o = orders.capture(db, biz["id"], c[0], p.text)
+    if not o or not o.get("id"):
+        raise HTTPException(status_code=400, detail="No items could be read. Put each on its own line.")
+    return {"ok": True, "id": o["id"]}
 
 
 @router.post("/api/order/practice")
@@ -721,10 +809,127 @@ def api_order_practice(p: _MPractice):
         raise HTTPException(status_code=409, detail="Orders are not switched on for this shop.")
     if not p.text.strip():
         raise HTTPException(status_code=400, detail="Paste the order first.")
-    o = orders.capture(db, biz["id"], {}, p.text, practice=True)
-    if not o:
+    from app.services import order_match
+    chat = order_match.split_chat(p.text)
+    v = orders.unit_vocab(db, biz["id"])
+    # A chat: only the messages code reads as orders, the most recent ones.
+    texts = ([m["text"] for m in chat if order_match.looks_like_order(m["text"], **v)][-orders.TEACH_MAX:]
+             if chat else [p.text])
+    if not texts:
+        raise HTTPException(status_code=400, detail=(
+            "No orders found in that chat. Orders need a quantity and a unit, like 20 box."))
+    made = [o for o in (orders.capture(db, biz["id"], {}, t, practice=True) for t in texts) if o]
+    if not made:
         raise HTTPException(status_code=500, detail="Could not save it. Try again.")
-    return {"ok": True, "id": o.get("id")}
+    if not chat:               # one pasted order is read the way a real one would be
+        import asyncio         # a plain def runs in a worker thread, so it has no loop of its own
+        asyncio.run(orders.second_read(db, biz["id"], {"business_id": biz["id"]}, made[0]))
+    return {"ok": True, "id": made[0].get("id"), "count": len(made)}
+
+
+@router.post("/api/order/done")
+def api_order_done(p: _MDone):
+    """Clears an order from "Not billed yet": billed outside Tally, or cancelled."""
+    biz = _biz(p.token)
+    from app.services import orders
+    if not orders.close(require_db(), biz["id"], [p.id], billed=p.billed):
+        raise HTTPException(status_code=409, detail="This order was already handled.")
+    return {"ok": True}
+
+
+def _desk_on(db, bid: str):
+    from app.services import orders
+    if not orders.enabled(db, bid):
+        raise HTTPException(status_code=409, detail="Orders are not switched on for this shop.")
+
+
+@router.get("/api/desk")
+def api_desk(token: str = Query("")):
+    """What ASVA may tell this shop's customers by itself, and whether it does."""
+    biz = _biz(token)
+    db = require_db()
+    from app.services import desk, orders
+    rows = desk.kb_rows(db, biz["id"])
+    by_topic = {r["topic"]: r.get("answer") or "" for r in rows if r.get("topic")}
+    f = orders.flags(db, biz["id"])
+    return JSONResponse({
+        "auto_reply": f["auto_reply"],
+        "shorthand": "\n".join(f"{k} = {v}" for k, v in f["shorthand"].items()),
+        "topics": [{"key": k, "label": label, "answer": by_topic.get(k, "")}
+                   for k, (label, _) in desk.TOPICS.items()],
+        "taught": [{"id": r["id"], "question": r.get("question"), "answer": r.get("answer")}
+                   for r in rows if not r.get("topic") and r.get("keywords") and r.get("answer")]})
+
+
+@router.post("/api/desk/replies")
+def api_desk_replies(p: _MOn):
+    """The owner's own switch: ASVA answers customers, or stays silent as before."""
+    biz = _biz(p.token)
+    db = require_db()
+    _desk_on(db, biz["id"])
+    (db.table("businesses").update({"order_desk_auto_reply": p.on})
+       .eq("id", biz["id"]).execute())
+    return {"ok": True, "on": p.on}
+
+
+@router.post("/api/kb/save")
+def api_kb_save(p: _MKb):
+    biz = _biz(p.token)
+    db = require_db()
+    _desk_on(db, biz["id"])
+    from app.services import desk
+    if p.id:                                   # a taught answer: forget it
+        if not desk.forget(db, biz["id"], p.id):
+            raise HTTPException(status_code=404, detail="Answer not found")
+        return {"ok": True}
+    if p.topic == "shorthand":                 # the shop's short forms: "bl = black"
+        from app.services import order_match
+        (db.table("businesses")
+           .update({"order_desk_shorthand": order_match.parse_shorthand(p.answer)})
+           .eq("id", biz["id"]).execute())
+        return {"ok": True}
+    try:
+        desk.save_topic(db, biz["id"], p.topic, p.answer)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Unknown subject")
+    return {"ok": True}
+
+
+@router.post("/api/question/answer")
+async def api_question_answer(p: _MAnswer):
+    """The owner answers a customer's question; `remember` reuses the answer the
+    next time the same thing is asked. No text = dismiss, nothing is sent."""
+    biz = _biz(p.token)
+    from app.services import desk
+    try:
+        out = await desk.answer_question(require_db(), biz["id"], p.id, p.answer, p.remember)
+    except LookupError:
+        raise HTTPException(status_code=409, detail="This question was already handled.")
+    return {"ok": True, "result": out}
+
+
+@router.get("/api/followups")
+def api_followups(token: str = Query("")):
+    """Sales follow-ups: customers who usually order by now and have not. The
+    owner messages them himself; ASVA sends nothing."""
+    biz = _biz(token)
+    db = require_db()
+    from app.services import orders
+    if not orders.enabled(db, biz["id"]):
+        return JSONResponse({"due": []})
+    due = orders.reorder_due(db, biz["id"])
+    names_by_id = {}
+    ids = [d["client_id"] for d in due]
+    if ids:
+        for c in (db.table("clients").select("id, name, whatsapp_number")
+                  .eq("business_id", biz["id"]).in_("id", ids).execute()).data or []:
+            names_by_id[c["id"]] = c
+    return JSONResponse({"due": [
+        {"client_id": d["client_id"], "name": names_by_id[d["client_id"]].get("name"),
+         "phone": names_by_id[d["client_id"]].get("whatsapp_number") or "",
+         "every_days": d["every_days"], "quiet_days": d["quiet_days"],
+         "usual": _inr(d["usual_amount"])}
+        for d in due if d["client_id"] in names_by_id]})
 
 
 @router.post("/api/order/reject")

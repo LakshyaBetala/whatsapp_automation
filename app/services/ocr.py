@@ -89,6 +89,61 @@ async def extract_bill(image_b64: str, media_type: str = "image/jpeg") -> Option
         return None
 
 
+# Order photo -> plain text. This does NOT match or price anything: it only
+# transcribes what the customer wrote, so the existing Order Desk pipeline
+# (line parser, short forms, matcher, AI second read, owner confirm) reads it
+# exactly like a typed order. shortcut: the original photo is not stored on the
+# order yet, so the owner checks the drafted lines, not the image; add image
+# storage to `orders` when handwriting misreads need eyeballing.
+_ORDER_PROMPT = (
+    "A wholesale customer sent this photo to PLACE AN ORDER - a handwritten chit, "
+    "a typed list, or goods written on paper. Transcribe ONLY the items being "
+    "ordered, one per line, exactly as written, keeping the quantity and unit with "
+    "each item (e.g. '10 box 2.5 finolex'). Do NOT translate. Do NOT add prices, "
+    "totals, or items that are not there. Ignore greetings, names, phone numbers, "
+    "addresses and any shop letterhead. Return JSON {\"lines\": [...]}; an empty "
+    "list if nothing orderable is legible. Never guess.")
+_ORDER_SCHEMA = {
+    "type": "OBJECT",
+    "properties": {"lines": {"type": "ARRAY", "items": {"type": "STRING"}}},
+    "required": ["lines"],
+}
+
+
+async def extract_order_text(image_b64: str, media_type: str = "image/jpeg") -> Optional[str]:
+    """Transcribe a customer's ORDER photo to plain text (one item per line), or
+    None when not configured / unreadable / no items. The caller feeds the text
+    into the normal order pipeline; this never matches, prices or writes."""
+    if not is_configured():
+        return None
+    payload = {
+        "contents": [{
+            "parts": [
+                {"inline_data": {"mime_type": media_type, "data": image_b64}},
+                {"text": _ORDER_PROMPT},
+            ],
+        }],
+        "generationConfig": {
+            "responseMimeType": "application/json",
+            "responseSchema": _ORDER_SCHEMA,
+            "temperature": 0,
+        },
+    }
+    data = await llm.generate(payload, vertex_model=settings.vertex_vision_model,
+                              studio_model=GEMINI_MODEL, timeout=60)
+    text = llm.text_of(data)
+    if not text:
+        log.warning("Order photo OCR: no answer from any AI provider")
+        return None
+    try:
+        lines = [str(x).strip() for x in (json.loads(text).get("lines") or [])]
+    except Exception:
+        log.exception("Order photo OCR returned an unreadable answer")
+        return None
+    out = "\n".join(l for l in lines if l)
+    return out or None
+
+
 class PaymentExtract(BaseModel):
     is_payment: bool = False             # is this image ACTUALLY proof of a payment?
     kind: Optional[str] = None           # upi / bank / cheque / bill / other

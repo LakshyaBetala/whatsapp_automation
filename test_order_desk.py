@@ -336,7 +336,7 @@ def test_tally_claim_hands_an_order_out_exactly_once():
     out = orders.for_agent(first[0])
     assert out["party_ledger"] == "Sharma Electricals" and out["order_no"].startswith("ASVA-")
     assert out["lines"] == [{"item_name": "FINOLEX 2.5 SQMM", "qty": 20, "unit": "box",
-                             "rate": 1850}]
+                             "rate": 1850, "discount": 0}]
     orders.report(db, "b1", o["id"], True, voucher_id="42")
     row = orders.get(db, "b1", o["id"])
     assert row["status"] == "posted" and row["tally_voucher_id"] == "42"
@@ -375,7 +375,8 @@ def test_switched_off_when_the_columns_do_not_exist():
     class Broken:
         def table(self, name):
             raise RuntimeError("column does not exist")
-    assert orders.flags(Broken(), "b1") == {"enabled": False, "tally_write": False}
+    assert orders.flags(Broken(), "b1") == {"enabled": False, "tally_write": False,
+                                            "auto_reply": False, "shorthand": {}}
 
 
 def test_owner_hears_once_per_busy_spell(monkeypatch):
@@ -625,9 +626,185 @@ def test_practice_needs_order_desk_and_some_text(monkeypatch):
 def test_the_screens_are_wired():
     from app.routers.mobile_ui import APP_HTML
     for call in ("api('orders')", "post('order/confirm'", "post('order/reject'",
-                 "post('items/upload'", "api('items?q='", "post('order/practice'"):
+                 "post('items/upload'", "api('items?q='", "post('order/practice'", "post('order/done'"):
         assert call in APP_HTML, call
     assert "Not an order" in APP_HTML and "Confirm this order" in APP_HTML
+
+
+# ── trained on the shop's own history ──────────────────────────────────────
+def _confirmed(db, text, client=CUSTOMER):
+    o = orders.capture(db, "b1", client, text)
+    return orders.confirm(db, "b1", o["id"])
+
+
+def test_an_unclear_item_becomes_what_this_customer_usually_takes():
+    db = _shop()
+    _confirmed(db, "10 box finolex 1.5 sqmm")
+    _confirmed(db, "4 box finolex 1.5 sqmm")
+    (ln,) = orders.capture(db, "b1", CUSTOMER, "10 box finolex")["lines"]
+    assert (ln["match"], ln["item_name"]) == ("usual", "FINOLEX 1.5 SQMM")
+    assert [c["name"] for c in ln["candidates"]] == ["FINOLEX 2.5 SQMM"]   # still one tap away
+    # another customer with no history still has to be asked
+    other = {**CUSTOMER, "id": "c2", "name": "Gupta Stores"}
+    assert orders.capture(db, "b1", other, "10 box finolex")["lines"][0]["match"] == "pick"
+
+
+def test_usual_never_overrides_a_brand_the_shop_does_not_stock():
+    db = _shop()
+    _confirmed(db, "10 box finolex 1.5 sqmm")
+    (ln,) = orders.capture(db, "b1", CUSTOMER, "10 box polycab finolex")["lines"]
+    assert ln["match"] == "pick" and ln["item_name"] is None
+
+
+def test_a_tie_in_history_is_not_a_usual():
+    db = _shop()
+    _confirmed(db, "1 box finolex 1.5 sqmm")
+    _confirmed(db, "1 box finolex 2.5 sqmm")
+    assert orders.capture(db, "b1", CUSTOMER, "10 box finolex")["lines"][0]["match"] == "pick"
+
+
+def test_a_usual_guess_is_not_learned_for_every_customer():
+    db = _shop()
+    _confirmed(db, "10 box finolex 1.5 sqmm")
+    o = orders.capture(db, "b1", CUSTOMER, "10 box finolex")
+    orders.confirm(db, "b1", o["id"])
+    assert all("finolex" not in (i.get("aliases") or []) for i in orders.load_items(db, "b1"))
+
+
+@pytest.mark.parametrize("text, yes", [
+    ("same order bhej do", True), ("Repeat order please", True),
+    ("same as last time", True), ("pichla order bhejo bhaiya", True),
+    ("same as last time payment kar dunga", False),            # about money
+    ("same to you", False), ("last time maal kharab tha", False),
+])
+def test_same_as_last_time(text, yes):
+    assert om.is_repeat(text) is yes
+    assert om.looks_like_order(text) is yes
+
+
+def test_same_as_last_time_copies_the_last_order_at_todays_price():
+    db = _shop()
+    _confirmed(db, "20 box finolex 2.5 sqmm\n2 pc ks 1245")
+    for it in db.tables["stock_items"]:
+        if it["name"] == "FINOLEX 2.5 SQMM":
+            it["rate"] = 1900
+    o = orders.capture(db, "b1", CUSTOMER, "same order bhej do")
+    assert [(ln["item_name"], ln["qty"], ln["rate"], ln["match"]) for ln in o["lines"]] == [
+        ("FINOLEX 2.5 SQMM", 20, 1900.0, "repeat"), ("KS-1245 KUNDAN SET", 2, 950.0, "repeat")]
+    assert o["status"] == "drafted"                            # the owner still confirms
+
+
+def test_same_as_last_time_with_no_history_waits_for_the_owner():
+    o = orders.capture(_shop(), "b1", CUSTOMER, "same order bhej do")
+    assert [ln["match"] for ln in o["lines"]] == ["none"]
+
+
+@pytest.mark.parametrize("chat", [
+    "21/11/26, 10:32 am - Sharma Ji: 20 box finolex 2.5 sqmm\n10 box havells 1.5\n"
+    "21/11/26, 10:40 am - Rishab: ok\n21/11/26, 11:02 am - Sharma Ji: payment kal",
+    "[21/11/26, 10:32:05 AM] Sharma Ji: 20 box finolex 2.5 sqmm\n10 box havells 1.5\n"
+    "[21/11/26, 10:40:00 AM] Rishab: ok\n[21/11/26, 11:02:00 AM] Sharma Ji: payment kal",
+    "[10:32 am, 21/11/2026] Sharma Ji: 20 box finolex 2.5 sqmm\n10 box havells 1.5\n"
+    "[10:40 am, 21/11/2026] Rishab: ok\n[11:02 am, 21/11/2026] Sharma Ji: payment kal",
+    "21/11/2026, 10:32 am - Sharma Ji: 20 box finolex 2.5 sqmm\n10 box havells 1.5\n"
+    "21/11/2026, 10:40 am - Rishab: ok\n21/11/2026, 11:02 am - Sharma Ji: payment kal",
+])
+def test_reads_a_whatsapp_chat_in_every_format(chat):
+    msgs = om.split_chat(chat)
+    assert [m["sender"] for m in msgs] == ["Sharma Ji", "Rishab", "Sharma Ji"]
+    assert msgs[0]["text"] == "20 box finolex 2.5 sqmm\n10 box havells 1.5"
+
+
+def test_one_typed_order_is_not_a_chat():
+    assert om.split_chat("20 box finolex 2.5 sqmm\n10 box havells 1.5") is None
+
+
+def test_teaching_from_a_chat_makes_one_practice_order_per_order_message(monkeypatch):
+    import json
+    mobile, db = _phone(monkeypatch)
+    chat = ("Messages and calls are end-to-end encrypted.\n"
+            + "".join(f"2{d}/10/26, 10:0{d} am - Sharma Ji: {d} box finolex 2.5 sqmm\n"
+                      f"2{d}/10/26, 11:0{d} am - Rishab: ok noted\n" for d in range(1, 5))
+            + "28/10/26, 9:00 am - Sharma Ji: neft done 20 box ka payment")
+    r = mobile.api_order_practice(mobile._MPractice(token="tok", text=chat))
+    assert r["count"] == 4
+    cards = json.loads(mobile.api_orders(token="tok").body)["orders"]
+    assert {c["party"] for c in cards} == {orders.PRACTICE}
+    assert sorted(c["lines"][0]["qty"] for c in cards) == [1, 2, 3, 4]
+
+
+def test_teaching_takes_only_the_most_recent_orders(monkeypatch):
+    mobile, db = _phone(monkeypatch)
+    monkeypatch.setattr(orders, "TEACH_MAX", 2)
+    chat = "".join(f"1{d}/10/26, 10:00 am - A: {d} box finolex 2.5 sqmm\n" for d in range(1, 6))
+    assert mobile.api_order_practice(mobile._MPractice(token="tok", text=chat))["count"] == 2
+    assert sorted(o["lines"][0]["qty"] for o in db.tables["orders"]) == [4, 5]
+
+
+def test_a_chat_with_no_orders_says_so(monkeypatch):
+    from fastapi import HTTPException
+    mobile, db = _phone(monkeypatch)
+    with pytest.raises(HTTPException) as e:
+        mobile.api_order_practice(mobile._MPractice(
+            token="tok", text="21/11/26, 10:32 am - Sharma Ji: hello\n21/11/26, 10:33 am - Me: hi"))
+    assert e.value.status_code == 400 and "No orders" in e.value.detail
+    assert not db.tables.get("orders")
+
+
+# ── sales -> collections: an order nobody billed ───────────────────────────
+def _at(monkeypatch, day):
+    monkeypatch.setattr(orders, "_now", lambda: dt.datetime(2026, 11, day, 6, tzinfo=dt.timezone.utc))
+
+
+def test_a_confirmed_order_with_no_bill_shows_until_the_bill_arrives(monkeypatch):
+    db = _shop()
+    _at(monkeypatch, 10)
+    o = _confirmed(db, "20 box finolex 2.5 sqmm")
+    _at(monkeypatch, 11)
+    assert orders.unbilled(db, "b1") == []                     # a day's grace
+    _at(monkeypatch, 13)
+    assert [u["id"] for u in orders.unbilled(db, "b1")] == [o["id"]]
+    db.tables["bills"] = [
+        {"business_id": "b1", "client_id": "c1", "invoice_date": "2026-11-09",
+         "is_opening_balance": False},                         # before the order: not its bill
+        {"business_id": "b2", "client_id": "c1", "invoice_date": "2026-11-12",
+         "is_opening_balance": False}]                         # another shop
+    assert len(orders.unbilled(db, "b1")) == 1
+    db.tables["bills"].append({"business_id": "b1", "client_id": "c1",
+                               "invoice_date": "2026-11-12", "is_opening_balance": False})
+    assert orders.unbilled(db, "b1") == []
+    assert orders.get(db, "b1", o["id"])["status"] == "billed"
+    assert orders.confirmed_count(db, "b1") == 1               # still counts as set up
+
+
+def test_practice_and_open_orders_are_never_unbilled(monkeypatch):
+    db = _shop()
+    _at(monkeypatch, 1)
+    p = orders.capture(db, "b1", {}, "20 box finolex 2.5 sqmm", practice=True)
+    orders.confirm(db, "b1", p["id"])
+    orders.capture(db, "b1", CUSTOMER, "20 box finolex 2.5 sqmm")        # not confirmed
+    _at(monkeypatch, 20)
+    assert orders.unbilled(db, "b1") == []
+
+
+def test_the_owner_can_clear_an_unbilled_order(monkeypatch):
+    import json
+    from fastapi import HTTPException
+    mobile, db = _phone(monkeypatch)
+    _at(monkeypatch, 1)
+    a = _confirmed(db, "20 box finolex 2.5 sqmm")
+    b = _confirmed(db, "2 pc ks 1245")
+    _at(monkeypatch, 10)
+    body = json.loads(mobile.api_orders(token="tok").body)
+    assert {u["id"] for u in body["unbilled"]} == {a["id"], b["id"]}
+    assert body["unbilled"][0]["confirmed"] == "2026-11-01"
+    mobile.api_order_done(mobile._MDone(token="tok", id=a["id"], billed=True))
+    mobile.api_order_done(mobile._MDone(token="tok", id=b["id"], billed=False))
+    assert json.loads(mobile.api_orders(token="tok").body)["unbilled"] == []
+    assert [orders.get(db, "b1", x["id"])["status"] for x in (a, b)] == ["billed", "rejected"]
+    with pytest.raises(HTTPException) as e:
+        mobile.api_order_done(mobile._MDone(token="tok", id=a["id"]))
+    assert e.value.status_code == 409
 
 
 # ── the desktop app and Tally ──────────────────────────────────────────────
@@ -689,8 +866,8 @@ def test_stock_items_are_read_from_tally_xml():
            "<CLOSINGBALANCE>-5 Nos</CLOSINGBALANCE></STOCKITEM>"
            "</COLLECTION></DATA></BODY></ENVELOPE>")
     assert tx.parse_stock_items(xml) == [
-        {"name": "FINOLEX 2.5 SQMM", "unit": "box", "stock": 140.0, "rate": 1850.0},
-        {"name": "HAVELLS 1.5", "unit": "Nos", "stock": -5.0, "rate": None}]
+        {"name": "FINOLEX 2.5 SQMM", "unit": "box", "stock": 140.0, "rate": 1850.0, "group": None},
+        {"name": "HAVELLS 1.5", "unit": "Nos", "stock": -5.0, "rate": None, "group": None}]
     assert tx.parse_stock_items("not xml") == []
 
 
@@ -741,3 +918,54 @@ def test_agent_posts_each_claimed_order_and_reports_failures(monkeypatch):
     reports = [j for u, j in calls if u.endswith("orders/report")]
     assert reports[0]["ok"] is True and reports[0]["voucher_id"] == "77"
     assert reports[1]["ok"] is False and "did not accept" in reports[1]["error"]
+
+
+# -- an order sent as a photo --------------------------------------------------
+def _inbound_photo(monkeypatch, *, ocr_text, enabled=True, owes=0):
+    from app.services import bot, ocr
+    caught = []
+
+    async def capture_and_tell(db, client, t):
+        caught.append(t)
+
+    async def extract_order_text(b64, mt):
+        return ocr_text
+
+    monkeypatch.setattr(bot, "_clients_by_number", lambda db, n: [dict(CUSTOMER)])
+    monkeypatch.setattr(bot, "_client_outstanding", lambda db, b, c: owes)
+    monkeypatch.setattr(orders, "enabled", lambda db, b: enabled)
+    monkeypatch.setattr(orders, "capture_and_tell", capture_and_tell)
+    monkeypatch.setattr(ocr, "is_configured", lambda: True)
+    monkeypatch.setattr(ocr, "extract_order_text", extract_order_text)
+    out = asyncio.run(bot._handle_shop_inbound(DB(), "919800000001", "", "ZZ", "image/jpeg"))
+    return out, caught
+
+
+def test_an_order_photo_becomes_an_order(monkeypatch):
+    out, caught = _inbound_photo(monkeypatch, ocr_text="10 box finolex 2.5 sqmm\n5 havells 1.5")
+    assert out == "" and caught == ["10 box finolex 2.5 sqmm\n5 havells 1.5"]   # silent, as text orders are
+
+
+def test_a_photo_that_is_not_an_order_falls_through(monkeypatch):
+    # a payment screenshot / a thank-you note transcribes to no order lines
+    assert _inbound_photo(monkeypatch, ocr_text="thank you bhaiya")[1] == []
+    assert _inbound_photo(monkeypatch, ocr_text=None)[1] == []
+
+
+def test_no_photo_orders_when_order_desk_is_off(monkeypatch):
+    assert _inbound_photo(monkeypatch, ocr_text="10 box finolex 2.5 sqmm", enabled=False)[1] == []
+
+
+def test_order_photo_ocr_joins_lines_and_drops_blanks(monkeypatch):
+    from app.services import ocr
+    monkeypatch.setattr(ocr, "is_configured", lambda: True)
+
+    async def gen(payload, **k):
+        return {"ok": 1}
+
+    monkeypatch.setattr(ocr.llm, "generate", gen)
+    monkeypatch.setattr(ocr.llm, "text_of",
+                        lambda d: '{"lines": ["10 box finolex 2.5", " ", "5 havells 1.5"]}')
+    assert asyncio.run(ocr.extract_order_text("b64")) == "10 box finolex 2.5\n5 havells 1.5"
+    monkeypatch.setattr(ocr.llm, "text_of", lambda d: '{"lines": []}')
+    assert asyncio.run(ocr.extract_order_text("b64")) is None

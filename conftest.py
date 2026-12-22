@@ -12,6 +12,29 @@ from __future__ import annotations
 import asyncio
 import inspect
 
+import pytest
+
+
+@pytest.fixture(autouse=True)
+def _orders_never_call_a_real_ai(monkeypatch):
+    """Order capture asks an AI about lines code could not read. A developer's
+    .env may hold a live key, so every test starts with that reader off; the
+    tests of the reader switch it on with a fake model."""
+    from app.services import order_ai
+    monkeypatch.setattr(order_ai, "is_configured", lambda: False)
+
+
+@pytest.fixture(autouse=True)
+def _fresh_shop_caches():
+    """A shop's trade and units are cached ten minutes in production. Tests
+    reuse the same shop id with different trades and items, so each test starts
+    with both caches empty."""
+    from app.services import billing, orders, trade
+    trade._cache.clear()
+    orders._VOCAB.clear()
+    billing._cache.clear()
+    yield
+
 
 def maybe_await(value):
     """Run `value` to completion if it is a coroutine, else return it as-is."""

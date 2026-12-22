@@ -81,3 +81,5 @@ dev/*.log
 # Personal strategy docs, not part of the product
 Betala Fifty Ideas.html
 WhatsApp Image*.jpeg
+# runtime logs (voice logs from shops are customer data)
+logs/

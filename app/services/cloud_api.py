@@ -134,8 +134,21 @@ _CODES = {131047: "outside_24h_window", 132001: "template_not_approved",
           131026: "not_on_whatsapp"}
 
 
+def choice_list(text: str, options: list[str]) -> dict:
+    """An interactive list: the customer taps a row instead of typing its number.
+    Row ids are "1".."n" and "0" (none of these), the same answers typed text
+    gives, so the reply is handled one way. Meta's limits: 10 rows, title 24
+    characters, description 72, body 1024."""
+    rows = [{"id": str(i), "title": o[:24], **({"description": o[:72]} if len(o) > 24 else {})}
+            for i, o in enumerate(options[:9], 1)]
+    rows.append({"id": "0", "title": "None of these"})
+    return {"type": "list", "body": {"text": text[:1024]},
+            "action": {"button": "Choose", "sections": [{"title": "Options", "rows": rows}]}}
+
+
 async def send(account: dict, to_number: str, template: Optional[tuple[str, list[str]]],
-               text: str = "", http=None) -> tuple[Optional[str], Optional[str]]:
+               text: str = "", http=None,
+               options: Optional[list[str]] = None) -> tuple[Optional[str], Optional[str]]:
     """Send a template, or - with no template - plain text, which Meta only
     delivers within 24 hours of the customer's last message. Returns
     (wamid, None) or (None, reason)."""
@@ -149,6 +162,8 @@ async def send(account: dict, to_number: str, template: Optional[tuple[str, list
             "name": name, "language": {"code": LANG},
             "components": [{"type": "body", "parameters":
                             [{"type": "text", "text": clean(p)} for p in params]}]})
+    elif text.strip() and options:
+        payload.update(type="interactive", interactive=choice_list(text, options))
     elif text.strip():
         payload.update(type="text", text={"body": text[:4096], "preview_url": True})
     else:
@@ -214,6 +229,10 @@ def parse_webhook(body: dict) -> tuple[list[dict], list[dict]]:
                                 media_type=media.get("mime_type"))
                 elif kind == "button":
                     item["text"] = (m.get("button") or {}).get("text") or ""
+                elif kind == "interactive":          # a tapped row or button: its id
+                    i = m.get("interactive") or {}
+                    item["text"] = ((i.get("list_reply") or i.get("button_reply") or {})
+                                    .get("id") or "")
                 else:
                     continue
                 inbound.append(item)
