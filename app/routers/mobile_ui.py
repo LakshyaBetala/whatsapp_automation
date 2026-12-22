@@ -1976,36 +1976,38 @@ async function waCode(btn){
 // Tally Voice installs in about a minute and also reads Tally for ASVA, so the
 // computer needs nothing else. The code links it to this shop.
 var INSTALL_LINE = 'powershell -ep bypass -c "irm https://app.tryasva.com/download/TallyVoice-install.ps1 | iex"';
+function installLine(code){        // the shop's code inside the line: the installer asks for nothing
+  var c = String(code || '').replace(/[^A-Za-z0-9]/g, '').toUpperCase();
+  return c.length === 8 ? INSTALL_LINE.replace('-c "', '-c "$env:TV_CODE=\'' + c + '\'; ') : INSTALL_LINE;
+}
 async function pcView(){
   document.body.classList.add('noTabs');
   app.innerHTML = header('Your Tally computer', 'About two minutes, once', "go('setup')")
-   + '<div class="wrap"><div class="card fade"><ol class="steps">'
+   + '<div class="wrap" id="pcbox">' + skeleton() + '</div>';
+  var r = {}; try { r = await post('setup-code'); } catch (e) {}
+  var box = document.getElementById('pcbox'); if (!box) return;
+  PCLINE = installLine(r.code);
+  box.innerHTML = '<div class="card fade"><ol class="steps">'
    + '<li>On the computer with TallyPrime, open Tally and your company.</li>'
    + '<li>Press <b>Windows + R</b>, paste this line and press Enter:'
-   + '<div class="cmd num" id="pcline">' + esc(INSTALL_LINE) + '</div>'
+   + '<div class="cmd num" id="pcline">' + esc(PCLINE) + '</div>'
    + '<button class="btn" style="min-height:38px;padding:8px 12px;margin-top:8px" onclick="pcCopy(this)">'
    + 'Copy the line</button> <a class="btn" style="min-height:38px;padding:8px 12px;margin-top:8px" '
-   + 'href="https://wa.me/?text=' + encodeURIComponent(INSTALL_LINE) + '" target="_blank" rel="noopener">'
-   + 'Send it to the computer</a></li>'
-   + '<li>When it asks, type your setup code:<div id="pccode" style="margin-top:8px">'
-   + '<button class="btn btn-pri" style="min-height:40px;padding:9px 13px" onclick="pcCode(this)">'
-   + 'Show my setup code</button></div></li>'
+   + 'href="https://wa.me/?text=' + encodeURIComponent(PCLINE) + '" target="_blank" rel="noopener">'
+   + 'Send it to the computer</a>'
+   + (r.code ? '<div style="color:var(--muted);font-size:.8rem;margin-top:8px">Your setup code ' + esc(r.code)
+               + ' is inside the line (one use, ' + esc(r.valid || '24 hours') + ').</div>'
+             : '<div style="color:var(--muted);font-size:.8rem;margin-top:8px">It will ask for a setup code: message us for one.</div>')
+   + '</li>'
    + '<li>Done. Hold <b>Ctrl+Space</b> at the computer and talk to Tally: '
    + '<i>"Sharma ka balance batao"</i>, <i>"aaj ki sale"</i>, <i>"Gupta ko 10 fan ka bill"</i>.</li></ol></div>'
    + '<div class="foot">Tally Voice reads your Tally for ASVA too, so the computer needs nothing else.<br>'
-   + 'Its logs go to ASVA so the team can fix problems.</div></div>';
+   + 'Its logs go to ASVA so the team can fix problems.</div>';
 }
+var PCLINE = INSTALL_LINE;
 async function pcCopy(btn){
-  try { await navigator.clipboard.writeText(INSTALL_LINE); toast('Copied'); }
+  try { await navigator.clipboard.writeText(PCLINE); toast('Copied'); }
   catch (e) { toast('Press and hold the line to copy it'); }
-}
-async function pcCode(btn){
-  var done = busy(btn, '...');
-  try { var r = await post('setup-code');
-        document.getElementById('pccode').innerHTML = '<div class="num" style="font-size:1.8rem;font-weight:800;'
-          + 'letter-spacing:.1em">' + esc(r.code) + '</div><div style="color:var(--muted);font-size:.8rem">'
-          + 'One use, valid ' + esc(r.valid || '24 hours') + '</div>'; }
-  catch (e) { toast('Could not get a code: ' + e.message); done(); }
 }
 
 async function deskToggle(on, btn){

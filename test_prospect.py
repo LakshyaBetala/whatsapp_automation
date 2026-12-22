@@ -173,6 +173,7 @@ def test_yes_creates_the_shop_and_hands_over_everything(monkeypatch):
     code = next(iter(db.store["pairing_codes"].values()))
     assert code["business_id"] == shop["id"]
     assert "TallyVoice-install.ps1" in r and "/m?login=" in r and shop["agent_token"] not in r and "14 days" in r
+    assert "$env:TV_CODE='" + code["code"] + "'" in r            # the code rides in the line: nothing to type
     assert "—" not in r and "–" not in r
 
 

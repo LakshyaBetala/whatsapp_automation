@@ -249,6 +249,13 @@ def _lead_interested() -> str:
 
 
 INSTALL_LINE = 'powershell -ep bypass -c "irm https://app.tryasva.com/download/TallyVoice-install.ps1 | iex"'
+
+
+def install_line(code: str = "") -> str:
+    """The one line for the Tally computer; with the shop's code inside, the installer asks for nothing."""
+    code = "".join(ch for ch in code if ch.isalnum()).upper()
+    pre = f"$env:TV_CODE='{code}'; " if len(code) == 8 else ""
+    return f'powershell -ep bypass -c "{pre}irm https://app.tryasva.com/download/TallyVoice-install.ps1 | iex"'
 SELF_SIGNUPS_PER_DAY = 25
 _signups: dict = {}
 
@@ -272,8 +279,8 @@ def _self_signup(db, from_number: str) -> str:
     log.info("Self-signup: business %s for %s", biz.get("id"), from_number)
     return ("Your ASVA is ready, " + FREE_TRIAL_TEXT + ".\n\n"
             "*1. On your Tally computer* (TallyPrime open), press Windows + R, paste this and press Enter:\n\n"
-            + INSTALL_LINE + "\n\n"
-            "*2. When it asks, type this setup code:*\n\n"
+            + install_line(code.get("code") or code["code_display"]) + "\n\n"
+            "*2. If it asks for a setup code, it is:*\n\n"
             f"```{code['code_display']}```\n(one use, 24 hours)\n\n"
             "*3. Open your ASVA app on this phone:*\n" + _app_link(biz.get("agent_token") or "", db)
             + "\n\nIn the app, Setup links your WhatsApp, so bills and reminders go from your own number. "
