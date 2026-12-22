@@ -320,17 +320,17 @@ def _html(resp):
     return text
 
 
-def test_the_batch_column_is_one_chip_not_three_controls(_patch):
+def test_the_party_list_has_no_group_column_the_party_page_does(_patch):
+    """The list was too busy: group, days to pay and next reminder moved to
+    the party page, where one party is changed in one place."""
     _patch(10, 5000)
     t = _html(maybe_await(admin.admin_page(token="tok", lang="english")))
-    assert 'class="bchip"' in t
-    assert 'id="bpop"' in t                  # the one picker
-    # The four controls that used to fight each other are gone.
-    assert 'class="bsel"' not in t
-    assert 'id="bulkbatch"' not in t
-    assert "assignChecked" not in t
-    # Bulk is now "everything the search box is showing".
-    assert "all shown" in t
+    for gone in ('class="bchip"', 'id="bpop"', 'class="termbtn"', 'id="termmodal"', "all shown",
+                 "Save list", "setAll("):
+        assert gone not in t, gone
+    p = _html(maybe_await(admin.admin_party(token="tok", client_id="c1", lang="english")))
+    assert 'id="pbatch"' in p and "Group:" in p
+    assert 'id="pdays"' in p and "/admin/set-credit-days" in p
 
 
 def test_a_notice_worthy_party_gets_the_card_and_the_draft(_patch):

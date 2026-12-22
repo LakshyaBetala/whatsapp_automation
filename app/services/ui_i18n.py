@@ -62,9 +62,19 @@ def next_lang(lang: str) -> str:
 # -identical to what the templates emit or the replace will miss them.
 UI: list[tuple[str, str, str]] = [
     # ---- Dashboard ----
-    ("Tick = us party ko reminder ON. Batch, timing aur holidays: <b>Reminders</b> tab.",
-     "Tick = reminders ON for that party. Batches, timing and holidays: <b>Reminders</b> tab.",
-     "टिक = उस पार्टी के लिए रिमाइंडर चालू। बैच, समय और छुट्टियाँ: <b>Reminders</b> टैब।"),
+    ("Tick a party to send it reminders. It saves at once. Time and holidays: <b>Reminders</b>.",
+     "Tick a party to send it reminders. It saves at once. Time and holidays: <b>Reminders</b>.",
+     "पार्टी को टिक करें, उसे रिमाइंडर जाएंगे। तुरंत सेव होता है। समय और छुट्टियाँ: <b>Reminders</b>।"),
+    (">Not in Tally (", ">Not in Tally (", ">टैली में नहीं ("),
+    ("Not in Tally'", "Not in Tally'", "टैली में नहीं'"),
+    ("Don\u2019t remind", "Don\u2019t remind", "रिमाइंडर नहीं"),
+    (">Remind<", ">Remind<", ">रिमाइंडर<"),
+    ("<summary>More</summary>", "<summary>More</summary>", "<summary>और</summary>"),
+    ("+ Add customer not in Tally", "+ Add customer not in Tally", "+ टैली के बाहर का ग्राहक जोड़ें"),
+    ("Import numbers from phone", "Import numbers from phone", "फ़ोन से नंबर लाएं"),
+    ("'Reminders on'", "'Reminders on'", "'रिमाइंडर चालू'"),
+    ("'Reminders off'", "'Reminders off'", "'रिमाइंडर बंद'"),
+    ("Days to pay", "Days to pay", "भुगतान के दिन"),
     ("messages is month", "messages this month", "इस महीने के मैसेज"),
     ("active customers is month", "active customers this month", "इस महीने के सक्रिय ग्राहक"),
     ("Naya data aaya - dekhein", "New data arrived - view", "नया डेटा आया - देखें"),
