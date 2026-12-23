@@ -12,6 +12,10 @@ from datetime import date, datetime, timedelta
 from config import load_config, save_config, company_entries
 import tally_xml
 
+# One certificate context for the whole run. httpx otherwise reads the CA file again for every client: 0.4 s of
+# CPU a call, and in the packaged exe every send fails once Windows has cleaned that file out of %TEMP%.
+_SSL = httpx.create_ssl_context()
+
 
 def _attach_tally_pdfs(vouchers: list, pdf_dir: str) -> int:
     """For new Sales vouchers, attach Tally's own exported invoice PDF from
@@ -151,6 +155,15 @@ def emit_progress(done: int, total: int, label: str = "") -> None:
     except Exception:
         pass
 
+
+def emit_alive() -> None:
+    """Tells the desktop app this loop is still turning, so 'Tally is closed' is not mistaken for a hung reader."""
+    try:
+        print("ASVA_ALIVE", flush=True)
+    except Exception:
+        pass
+
+
 # Identifiable User-Agent on every call to the ASVA server. Without it,
 # Cloudflare's bot check bans the request (HTTP 403, "error code: 1010") and the
 # whole thin client silently stops working. See tally_agent/pair.py.
@@ -165,7 +178,7 @@ DEFAULT_BILL_PDF_DIR = r"C:\ASVA\bills"
 
 async def post_to_tally(host: str, port: int, payload: str, timeout: float = 180.0) -> bytes:
     url = f"http://{host}:{port}"
-    async with httpx.AsyncClient(timeout=timeout) as client:
+    async with httpx.AsyncClient(verify=_SSL, timeout=timeout) as client:
         resp = await client.post(url, data=payload, headers={"Content-Type": "text/xml"})
         resp.raise_for_status()
         return resp.content
@@ -300,7 +313,7 @@ async def check_pending_refresh(config: dict) -> dict:
     try:
         base = config['backend_url'].rstrip('/')
         params = {"business_id": config['business_id'], "agent_token": config['agent_token']}
-        async with httpx.AsyncClient(timeout=15.0, headers={"User-Agent": USER_AGENT}) as client:
+        async with httpx.AsyncClient(verify=_SSL, timeout=15.0, headers={"User-Agent": USER_AGENT}) as client:
             resp = await client.get(f"{base}/tally/pending-refresh", params=params)
             resp.raise_for_status()
             j = resp.json()
@@ -316,7 +329,7 @@ async def send_to_backend(url: str, endpoint: str, token: str, payload: dict):
         "Content-Type": "application/json",
         "User-Agent": USER_AGENT,
     }
-    async with httpx.AsyncClient(timeout=300.0) as client:
+    async with httpx.AsyncClient(verify=_SSL, timeout=300.0) as client:
         resp = await client.post(full_url, json=payload, headers=headers)
         resp.raise_for_status()
         return resp.json()
@@ -346,7 +359,7 @@ async def _drain_once(config: dict) -> int:
     token = config["agent_token"]
     wa = _shop_wa_url(config)
     sent = 0
-    async with httpx.AsyncClient(timeout=60.0, headers={"User-Agent": USER_AGENT}) as http:
+    async with httpx.AsyncClient(verify=_SSL, timeout=60.0, headers={"User-Agent": USER_AGENT}) as http:
         r = await http.post(f"{base}/license/outbox/pull",
                             json={"agent_token": token, "limit": 10})
         if r.status_code != 200:
@@ -435,7 +448,7 @@ async def _push_deposit_ledgers(config: dict) -> int:
         if not ledgers:
             return 0
         base = config['backend_url'].rstrip('/')
-        async with httpx.AsyncClient(timeout=30.0, headers={"User-Agent": USER_AGENT}) as http:
+        async with httpx.AsyncClient(verify=_SSL, timeout=30.0, headers={"User-Agent": USER_AGENT}) as http:
             await http.post(f"{base}/tally/deposit-ledgers", json={
                 "business_id": config['business_id'],
                 "agent_token": config['agent_token'],
@@ -454,7 +467,7 @@ async def _push_stock_items(config: dict) -> int:
     if not items:
         return 0
     base = config['backend_url'].rstrip('/')
-    async with httpx.AsyncClient(timeout=120.0, headers={"User-Agent": USER_AGENT}) as http:
+    async with httpx.AsyncClient(verify=_SSL, timeout=120.0, headers={"User-Agent": USER_AGENT}) as http:
         r = await http.post(f"{base}/tally/stock-items", json={
             "business_id": config['business_id'], "agent_token": config['agent_token'],
             "items": items})
@@ -469,7 +482,7 @@ async def run_orders_drain(config: dict) -> tuple[int, bool]:
     base = config['backend_url'].rstrip('/')
     company = config['company_name']
     posted = 0
-    async with httpx.AsyncClient(timeout=60.0, headers={"User-Agent": USER_AGENT}) as http:
+    async with httpx.AsyncClient(verify=_SSL, timeout=60.0, headers={"User-Agent": USER_AGENT}) as http:
         r = await http.post(f"{base}/tally/orders/claim", json={
             "business_id": config['business_id'], "agent_token": config['agent_token'],
             "can_bill": True})
@@ -527,7 +540,7 @@ async def run_receipts_drain(config: dict, push_ledgers: bool = False) -> int:
     if push_ledgers:
         await _push_deposit_ledgers(config)
     posted = 0
-    async with httpx.AsyncClient(timeout=60.0, headers={"User-Agent": USER_AGENT}) as http:
+    async with httpx.AsyncClient(verify=_SSL, timeout=60.0, headers={"User-Agent": USER_AGENT}) as http:
         # CLAIM (not just read): each confirmed receipt flips to 'posting' and is
         # returned once, so a lost report can never make us post it to Tally twice.
         r = await http.post(f"{base}/tally/receipts/claim", json={
@@ -867,6 +880,7 @@ async def run_watch(config: dict):
         return _canary_ok
 
     while True:
+        emit_alive()
         stamp = datetime.now().strftime('%H:%M:%S')
         now_mono = asyncio.get_event_loop().time()
 
@@ -1236,7 +1250,7 @@ async def auto_discover_tally(config: dict) -> tuple[str, int]:
 
     ping_payload = tally_xml.build_company_list_query()
 
-    async with httpx.AsyncClient(timeout=3.0) as client:
+    async with httpx.AsyncClient(verify=_SSL, timeout=3.0) as client:
         for host, port in endpoints_to_try:
             url = f"http://{host}:{port}"
             try:
@@ -1273,6 +1287,7 @@ async def run_watch_all(companies: list):
 
     while True:
         for cfg in companies:
+            emit_alive()
             company = cfg['company_name']
             stamp = datetime.now().strftime('%H:%M:%S')
             # STEP 1 (fast): deliver new bills + heartbeat, isolated per company.
@@ -1350,7 +1365,7 @@ async def run_add_company(config: dict, name: str):
         log_and_print(f"Could not verify against Tally ({e}) - continuing.", is_error=True)
 
     base = config['backend_url'].rstrip('/')
-    async with httpx.AsyncClient(timeout=60.0, headers={"User-Agent": USER_AGENT}) as client:
+    async with httpx.AsyncClient(verify=_SSL, timeout=60.0, headers={"User-Agent": USER_AGENT}) as client:
         resp = await client.post(f"{base}/tally/companies/register", json={
             "account_token": config['agent_token'],
             "company_name": name,

@@ -97,6 +97,10 @@ const VERSION_STAMP = path.join(USER_DATA, 'last_version.txt');
 // Every bundled agent child (watch, drain, --pair, --set-company, --diagnose)
 // inherits this via process.env, so they all read/write the same config.json.
 process.env.ASVA_CONFIG_PATH = DATA_CONFIG;
+// The one-file agent unpacks itself into TEMP on every start and leaves ~25 MB behind when it is killed. In a
+// folder of our own, those are cleared at the next start, and Windows' Temp clean-up cannot pull files from a
+// running agent.
+const AGENT_TMP = path.join(USER_DATA, 'agent-tmp');
 
 // Older locations config used to live in, kept only so the one-time migration
 // below can carry an existing shop's pairing forward on the first upgrade.
@@ -232,7 +236,7 @@ function agentService(extraArgs) {
   // PYTHONUNBUFFERED so the reader's log lines stream to the app's log panel
   // live (the packaged exe otherwise buffers stdout and the panel looks empty).
   return USE_AGENT_EXE
-    ? { cmd: AGENT_EXE, args: extraArgs, cwd: AGENT_DIR, env: { PYTHONUNBUFFERED: '1' } }
+    ? { cmd: AGENT_EXE, args: extraArgs, cwd: AGENT_DIR, env: { PYTHONUNBUFFERED: '1', TEMP: AGENT_TMP, TMP: AGENT_TMP } }
     : { cmd: PY, args: ['-u', 'tally_agent/agent.py', ...extraArgs], cwd: REPO, env: { PYTHONUNBUFFERED: '1' } };
 }
 
@@ -313,7 +317,8 @@ function startService(name) {
     while ((mm = rx.exec(raw)) !== null) {
       sendToWindow('sync-progress', { done: +mm[1], total: +mm[2], label: (mm[3] || '').trim() });
     }
-    const s = raw.replace(/ASVA_PROGRESS[^\r\n]*\r?\n?/g, '');
+    if (name === 'watcher') watcherSyncSeenAt = Date.now();   // it is talking, so it is not hung
+    const s = raw.replace(/ASVA_(PROGRESS|ALIVE)[^\r\n]*\r?\n?/g, '');
     if (!s.trim()) return;                 // the chunk was only marker(s)
     logs[name].push(s);
     if (logs[name].length > 250) logs[name].shift();
@@ -342,12 +347,11 @@ function startService(name) {
 }
 
 // ── Watcher stall watchdog ────────────────────────────────────────────────
-// The Tally watcher posts a heartbeat every ~60s (even with no new data), so
-// the backend's last_synced_at advances whenever the watcher is alive AND
-// reaching Tally. If it STOPS advancing while the backend is up and the
-// watcher process is still running, the watcher has hung (the "synced 15h ago
-// while Tally was on" bug) - kill it so it respawns fresh. Bounded to at most
-// one restart per cooldown so a legitimately-off Tally doesn't cause churn.
+// The Tally watcher prints ASVA_ALIVE on every pass of its loop, Tally open or
+// not. If it prints nothing AND last_synced_at stops advancing, it has hung (the
+// "synced 15h ago while Tally was on" bug) - kill it so it respawns fresh.
+// A closed Tally is not a hang: judging by the sync alone restarted the watcher
+// every 10 minutes all night.
 let watcherSyncValue = null;      // last last_synced_at we saw
 let watcherSyncSeenAt = Date.now(); // wall time it last CHANGED
 let watcherLastKick = 0;          // wall time we last restarted it
@@ -372,7 +376,7 @@ function maybeKickStalledWatcher(backendOk) {
   watcherSyncSeenAt = now;   // give the fresh watcher a full window before judging again
   sendToWindow('log', { name: 'watcher',
     line: '\n[watchdog] Tally sync stalled 7+ min - restarting the Tally watcher.\n' });
-  try { proc.kill(); } catch (e) { /* exit handler respawns it */ }
+  killTree(proc);   // exit handler respawns it
 }
 
 // Self-update BEFORE starting services, then launch. Blocks up to ~90s on the
@@ -427,7 +431,7 @@ function startAll() {
 // a message written for a shopkeeper - never a traceback.
 function agentSpec(args) {
   return USE_AGENT_EXE
-    ? { cmd: AGENT_EXE, args, cwd: AGENT_DIR }
+    ? { cmd: AGENT_EXE, args, cwd: AGENT_DIR, env: { TEMP: AGENT_TMP, TMP: AGENT_TMP } }
     : { cmd: PY, args: ['tally_agent/agent.py', ...args], cwd: REPO };
 }
 
@@ -437,14 +441,14 @@ function runAgent(args, timeoutMs = 90000) {
     let out = '';
     let proc;
     try {
-      proc = spawn(spec.cmd, spec.args, { cwd: spec.cwd, windowsHide: true });
+      proc = spawn(spec.cmd, spec.args, { cwd: spec.cwd, env: { ...process.env, ...spec.env }, windowsHide: true });
     } catch (e) {
       return resolve({ ok: false, error: 'Setup helper could not start.' });
     }
     oneOffAgents.add(proc);
     const done = (v) => { clearTimeout(timer); oneOffAgents.delete(proc); resolve(v); };
     const timer = setTimeout(() => {
-      try { proc.kill(); } catch (_) {}
+      killTree(proc);
       done({ ok: false, error: 'That took too long. Please try again.' });
     }, timeoutMs);
     proc.stdout.on('data', (d) => { out += d.toString(); });
@@ -481,14 +485,26 @@ function stopAll() {
   }
   for (const p of oneOffAgents) killTree(p);
   oneOffAgents.clear();
-  // Belt and braces: a one-off run whose parent handle we lost still holds the
-  // exe, and that is exactly what blocks an update. The name is ours alone.
-  if (process.platform === 'win32') {
-    try {
-      spawnSync('taskkill', ['/IM', 'asva-agent.exe', '/T', '/F'],
-                { windowsHide: true, timeout: 8000 });
-    } catch (e) { /* nothing was running */ }
-  }
+  sweepAgents();
+}
+
+// Belt and braces: a run whose parent handle we lost still holds the exe, and
+// that is exactly what blocks an update. The name is ours alone.
+function sweepAgents() {
+  if (process.platform !== 'win32') return;
+  try {
+    spawnSync('taskkill', ['/IM', 'asva-agent.exe', '/T', '/F'],
+              { windowsHide: true, timeout: 8000 });
+  } catch (e) { /* nothing was running */ }
+}
+
+// Before anything starts: no reader left over from a crash or an older version
+// (each one reads Tally too), and none of their unpacked files.
+function freshAgentStart() {
+  if (!USE_AGENT_EXE) return;
+  sweepAgents();
+  try { fs.rmSync(AGENT_TMP, { recursive: true, force: true }); } catch (e) { /* still held: next start */ }
+  fs.mkdirSync(AGENT_TMP, { recursive: true });
 }
 
 // True once no ASVA child process is left holding a file the installer needs.
@@ -1021,7 +1037,7 @@ function createTray() {
       label: 'Restart all services',
       click: () => Object.keys(SPECS).forEach((n) => {
         const p = services[n] && services[n].proc;
-        if (p) p.kill(); // exit handler auto-restarts it
+        if (p) killTree(p); // exit handler auto-restarts it
       }),
     },
     { type: 'separator' },
@@ -1039,7 +1055,7 @@ ipcMain.handle('set-autostart', (e, val) => {
 });
 ipcMain.handle('restart-service', (e, name) => {
   const p = services[name] && services[name].proc;
-  if (p) p.kill();
+  if (p) killTree(p);
   else startService(name);
   return true;
 });
@@ -1294,6 +1310,7 @@ if (!app.requestSingleInstanceLock()) {
     try { fs.unlinkSync(UPDATING_FLAG); } catch (_) {}
     // Window FIRST: the owner sees ASVA immediately instead of staring at
     // nothing while three child processes fight over the disk.
+    freshAgentStart();
     createWindow();
     createTray();
     setTimeout(() => { if (!app.isQuitting) startAll(); }, 2500);
