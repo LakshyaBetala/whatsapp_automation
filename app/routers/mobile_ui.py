@@ -1221,10 +1221,12 @@ function renderParties(){
     + '<option value="amount">Biggest</option><option value="name">A to Z</option></select></div>'
     + '<div id="plist"></div><div id="ppage"></div>');
   var chips = [['owing','Owing'],['chasing','ASVA chasing'],['promise','On hold'],
-               ['off','Not chased'],['nonum','No number'],['all','All']];
+               ['off','Not chased'],['nonum','No working number'],['all','All']];
   document.getElementById('pchips').innerHTML = chips.map(function(c){
     return '<button class="chip ' + (PF===c[0]?'on':'') + '" onclick="setPF(' + jq(c[0]) + ')">'
       + c[1] + '</button>'; }).join('');
+  var box = document.getElementById('pchips'), on = box.querySelector('.on');
+  if (on) box.scrollLeft = on.offsetLeft - box.offsetLeft - 16;      // the chosen filter is always in view
   var q = document.getElementById('q');
   q.oninput = function(){ PQ = q.value; PPAGE = 0; paintParties(); };
   var sr = document.getElementById('srt'); sr.value = PSORT;
