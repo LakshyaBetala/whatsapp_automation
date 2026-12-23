@@ -1274,7 +1274,7 @@ function partyPool(){
   if (PF === 'chasing') return all.filter(function(p){ return p.reminders_on && !p.paused; });
   if (PF === 'promise') return all.filter(function(p){ return p.paused; });
   if (PF === 'off')     return all.filter(function(p){ return !p.reminders_on; });
-  if (PF === 'nonum')   return all.filter(function(p){ return !p.whatsapp; });
+  if (PF === 'nonum')   return all.filter(function(p){ return !p.whatsapp || p.number_bad; });
   return all;                                   // owing + all are the same list
 }
 function paintParties(){
@@ -1301,6 +1301,7 @@ function paintParties(){
     var late = severity(p.overdue_days, false)[1];
     var tag = p.paused ? holdWords(p.hold).tag + ' \u00b7 ' + late
             : (p.reminders_on === false ? late + ' \u00b7 not chased' : late);
+    if (p.number_bad) tag += ' \u00b7 number not working';
     return '<button class="row ' + (p.paused ? '' : sv[0]) + '" onclick="partyView(' + jq(p.id) + ')">'
      + '<span class="stripe"></span>'
      + '<span class="nm"><b>' + esc(p.name) + '</b><span>' + esc(tag) + '</span></span>'

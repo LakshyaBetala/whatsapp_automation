@@ -829,6 +829,7 @@ app.post('/api/wa/send', requireKey, async (req, res) => {
     try {
         const { d, jid: rawJid } = digitsToJid(phone);
         let jid = rawJid;
+        let lid = '';                     // the same person's hidden WhatsApp id
         // Verify the number is on WhatsApp before sending (sending to non-WA
         // numbers is a ban signal). Best-effort: proceed if the check errors.
         try {
@@ -840,20 +841,25 @@ app.post('/api/wa/send', requireKey, async (req, res) => {
                 return res.json(miss);
             }
             jid = r[0].jid;
+            lid = typeof r[0].lid === 'string' && r[0].lid.endsWith('@lid') ? r[0].lid : '';
         } catch (e) { console.warn(`Number check failed for ${d} (sending anyway):`, e.message); }
 
+        const content = pdf_base64
+            ? { document: Buffer.from(pdf_base64, 'base64'),
+                mimetype: 'application/pdf', fileName: pdf_name || 'invoice.pdf', caption: message }
+            : media_base64 ? { image: Buffer.from(media_base64, 'base64'), caption: message }
+                : { text: message };
         let sent;
-        if (pdf_base64) {
-            sent = await sock.sendMessage(jid, {
-                document: Buffer.from(pdf_base64, 'base64'),
-                mimetype: 'application/pdf', fileName: pdf_name || 'invoice.pdf', caption: message,
-            });
-        } else if (media_base64) {
-            sent = await sock.sendMessage(jid, {
-                image: Buffer.from(media_base64, 'base64'), caption: message,
-            });
-        } else {
-            sent = await sock.sendMessage(jid, { text: message });
+        try {
+            sent = await sock.sendMessage(jid, content);
+        } catch (e) {
+            // WhatsApp refuses the encryption keys of some phone-number addresses (since 10 Dec 2026). That is before
+            // anything leaves, so trying the person's hidden id cannot send twice.
+            if (e.message !== 'bad-request' || !lid) throw e;
+            console.warn(`Number address refused for ${d}; trying the hidden id.`);
+            const hidden = digitsOf(lid);
+            if (lidMap[hidden] !== d) { lidMap[hidden] = d; saveLidMap(); }   // so their reply is matched to them
+            sent = await sock.sendMessage(lid, content);
         }
         if (sent && sent.key) cacheMsg(sent.key.id, sent.message);
         const ok = { success: true, message: 'Message sent successfully',

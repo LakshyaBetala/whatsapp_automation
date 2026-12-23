@@ -19,7 +19,7 @@ import datetime as _dt
 import logging
 from decimal import Decimal
 
-from app.services import aging, forecast, names, promises, proof, scorecard
+from app.services import aging, forecast, names, promises, proof, reach, scorecard
 from app.services.templates import inr as _inr
 
 log = logging.getLogger(__name__)
@@ -131,6 +131,7 @@ def build_today(db, business_id: str, business: dict, *,
     per_party: dict = {}
     party_ids_with_outstanding: set = set()
     no_number_ids: set = set()
+    bad_phones = reach.bad_phones(db, business_id, today)     # a number, but no reminder gets through to it
     for b in open_bills:
         out = _d(b.get("outstanding"))
         if out <= 0:
@@ -145,7 +146,7 @@ def build_today(db, business_id: str, business: dict, *,
         if cl.get("excluded"):
             continue
         phone = cl.get("whatsapp_number")
-        if not phone:
+        if not phone or reach.key(phone) in bad_phones:
             no_number_ids.add(cid)
         e = per_party.setdefault(cid, {
             "client_id": cid, "name": cl.get("name") or "-", "phone": phone,
@@ -218,7 +219,7 @@ def build_today(db, business_id: str, business: dict, *,
     no_number_parties = sorted(
         ({"client_id": cid,
           "display": names.clean_display(per_party[cid]["name"] or "") or (per_party[cid]["name"] or "Customer"),
-          "amount": float(per_party[cid]["total"])}
+          "amount": float(per_party[cid]["total"]), "bad_number": bool(per_party[cid]["phone"])}
          for cid in no_number_ids if cid in per_party),
         key=lambda x: x["amount"], reverse=True)[:50]
 
@@ -295,7 +296,7 @@ def build_today(db, business_id: str, business: dict, *,
         decisions.append({"kind": "no_number",
                           "display": str(len(no_number_ids)) + (" customers" if len(no_number_ids) > 1 else " customer")
                                      + " who owe you cannot be reached",
-                          "text": "Add their WhatsApp number to start reminders.",
+                          "text": "Add or correct their WhatsApp number to start reminders.",
                           "action": "numbers"})
 
     return {

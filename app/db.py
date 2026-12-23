@@ -20,6 +20,8 @@ log = logging.getLogger(__name__)
 # Reads are safe to replay; writes are NOT (a retried insert can double-write).
 _IDEMPOTENT = frozenset({"GET", "HEAD", "OPTIONS"})
 
+ROW_CAP = 1000        # the most rows Supabase puts in one answer
+
 
 class _ResilientTransport(httpx.HTTPTransport):
     """Retry a READ whose connection died under it.
@@ -32,6 +34,50 @@ class _ResilientTransport(httpx.HTTPTransport):
     """
 
     def handle_request(self, request):
+        first = self._fetch(request)
+        params = request.url.params
+        want = int(params["limit"]) if params.get("limit", "").isdigit() else None
+        if (request.method != "GET" or "/rest/v1/" not in request.url.path or "/rpc/" in request.url.path
+                or "offset" in params or (want is not None and want <= ROW_CAP) or first.status_code not in (200, 206)
+                or not first.headers.get("content-type", "").startswith("application/json")):
+            return first
+        first.read()
+        rows = first.json()
+        if not isinstance(rows, list) or len(rows) < ROW_CAP:
+            return first
+        return self._all_rows(request, first, rows, want)
+
+    def _all_rows(self, request, first, rows, want):
+        """Supabase returns at most 1,000 rows and says nothing about the rest. A shop with 4,000 reminders on
+        record had its newest ones missing from the sweep's "when did we last write to them". Read every page here,
+        so no caller can forget to. Pages need a fixed order: the caller's, with the row id to settle ties."""
+        order = request.url.params.get("order")
+        order = f"{order},id.asc" if order else "id.asc"
+
+        def page(start, ordered):
+            url = request.url.copy_set_param("offset", start).copy_set_param("limit", ROW_CAP)
+            if ordered:
+                url = url.copy_set_param("order", order)
+            resp = self._fetch(httpx.Request("GET", url, headers=request.headers, extensions=request.extensions))
+            resp.read()
+            return resp
+
+        again = page(0, True)
+        ordered = again.status_code in (200, 206)        # a table with no id column keeps its own order
+        if ordered:
+            rows = again.json()
+        while len(rows) % ROW_CAP == 0 and (want is None or len(rows) < want):
+            resp = page(len(rows), ordered)
+            if resp.status_code not in (200, 206):
+                return resp                              # half a list is worse than an error
+            batch = resp.json()
+            if not batch:
+                break
+            rows.extend(batch)
+        headers = {k: first.headers[k] for k in ("content-type", "content-range") if k in first.headers}
+        return httpx.Response(200, headers=headers, json=rows[:want], request=request)
+
+    def _fetch(self, request):
         attempts = 3 if request.method in _IDEMPOTENT else 1
         last = None
         for i in range(attempts):

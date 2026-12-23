@@ -18,7 +18,7 @@ from decimal import Decimal
 from app.config import settings
 from app.db import require_db
 from app.models import Lang, MessageType, Plan, debtor_cap
-from app.services import checkpoint, promises, whatsapp
+from app.services import checkpoint, promises, reach, whatsapp
 from app.services import subscription as subs
 from app.services import license as lic
 from app.services.templates import inr
@@ -140,7 +140,8 @@ def _silent_lines(db, business_id: str, today: date) -> list[str]:
     try:
         rows = (db.table("messages").select("client_id, created_at, delivery_status")
                 .eq("business_id", business_id).eq("type", MessageType.reminder.value)
-                .neq("template_name", "cadence_marker").gte("created_at", since).execute()).data or []
+                .neq("template_name", "cadence_marker")
+                .in_("delivery_status", ["sent", "delivered", "read"]).gte("created_at", since).execute()).data or []
         sends: dict = {}
         for r in rows:
             if r.get("client_id"):
@@ -170,6 +171,32 @@ def _silent_lines(db, business_id: str, today: date) -> list[str]:
         lines.append(f"- {names.get(c, 'A customer')}: {len(sends[c])} reminders"
                      + (f", opened {opened}" if opened else "") + ", no reply or payment")
     return lines
+
+
+def _unreachable_lines(db, business_id: str, today: date) -> list[str]:
+    """Owner-only: who owes money and gets none of our reminders, biggest first. Best-effort: any failure = no lines."""
+    try:
+        bad = reach.bad_phones(db, business_id, today)
+        if not bad:
+            return []
+        owed: dict = {}
+        names: dict = {}
+        for b in (db.table("bills").select("client_id, outstanding, clients(name, whatsapp_number, excluded)")
+                  .eq("business_id", business_id).in_("status", ["pending", "partial", "overdue"])
+                  .execute()).data or []:
+            c = b.get("clients") or {}
+            if reach.key(c.get("whatsapp_number")) in bad and not c.get("excluded"):
+                owed[b["client_id"]] = owed.get(b["client_id"], 0) + float(b.get("outstanding") or 0)
+                names[b["client_id"]] = c.get("name") or "A customer"
+    except Exception:
+        log.debug("unreachable-party lines failed for %s", business_id, exc_info=True)
+        return []
+    top = sorted((c for c in owed if owed[c] > 0), key=lambda c: -owed[c])
+    if not top:
+        return []
+    lines = ["Reminders are not reaching these numbers. Please check the number in Tally, or call:"]
+    lines += [f"- {names[c]}: {inr(owed[c])}" for c in top[:SILENT_SHOWN]]
+    return lines + ([f"...and {len(top) - SILENT_SHOWN} more, in Today on your phone."] if len(top) > SILENT_SHOWN else [])
 
 
 def _message(items: list[dict], risky: list[str] | None = None) -> str:
@@ -226,7 +253,8 @@ async def run() -> None:
             items = await _due_parties(db, biz, today)
             risky = _at_risk_lines(db, biz["id"], today)
             silent = _silent_lines(db, biz["id"], today)
-            risky = risky + ([""] if risky and silent else []) + silent
+            for more in (silent, _unreachable_lines(db, biz["id"], today)):
+                risky = risky + ([""] if risky and more else []) + more
             if not (items or risky) or not biz.get("whatsapp_number"):
                 checkpoint.set_today(db, biz["id"], items)   # nothing to send -> done for today
                 continue

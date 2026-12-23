@@ -2600,7 +2600,7 @@ def admin_missing_numbers(token: str = Query(...)):
         return {"parties": [], "count": 0}
     owed: dict = {}
     bills = (db.table("bills").select("client_id, outstanding")
-             .eq("business_id", bid).in_("client_id", list(nonum.keys()))
+             .eq("business_id", bid)
              .in_("status", ["pending", "partial", "overdue"]).execute()).data or []
     for b in bills:
         cid = b.get("client_id")
@@ -4454,7 +4454,7 @@ def admin_today(token: str = Query(...), lang: str = Query("english")):
 <div id="addnum" class="cfback" style="display:none">
   <div class="cfbox">
     <h3>Add WhatsApp numbers</h3>
-    <div class="hint" style="margin:2px 0 10px">These customers owe you but have no number saved. Add a 10-digit mobile to start reminding them. A number in Tally always wins later.</div>
+    <div class="hint" style="margin:2px 0 10px">These customers owe you but have no working number. Add a 10-digit mobile to start reminding them. A number in Tally always wins later.</div>
     <div id="addnumlist"></div>
     <div style="margin-top:16px;display:flex;gap:10px">
       <button class="ghost" onclick="closeAddNum()">Done</button>
@@ -4667,7 +4667,7 @@ function openAddNum(focusId){
   else{
     box.innerHTML = P.map(p=>(
       '<div class="anrow" data-id="'+esc(p.client_id)+'">'+
-        '<div class="anmain"><div class="nm">'+esc(p.display)+'</div><div class="mt">'+TT('owes')+' '+fmt(p.amount)+'</div></div>'+
+        '<div class="anmain"><div class="nm">'+esc(p.display)+'</div><div class="mt">'+TT('owes')+' '+fmt(p.amount)+(p.bad_number?' \\u00b7 '+TT('saved number not working'):'')+'</div></div>'+
         '<input class="aninp" inputmode="numeric" maxlength="10" placeholder="'+TT('10-digit mobile')+'" '+(p.client_id===focusId?'autofocus':'')+'>'+
         '<button class="rem" onclick=\\'saveNum('+JSON.stringify(p.client_id)+',this)\\'>'+TT('Save')+'</button>'+
       '</div>'
@@ -4697,8 +4697,8 @@ setInterval(load, 30000);
     for _full, _key in (
         (">Loading...</h1>", "Loading..."),
         ("Add WhatsApp numbers", "Add WhatsApp numbers"),
-        ("These customers owe you but have no number saved. Add a 10-digit mobile to start reminding them. A number in Tally always wins later.",
-         "These customers owe you but have no number saved. Add a 10-digit mobile to start reminding them. A number in Tally always wins later."),
+        ("These customers owe you but have no working number. Add a 10-digit mobile to start reminding them. A number in Tally always wins later.",
+         "These customers owe you but have no working number. Add a 10-digit mobile to start reminding them. A number in Tally always wins later."),
         (">Done</button>", "Done"),
     ):
         _loc = i18n.s(lang, _key)

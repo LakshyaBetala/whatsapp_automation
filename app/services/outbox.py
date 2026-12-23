@@ -78,6 +78,7 @@ def pull(db, business_id: str, limit: int = PULL_LIMIT, *, caller: str = "laptop
     # send - a re-check error must never stop a legitimate reminder.
     msg_by_id: dict = {}
     held: set = set()
+    paid: dict = {}                        # client_id -> when their latest payment reached us
     try:
         msg_ids = [r["message_db_id"] for r in rows if r.get("message_db_id")]
         if msg_ids:
@@ -88,6 +89,15 @@ def pull(db, business_id: str, limit: int = PULL_LIMIT, *, caller: str = "laptop
     except Exception:
         log.warning("outbox promise re-check skipped (delivering normally)", exc_info=True)
         msg_by_id, held = {}, set()
+    try:
+        chased = list({m["client_id"] for m in msg_by_id.values() if m.get("type") == "reminder" and m.get("client_id")})
+        if chased:
+            for p in (db.table("tally_receipts").select("client_id, created_at").eq("business_id", business_id)
+                      .in_("client_id", chased).gte("created_at", min(str(r["created_at"]) for r in rows))
+                      .execute().data or []):
+                paid[p["client_id"]] = max(paid.get(p["client_id"], ""), str(p["created_at"]))
+    except Exception:
+        log.warning("outbox payment re-check skipped (delivering normally)", exc_info=True)
 
     now = datetime.now(timezone.utc)
     out = []
@@ -103,6 +113,10 @@ def pull(db, business_id: str, limit: int = PULL_LIMIT, *, caller: str = "laptop
         if m and m.get("type") == "reminder" and m.get("client_id") in held:
             _hold(db, business_id, r["id"], r.get("message_db_id"))
             continue
+        # Paid while the reminder sat in the queue: its amount is wrong now. The next sweep writes a right one, or none.
+        if m and m.get("type") == "reminder" and paid.get(m.get("client_id"), "") > str(r["created_at"]):
+            _hold(db, business_id, r["id"], r.get("message_db_id"), "stopped: customer paid after it was queued")
+            continue
         # The outbox row id IS the idempotency key: it is stable across every
         # retry and re-pull of this row, so wa_service can recognise a repeat
         # and decline to send it twice. Without this, an ack lost on a flaky
@@ -115,13 +129,14 @@ def pull(db, business_id: str, limit: int = PULL_LIMIT, *, caller: str = "laptop
     return out
 
 
-def _hold(db, business_id: str, row_id: str, message_db_id: str | None) -> None:
+def _hold(db, business_id: str, row_id: str, message_db_id: str | None,
+          why: str = "paused: customer promised to pay") -> None:
     """A queued reminder whose party promised to pay after it was queued: retire
     the row (status 'held' so it is not re-pulled) and mark the audit row. 'held'
     is not a failure, so it never inflates the failure-rate view."""
     try:
         db.table("wa_outbox").update(
-            {"status": "held", "last_error": "paused: customer promised to pay"}
+            {"status": "held", "last_error": why}
         ).eq("id", row_id).eq("business_id", business_id).execute()
         if message_db_id:
             db.table("messages").update({"delivery_status": "held"}).eq(

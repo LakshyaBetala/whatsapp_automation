@@ -28,7 +28,7 @@ from decimal import Decimal
 from app.config import settings
 from app.db import require_db
 from app.models import PLAN_LIMITS, Lang, MessageType, Plan, debtor_cap
-from app.services import checkpoint, promises, rhythm, whatsapp
+from app.services import checkpoint, promises, reach, rhythm, whatsapp
 from app.services.templates import inr
 
 log = logging.getLogger(__name__)
@@ -74,6 +74,7 @@ def _parties_sent_today(db, biz_ids: list, today: date) -> dict:
                 .select("business_id, client_id")
                 .eq("type", MessageType.reminder.value)
                 .eq("template_name", "cadence_marker")
+                .neq("delivery_status", "failed")      # never went out: it spends none of the day's budget
                 .gte("created_at", start)
                 .in_("business_id", list(biz_ids))
                 .execute()).data or []
@@ -300,6 +301,7 @@ def _last_real_send(db, biz_ids: list, today: date) -> dict:
                 .select("client_id, created_at")
                 .eq("type", MessageType.reminder.value)
                 .neq("template_name", "cadence_marker")
+                .in_("delivery_status", ["queued", "sent", "delivered", "read"])
                 .gte("created_at", since)
                 .in_("business_id", list(biz_ids))
                 .execute()).data or []
@@ -346,6 +348,7 @@ def _unread_nudges(db, biz_ids: list, today: date) -> set:
     try:
         rows = (db.table("messages").select("client_id, created_at, delivery_status")
                 .eq("type", MessageType.reminder.value).neq("template_name", "cadence_marker")
+                .in_("delivery_status", ["queued", "sent", "delivered", "read"])
                 .gte("created_at", since).in_("business_id", list(biz_ids))
                 .order("created_at").execute()).data or []
     except Exception:
@@ -364,8 +367,8 @@ def _unread_nudges(db, biz_ids: list, today: date) -> set:
 async def _already_sent(bill_id: str, reminder_day: int) -> bool:
     """One message per (bill, cadence-day) - the pair is the dedup key.
     FAILED rows don't count: if WhatsApp was down when the sweep fired, the
-    reminder retries on the next hourly sweep instead of being lost forever
-    (sent and queued rows both block a resend)."""
+    reminder retries on a later sweep instead of being lost forever (sent and
+    queued rows both block a resend). How soon it retries is reach.judge's call."""
     db = require_db()
     resp = (
         db.table("messages")
@@ -664,6 +667,8 @@ async def run() -> None:
     last_send: dict = _last_real_send(db, list(businesses.keys()), today)
     # Reminders that reached the phone but were never opened: one more nudge (read ticks, wa_service).
     unread: set = _unread_nudges(db, list(businesses.keys()), today)
+    # Numbers our messages do not get to: not tried again for some days.
+    numbers: dict = reach.for_businesses(db, list(businesses.keys()), today)
     # Per-business daily cap (plan-based + warm-up), computed once per business.
     cap_by_biz: dict[str, int] = {}
 
@@ -831,9 +836,10 @@ async def run() -> None:
                 email = mail_to.get(client_id)
                 mail = (lambda: mailer.send_reminder(biz, mail_shops.get(biz_id, {}), client, email,
                                                      entry_bills, total, oldest_days))
-                if not client.get("whatsapp_number") or biz_id in by_mail:
+                rests = numbers.get(biz_id, {}).get(reach.key(client.get("whatsapp_number")), {}).get("rest")
+                if not client.get("whatsapp_number") or biz_id in by_mail or rests:
                     if not email:
-                        log.info("Skipping %s - no WhatsApp number or e-mail", client_name)
+                        log.info("Skipping %s - no working WhatsApp number, no e-mail", client_name)
                         continue
                     ok = await mail()                    # email only: same cadence, same markers
                 else:

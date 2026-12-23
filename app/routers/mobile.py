@@ -70,7 +70,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse
 from pydantic import BaseModel, Field
 
 from app.db import require_db
-from app.services import conversations, names, promises, proof
+from app.services import conversations, names, promises, proof, reach
 
 router = APIRouter(prefix="/m", tags=["mobile"])
 
@@ -148,6 +148,7 @@ def _build_summary(db, biz: dict) -> dict:
              .eq("business_id", bid).is_("archived_at", "null").execute()).data or []
     on_n = sum(1 for c in flags if c.get("reminders_enabled") and not c.get("excluded"))
 
+    bad_phones = reach.bad_phones(db, bid, today)
     parties = []
     total_out = Decimal(0)
     owing_n = 0
@@ -171,6 +172,7 @@ def _build_summary(db, biz: dict) -> dict:
             # findable instead of silently absent
             "reminders_on": bool(c.get("reminders_enabled")),
             "whatsapp": c.get("whatsapp_number") or "",   # phone can offer Call
+            "number_bad": reach.key(c.get("whatsapp_number")) in bad_phones,
         })
     # Full owing list, ordered as the default "who to chase": active parties
     # first (most overdue, then biggest), paused/on-promise parties last. The

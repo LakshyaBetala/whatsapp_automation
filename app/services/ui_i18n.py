@@ -424,6 +424,7 @@ JS: dict[str, dict[str, str]] = {
     "overdue": {"hinglish": "overdue", "hindi": "ओवरड्यू"},
     "d late": {"hinglish": "d late", "hindi": " दिन देर"},
     "days past due": {"hinglish": "din se overdue", "hindi": "दिन से ओवरड्यू"},
+    "saved number not working": {"hinglish": "saved number kaam nahi kar raha", "hindi": "सेव नंबर काम नहीं कर रहा"},
     "no WhatsApp number": {"hinglish": "koi WhatsApp number nahi", "hindi": "कोई WhatsApp नंबर नहीं"},
     "WhatsApp": {"hinglish": "WhatsApp", "hindi": "WhatsApp"},
     "Call": {"hinglish": "Call", "hindi": "कॉल"},
@@ -472,9 +473,9 @@ JS: dict[str, dict[str, str]] = {
         {"hinglish": "Shop WhatsApp connect nahi hai. WhatsApp Setup kholkar QR scan karein.",
          "hindi": "शॉप WhatsApp कनेक्ट नहीं है। WhatsApp Setup खोलकर QR स्कैन करें।"},
     "Add WhatsApp numbers": {"hinglish": "WhatsApp number jodein", "hindi": "WhatsApp नंबर जोड़ें"},
-    "These customers owe you but have no number saved. Add a 10-digit mobile to start reminding them. A number in Tally always wins later.":
-        {"hinglish": "In customers ka baaki hai par number save nahi. Reminder shuru karne ke liye 10-digit mobile jodein. Baad me Tally ka number hamesha chalega.",
-         "hindi": "इन ग्राहकों का बकाया है पर नंबर सेव नहीं। रिमाइंडर शुरू करने के लिए 10-अंकों का मोबाइल जोड़ें। बाद में टैली का नंबर हमेशा चलेगा।"},
+    "These customers owe you but have no working number. Add a 10-digit mobile to start reminding them. A number in Tally always wins later.":
+        {"hinglish": "In customers ka baaki hai par sahi number nahi hai. Reminder shuru karne ke liye 10-digit mobile jodein. Baad me Tally ka number hamesha chalega.",
+         "hindi": "इन ग्राहकों का बकाया है पर सही नंबर नहीं है। रिमाइंडर शुरू करने के लिए 10-अंकों का मोबाइल जोड़ें। बाद में टैली का नंबर हमेशा चलेगा।"},
     "Done": {"hinglish": "Ho gaya", "hindi": "हो गया"},
     "owes": {"hinglish": "baaki", "hindi": "बकाया"},
     "10-digit mobile": {"hinglish": "10-digit mobile", "hindi": "10-अंकों का मोबाइल"},
