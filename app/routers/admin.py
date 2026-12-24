@@ -19,14 +19,12 @@ from decimal import Decimal
 from typing import Optional
 
 from fastapi import APIRouter, BackgroundTasks, HTTPException, Query
-from fastapi.responses import FileResponse, HTMLResponse
+from fastapi.responses import HTMLResponse
 from pydantic import BaseModel
 
 from app.config import settings
 from app.db import require_db
-from app.routers import look
 from app.services import names
-from app.services import promises
 from app.services import wa_server
 from app.services import ui_i18n as i18n
 from app.jobs.reminder_sweep import OVERDUE_WINDOW_DAYS, STYLE_CADENCE
@@ -35,14 +33,6 @@ from app.models import (DEFAULT_CREDIT_DAYS, PLAN_LABELS, PLAN_LIMITS, Plan,
 
 log = logging.getLogger(__name__)
 router = APIRouter(tags=["admin"])
-
-
-@router.get("/fonts/{name}")
-def font(name: str):
-    if name not in ("anek-latin-75-100.woff2", "plex-mono-400.woff2", "plex-mono-500.woff2"):
-        raise HTTPException(status_code=404, detail="no such font")
-    return FileResponse(f"app/static/fonts/{name}", media_type="font/woff2",
-                        headers={"Cache-Control": "public, max-age=31536000, immutable"})
 
 
 def _warmup_banner(biz: dict) -> str:
@@ -101,7 +91,7 @@ def _pick_banner(db, biz: dict, token: str, lang: str, clients: list,
             f'It never chases a customer you have not picked. '
             f'Start with the ten who annoy you most and add more when you are ready.'
             f'<div style="margin-top:10px"><a href="{link}" '
-            f'style="display:inline-block;background:var(--k-ink);color:var(--k-paper);'
+            f'style="display:inline-block;background:#0a7d33;color:#fff;'
             f'text-decoration:none;padding:9px 16px;border-radius:8px;'
             f'font-weight:600">Pick my ten</a></div></div>')
     if st["what"] == "review":
@@ -117,11 +107,11 @@ def _pick_banner(db, biz: dict, token: str, lang: str, clients: list,
             f'<b>You pointed ASVA at {st["on"]} customers on {since}.</b> {got}'
             f'<div style="margin-top:10px">'
             f'<a href="{link}&amp;n={shortlist.NEXT_STEP}" '
-            f'style="display:inline-block;background:var(--k-ink);color:var(--k-paper);'
+            f'style="display:inline-block;background:#0a7d33;color:#fff;'
             f'text-decoration:none;padding:9px 16px;border-radius:8px;'
             f'font-weight:600">Add the next {shortlist.NEXT_STEP}</a>'
             f'<button onclick="pickLater()" style="margin-left:10px;'
-            f'background:var(--k-sheet);color:var(--k-ink-2);border:1px solid var(--k-line)">Not yet'
+            f'background:#fff;color:#787774;border:1px solid #EAEAEA">Not yet'
             f'</button></div></div>'
             '<script>'
             'function pickHide(){var e=document.getElementById("pickrev");'
@@ -232,80 +222,26 @@ def _legal_state(bills: list, today: _dt.date | None = None) -> dict | None:
     return legal.party_legal(bills, today)
 
 
-def _next_line(biz: dict, bills: list, credit_days: int, today: _dt.date, anchor, sent=None) -> tuple[str, str]:
-    """(the line under a party's name on the Parties list, its kind): "date" is the next
-    reminder, "hot" needs the owner, "" is neither."""
-    if not bills:
-        return "", ""
-    label, color = _next_reminder(biz, bills, credit_days, today, anchor, sent)
-    if color in ("#c77b0a", "#0a7d33"):
-        return label.replace(" (reminder)", ""), "date"
-    return label, "" if color == "#999" else "hot"
-
-
-def _reached(biz: dict, bills: list, credit_days: int, today: _dt.date, anchor) -> tuple | None:
-    """(bill id, day) of the reminder this party has already reached, or None."""
-    from app.jobs.reminder_sweep import driving_bill, latest_reached_point
-    driver = driving_bill(bills)
-    if not driver:
-        return None
-    inv, pts = _client_points(biz, driver[2], credit_days, anchor)
-    point = latest_reached_point(pts or [], (today - driver[1]).days)
-    return (driver[2].get("id"), point[0]) if point else None
-
-
-def _sent_points(db, business_id: str, points: list) -> set | None:
-    """Which of these (bill id, day) reminders went out. A failed one did not: the sweep retries it.
-    None when we cannot look, and the pages then show the scheduled date."""
-    points = [p for p in points if p and p[0]]
-
-    def read(chunk):
-        return (db.table("messages").select("bill_id, reminder_day")
-                .eq("business_id", business_id).eq("type", "reminder").neq("delivery_status", "failed")
-                .in_("bill_id", [b for b, _ in chunk]).in_("reminder_day", sorted({d for _, d in chunk}))
-                .execute()).data or []
-    try:
-        got = _together(**{str(i): (lambda c=chunk: read(c)) for i, chunk in enumerate(_chunked(points))})
-    except Exception:
-        return None
-    return {(m.get("bill_id"), m.get("reminder_day")) for rows in got.values() for m in rows}
-
-
-def _row_status(db, biz: dict, client_id: str) -> dict:
-    """What one row of the Parties list should now say, after its batch or credit days changed."""
-    c = ((db.table("clients").select("id, credit_days, reminder_anchor")
-          .eq("id", client_id).eq("business_id", biz["id"]).limit(1).execute()).data or [{}])[0]
-    bills = (db.table("bills").select("id, client_id, outstanding, due_date, invoice_date")
-             .eq("business_id", biz["id"]).eq("client_id", client_id)
-             .in_("status", ["pending", "partial", "overdue"]).execute()).data or []
-    today = _today()
-    args = (biz, bills, int(c.get("credit_days") or 0), today, _client_anchor(c))
-    line, kind = _next_line(*args, _sent_points(db, biz["id"], [_reached(*args)]))
-    if line and client_id in promises.held_now(db, [biz["id"]]).get(biz["id"], set()):
-        line, kind = "Reminders are paused", ""
-    late = _outstanding_maps(bills, today)[1].get(client_id, 0)
-    return {"next": line, "kind": kind, "overdue": late}
-
-
 def _next_reminder(biz: dict, bills: list, credit_days: int, today: _dt.date,
-                   anchor: _dt.date | None = None, sent: set | None = None):
-    """(label, colour) for the next reminder this party gets. Green = an upcoming
-    nudge; amber = an overdue-track reminder. Only the bill the sweep follows
-    counts. sent (from _sent_points): a reached point missing from it goes today.
-    The last point is an alert to the owner, not a reminder, so it is left out."""
-    from app.jobs.reminder_sweep import driving_bill
+                   anchor: _dt.date | None = None):
+    """(label, colour) for a party's next scheduled reminder across its open
+    bills. Green = an upcoming nudge; amber = an overdue-track reminder; the
+    date is invoice_date + cadence-day. No messages-table lookup (dashboard is
+    a hot path); the detail page shows the exact sent/pending breakdown."""
     best_date = None
     best_kind = None
-    driver = driving_bill(bills)
-    if driver:
-        inv, pts = _client_points(biz, driver[2], credit_days, anchor)
+    for b in bills:
+        inv, pts = _client_points(biz, b, credit_days, anchor)
+        if not pts:
+            continue
         dsi = (today - inv).days
-        reached = _reached(biz, bills, credit_days, today, anchor)
-        unsent = sent is not None and reached is not None and reached not in sent
+        # earliest cadence point still in the future (or exactly today)
         for day, kind in pts:
-            if kind != "escalate" and (day > dsi or (day == dsi and sent is None)
-                                       or (unsent and day == reached[1])):
-                best_date, best_kind = inv + _dt.timedelta(days=day), kind
+            if day >= dsi:
+                d = inv + _dt.timedelta(days=day)
+                if best_date is None or d < best_date:
+                    best_date = d
+                    best_kind = kind
                 break
     if best_date is None:
         # No cadence point left. Either the debt has run the full 300 days past
@@ -411,7 +347,7 @@ def _tally_status(dt: Optional[_dt.datetime]) -> tuple[str, str]:
 # a broken page). Applied longest-phrase-first so specifics beat generics.
 _FEEDBACK = """
 <style>
-#asva-prog{position:fixed;left:0;top:0;height:2px;width:0;background:var(--k-ink);
+#asva-prog{position:fixed;left:0;top:0;height:2px;width:0;background:#0a7d33;
   z-index:99999;transition:width .4s ease;pointer-events:none;opacity:0}
 #asva-prog.go{width:92%;opacity:1}
 button:disabled{opacity:.65;cursor:progress}
@@ -479,6 +415,23 @@ _FAVICON = ('<link rel="icon" href=\'data:image/svg+xml,<svg xmlns="http://www.w
             'viewBox="0 0 64 64"><rect width="64" height="64" rx="14" fill="%230a7d33"/>'
             '<text x="32" y="46" font-size="38" font-weight="bold" text-anchor="middle" '
             'fill="white" font-family="Arial">A</text></svg>\'>')
+
+_NAV_CSS = """
+ nav.topnav{display:flex;align-items:center;gap:2px;flex-wrap:wrap;background:#fff;border:1px solid #EAEAEA;border-radius:10px;padding:6px 10px;margin:0 0 18px}
+ .topnav .brand{font-weight:800;letter-spacing:-0.02em;color:#0a7d33;padding:6px 12px 6px 6px;font-size:1.05rem}
+ .topnav a{color:#555;text-decoration:none;padding:7px 12px;border-radius:7px;font-size:.92rem;font-weight:600}
+ .topnav a:hover{background:#f4f4f1}
+ .topnav a.on{background:#0a7d33;color:#fff}
+ .topnav .sp{flex:1}
+ .topnav a.lang{border:1px solid #EAEAEA;color:#1f6c9f;font-size:.85rem}
+ .topnav a.lang.on{background:#0a7d33;color:#fff;border-color:#0a7d33}
+ /* Inside the desktop app the sidebar navigates and the app's own top bar
+    carries Tally status + reload + language, so the whole in-page nav is
+    hidden - no redundant strip on top of every page. */
+ .in-app .topnav{display:none}
+ .upbanner{background:#e1f3fe;border:1px solid #bfe2f7;color:#1f6c9f;border-radius:10px;padding:10px 14px;margin:0 0 14px;font-size:.92rem}
+ :focus-visible{outline:2px solid #0a7d33;outline-offset:2px}
+"""
 
 # The same five names as the desktop sidebar and the phone app. Analytics and
 # Team still have their pages; Team is reached from Today when a shop has it.
@@ -550,7 +503,7 @@ def _open_bill_rows(db, business_id: str) -> list:
     start = 0
     while True:
         resp = (db.table("bills")
-                .select("id, client_id, outstanding, due_date, invoice_date")
+                .select("client_id, outstanding, due_date, invoice_date")
                 .eq("business_id", business_id)
                 .in_("status", ["pending", "partial", "overdue"])
                 .range(start, start + 999).execute())
@@ -620,7 +573,7 @@ def _build_update_banner(db) -> str:
         strong = " <b>(zaroori update)</b>" if latest.get("mandatory") else ""
         return (f'<div class="upbanner">&#11014; Naya ASVA version <b>{latest["version"]}</b> '
                 f'aa gaya hai{note}.{strong} '
-                f'<a href="/download" style="color:var(--k-good);font-weight:800;text-decoration:underline">'
+                f'<a href="/download" style="color:#0a7d33;font-weight:800;text-decoration:underline">'
                 f'Update download karein &rarr;</a></div>')
     except Exception:
         return ""
@@ -635,12 +588,12 @@ def _subscription_line(biz: dict) -> str:
     status = subs.effective_status(exp)
     exp_fmt = str(exp)[:10]
     if status == "active":
-        return (f'<div style="color:var(--k-good);font-size:.85rem">'
+        return (f'<div style="color:#346538;font-size:.85rem">'
                 f'Subscription valid till <b>{exp_fmt}</b></div>')
     if status == "grace":
-        return ('<div style="color:var(--k-warn);font-size:.85rem"><b>Subscription expired.</b> '
+        return ('<div style="color:#956400;font-size:.85rem"><b>Subscription expired.</b> '
                 f'Renew now or reminders will stop (expired {exp_fmt}).</div>')
-    return ('<div style="color:var(--k-bad);font-size:.85rem"><b>Subscription suspended.</b> '
+    return ('<div style="color:#9f2f2d;font-size:.85rem"><b>Subscription suspended.</b> '
             'Reminders are OFF. Renew to resume instantly.</div>')
 
 
@@ -690,7 +643,6 @@ def admin_page(token: str = Query(...), lang: str = Query("english")):
         bills=lambda: _open_bill_rows(db, biz["id"]),
         used=lambda: _messages_used(db, biz["id"], _today().replace(day=1).isoformat()),
         banner=lambda: _update_banner(db),
-        held=lambda: promises.held_now(db, [biz["id"]]).get(biz["id"], set()),
     )
     synced_dt = got["synced"]
     synced_label = _fmt_ago(synced_dt)
@@ -715,25 +667,12 @@ def admin_page(token: str = Query(...), lang: str = Query("english")):
     clients.sort(key=lambda c: totals.get(c["id"], Decimal(0)), reverse=True)
     pick_banner_html = _pick_banner(db, biz, token, lang, clients, totals, overdue_days)
 
-    _days_word = {"english": "days", "hindi": "दिन"}.get(i18n.norm(lang), "din")
-    from app.services.batches import get_batches
-    batches = get_batches(biz)
-    batch_js = json.dumps([
-        {"name": b.get("name") or f"Batch {i + 1}",
-         "lbl": f'{"English" if b.get("lang") == "english" else "Hinglish"}, {int(b.get("hour") or 11):02d}:00'}
-        for i, b in enumerate(batches)]).replace("<", "\\u003c")
-
-    sent = _sent_points(db, biz["id"], [
-        _reached(biz, bills_by_client[c["id"]], int(c.get("credit_days") or 0), today, _client_anchor(c))
-        for c in clients
-        if bills_by_client.get(c["id"]) and c.get("whatsapp_number") and not c.get("excluded")])
-
     rows = []
     for c in clients:
         out = totals.get(c["id"], Decimal(0))
         out_str = f"₹{_inr_digits(out)}" if out else "-"
         od = overdue_days.get(c["id"], 0)
-        od_str = f"{od} {_days_word}" if od else "-"
+        od_str = f"{od} din" if od else "-"
         # Phone is a click-to-edit button: parties whose number was never stored
         # in Tally can have it added right here (India +91 applied on save).
         num_raw = c.get("whatsapp_number") or ""
@@ -775,32 +714,23 @@ def admin_page(token: str = Query(...), lang: str = Query("english")):
             rw = 9000
         else:
             rw = 99999
+        _xs = "border-radius:5px;padding:4px 9px;font-size:.85em;cursor:pointer"
         if is_excl:
             actions = (f'<button class="exclbtn" data-cid="{c["id"]}" data-party="{nm_attr}" '
-                       f'data-exclude="0">Bring back</button>')
+                       f'data-exclude="0" style="background:#eaf7ee;color:#0a7d33;border:1px solid #a9d8b8;{_xs}">'
+                       f'Bring back</button>')
         else:
             actions = (f'<button class="sendbtn" data-party="{nm_attr}">Send now</button> {pay_btn} '
                        f'<button class="exclbtn" data-cid="{c["id"]}" data-party="{nm_attr}" '
-                       f'data-exclude="1" title="Stop all reminders to this party">Don’t remind</button>')
-        cd_val = int(c.get("credit_days") or 0)
-        nx, kind = (_next_line(biz, cbills, cd_val, today, _client_anchor(c), sent)
-                   if cbills and num_raw and not is_excl else ("", ""))
-        if nx and c["id"] in got["held"]:
-            nx, kind = "Reminders are paused", ""
-        cb = int(c.get("reminder_batch") or 0)
-        cb = cb if 0 <= cb < len(batches) else 0
+                       f'data-exclude="1" title="Stop all reminders to this party" '
+                       f'style="background:#fbf3db;color:#8a6100;border:1px solid #e2c46a;{_xs}">Don’t remind</button>')
         rows.append(
             f'<tr data-name="{cname.lower()}" data-amt="{float(out)}" data-od="{od}" '
             f'data-rw="{rw}" data-src="{src}" data-home="{home}">'
             f'<td class="c-rem" data-label="Remind"><input type="checkbox" class="cb" value="{c["id"]}" aria-label="Send reminders to {nm_attr}" {checked}{" disabled" if is_excl else ""}></td>'
-            f'<td class="c-party"><a class="plink" href="/admin/party?token={token}&client_id={c["id"]}&lang={lang}">{cname}</a>'
-            f'<small class="nx {kind}">{"Agla reminder: " if kind == "date" else ""}{nx}</small><small class="noff">Reminders are off</small></td>'
-            f'<td class="amt r" data-label="Baaki">{out_str}</td>'
-            f'<td class="od r" data-label="Overdue">{od_str}</td>'
-            f'<td data-label="Batch"><button class="bchip" data-cid="{c["id"]}" data-b="{cb}" aria-haspopup="true" title="Change batch">'
-            f'<b class="bno b{cb % 5}">{cb + 1}</b><span>{_h(batches[cb].get("name") or f"Batch {cb + 1}")}</span></button></td>'
-            f'<td class="cdwrap r" data-label="Credit days"><input class="cdays" inputmode="numeric" maxlength="3" data-cid="{c["id"]}" '
-            f'value="{cd_val or ""}" placeholder="30" aria-label="Credit days for {nm_attr}"></td>'
+            f'<td class="c-party"><a class="plink" href="/admin/party?token={token}&client_id={c["id"]}&lang={lang}">{cname}</a></td>'
+            f'<td class="amt" data-label="Baaki">{out_str}</td>'
+            f'<td class="od" data-label="Overdue">{od_str}</td>'
             f'<td class="ph" data-label="WhatsApp">{phone}</td>'
             f'<td class="c-act" data-label="Actions">{actions}</td></tr>'
         )
@@ -852,23 +782,107 @@ def admin_page(token: str = Query(...), lang: str = Query("english")):
                     f'<b>{rec_label}</b> plan (₹{rec_price:,}/month) kaafi hai.</div>')
     else:
         rec_line = f'<div class="urec ok">Aapka {plan_label} plan sahi hai.</div>'
-    bar_color = "var(--k-bad)" if over_cap else "var(--k-good)"
+    bar_color = "#c0392b" if over_cap else "#0a7d33"
 
     html = f"""<!doctype html><html><head><meta charset="utf-8">
 <title>{biz['business_name']} - Parties</title>{_FAVICON}
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<style>{look.PARTIES}{look.HOLD}</style></head><body>
+<style>
+ body{{font-family:'SF Pro Display','Helvetica Neue',system-ui,sans-serif;margin:16px auto;max-width:1440px;padding:0 14px;background:#F7F6F3;color:#2F3437}}
+ h2{{margin:0 0 4px;letter-spacing:-0.02em}} .sub{{color:#787774;margin-bottom:12px;font-size:.95em}}
+ button{{font:inherit;padding:8px 14px;cursor:pointer;border:1px solid #EAEAEA;background:#fff;border-radius:8px;transition:background 150ms ease,transform 120ms ease-out}}
+ button:hover{{background:#f4f4f1}}
+ button:active{{transform:scale(.97)}}
+ #msg{{color:#0a7d33;font-weight:600;margin-left:6px}}
+ .bar{{position:sticky;top:0;background:#F7F6F3;padding:10px 0;display:flex;gap:8px;align-items:center;z-index:2;flex-wrap:wrap}}
+ input[type=search]{{flex:1;padding:9px 12px;font-size:1em;min-width:140px;border:1px solid #EAEAEA;border-radius:8px;background:#fff}}
+ #sort{{padding:9px;font-size:.95em;border:1px solid #EAEAEA;border-radius:8px;background:#fff}}
+ .tablewrap{{overflow-x:auto;-webkit-overflow-scrolling:touch;background:#fff;border:1px solid #EAEAEA;border-radius:12px}}
+ table{{border-collapse:collapse;width:100%;min-width:760px}}
+ td,th{{padding:9px 12px;border-bottom:1px solid #EAEAEA;text-align:left;font-size:.93em}}
+ th{{background:#fff;font-size:.82em;color:#787774;font-weight:600}}
+ tr:last-child td{{border-bottom:0}}
+ tbody tr:hover td,tr:hover td{{background:#f7faf7}}
+ input[type=checkbox].cb{{width:17px;height:17px;cursor:pointer}}
+ .amt{{text-align:right;font-variant-numeric:tabular-nums;font-weight:600}}
+ .od{{text-align:right;color:#9f2f2d;font-size:.9em;white-space:nowrap;font-variant-numeric:tabular-nums}}
+ .ph{{color:#787774;font-size:.9em}}
+ .nono{{color:#c0392b;font-size:.95em}}
+ .phbtn{{background:#eef3ec;border:1px solid #d7e3d7;border-radius:6px;padding:4px 9px;font-size:.9em;cursor:pointer;color:#0a5d28}}
+ .phbtn:hover{{background:#e1efe1}}
+ .phbtn.add{{background:#fdecea;border-color:#e6b3ac;color:#c0392b;font-weight:600}}
+ .row{{display:flex;align-items:center;gap:10px;margin:10px 0;flex-wrap:wrap}}
+ .hint{{color:#787774;font-size:.85em;margin-top:6px}}
+ .usage{{margin:12px 0;padding:14px 16px;border:1px solid #EAEAEA;border-radius:12px;background:#fff;font-size:.95em}}
+ .ubar{{height:8px;background:#EDEDEA;border-radius:5px;margin-top:6px;overflow:hidden}}
+ .ufill{{height:100%;background:#0a7d33}}
+ .urec{{margin-top:8px;font-size:.92em;color:#346538}}
+ .urec.warn{{color:#9f2f2d;font-weight:600}}
+ .urec.ok{{color:#346538}}
+ .umsg{{margin-top:4px;font-size:.8em;color:#b5b5b0}}
+ .count{{margin:10px 0 2px;font-size:1.02em;color:#2F3437}} .count b{{color:#0a7d33;font-variant-numeric:tabular-nums}}
+ .subtabs{{display:inline-flex;border:1px solid #EAEAEA;border-radius:8px;overflow:hidden;background:#fff;margin:14px 0 6px}}
+ .subtabs button{{border:0;border-radius:0;background:#fff;padding:9px 18px;font-weight:600;color:#787774}}
+ .subtabs button+button{{border-left:1px solid #EAEAEA}}
+ .subtabs button.on{{background:#0a7d33;color:#fff}}
+ .addparty{{margin:8px 0 6px;border:1px solid #0a7d33;background:#eef7ef;color:#0a7d33;font-weight:600;border-radius:8px;padding:8px 14px;cursor:pointer}}
+ .addparty:hover{{background:#e1f0e3}}
+ .more{{position:relative;display:inline-block}}
+ .more summary{{list-style:none;cursor:pointer;padding:9px 14px;border:1px solid #EAEAEA;border-radius:8px;background:#fff;font-weight:600;color:#555}}
+ .more summary::-webkit-details-marker{{display:none}}
+ .more[open] summary{{background:#f4f4f1}}
+ .more .menu{{position:absolute;right:0;top:calc(100% + 6px);z-index:5;background:#fff;border:1px solid #EAEAEA;border-radius:10px;box-shadow:0 8px 24px rgba(0,0,0,.12);padding:6px;min-width:250px}}
+ .more .menu button{{display:block;width:100%;text-align:left;border:0;background:#fff;padding:10px 12px}}
+ .more .menu button:hover{{background:#f4f9f4}}
+ .sendbtn{{padding:5px 10px;font-size:.85em;border:1px solid #0a7d33;color:#0a7d33;background:#fff}}
+ .sendbtn:disabled{{opacity:.5;cursor:default}}
+ .paybtn{{padding:5px 10px;font-size:.85em;border:1px solid #7d5a0a;color:#7d5a0a;background:#fff}}
+ .paybtn:disabled{{opacity:.5;cursor:default}}
+ .nbills{{display:inline-block;padding:5px 10px;font-size:.85em;border:1px solid #1f6c9f;color:#1f6c9f;background:#fff;border-radius:8px;text-decoration:none;white-space:nowrap}}
+ .nbills:hover{{background:#e1f3fe}}
+ .plink{{color:#1f6c9f;text-decoration:none;font-weight:600}}
+ .plink:hover{{text-decoration:underline}}
+ .modal{{position:fixed;inset:0;background:rgba(0,0,0,.45);display:none;align-items:center;justify-content:center;z-index:9}}
+ .modal.show{{display:flex}}
+ .modalbox{{background:#fff;max-width:420px;width:90%;border-radius:14px;padding:18px 20px}}
+ .modalbox h3{{margin:0 0 10px}}
+ .msgprev{{white-space:pre-wrap;background:#f6f6f4;border:1px solid #EAEAEA;border-radius:8px;padding:12px;font-size:.95em;line-height:1.5;max-height:50vh;overflow:auto}}
+ .catchband{{display:none;background:#fbf3db;border:1px solid #f0dfa8;color:#956400;border-radius:12px;padding:12px 16px;margin:0 0 14px;font-size:.95em;line-height:1.7}}
+ .cbsend{{background:#0a7d33;color:#fff;border:0;margin-left:10px;padding:7px 16px}}
+ .cbsend:hover{{background:#086b2b}}
+ .cbskip{{margin-left:8px;padding:7px 14px}}
+ .skipbtn{{padding:2px 9px;font-size:.8em;margin-left:6px}}
+ /* P2: on a narrow window (small shop laptop / phone browser) the 9-column table
+    would push WhatsApp + Actions off-screen behind a scrollbar the owner never
+    finds. Below 760px each row becomes a self-contained CARD - name on top, every
+    field labelled, the WhatsApp + Actions always visible. No horizontal scroll. */
+ @media (max-width:760px){{
+   #ptable{{min-width:0;display:block}}
+   #ptable tr:not([data-name]){{display:none}}      /* the header row */
+   #ptable tr[data-name]{{display:block;border:1px solid #EAEAEA;border-radius:12px;background:#fff;margin:10px 0;padding:6px 14px}}
+   #ptable td{{display:flex;align-items:center;justify-content:space-between;gap:14px;border:0;border-bottom:1px solid #F2F1EE;padding:9px 0;text-align:right;font-size:.95em}}
+   #ptable tr[data-name] td:last-child{{border-bottom:0}}
+   #ptable td::before{{content:attr(data-label);color:#787774;font-size:.85em;font-weight:600;text-align:left;flex:0 0 auto}}
+   #ptable td.c-party{{justify-content:flex-start;font-size:1.08em;font-weight:700;padding:4px 0 10px}}
+   #ptable td.c-party::before{{display:none}}
+   #ptable td.c-party .plink{{color:#2F3437}}
+   #ptable td.c-rem{{flex-direction:row-reverse;justify-content:flex-end;gap:10px}}
+   #ptable td.c-act{{flex-wrap:wrap;justify-content:flex-start;gap:8px}}
+   #ptable td.c-act::before{{flex-basis:100%}}
+   .bar{{position:static}}
+ }}
+{_NAV_CSS}
+</style></head><body>
 {_topnav(token, lang, "dashboard", biz=biz)}
 <div id="srvbanner">{pick_banner_html or update_banner_html}</div>
 <div class="catchband" id="catchband"></div>
-<div class="phead">
- <div><h2>{biz['business_name']}</h2>
-  <div class="big">&#8377;{_inr_digits(total_out)}</div>
-  <div class="count">outstanding &middot; <b>{owing_n:,}</b> of <b>{parties_n:,}</b> parties owe you now</div></div>
- <div class="sub">Tick a party to send it reminders. Ticks, batch and credit days save at once.{_subscription_line(biz)}</div>
-</div>
+<h2>{biz['business_name']}</h2>
+<div class="sub">Tick a party to send it reminders. It saves at once. Time and holidays: <b>Reminders</b>.</div>
+{_subscription_line(biz)}
 
-<div id="todaycard"></div>
+<div class="count"><b>{parties_n:,}</b> parties &middot; <b>{owing_n:,}</b> owe money now &middot; <b>&#8377;{_inr_digits(total_out)}</b> outstanding</div>
+
+<div id="todaycard" style="display:none;margin:10px 0 6px;border:1px solid #EAEAEA;border-radius:10px;padding:12px 14px;background:#fbfbfa"></div>
 
 <div class="subtabs">
  <button class="on" data-sub="tally">Tally bills ({tally_n:,})</button>
@@ -892,13 +906,10 @@ def admin_page(token: str = Query(...), lang: str = Query("english")):
  </div></details>
  <span id="msg" role="status"></span>
 </div>
-<div class="bpop" id="bpop"><div class="bpophd" id="bpophd"></div><div id="bpoplist"></div>
- <a href="/admin/reminders?token={token}&lang={lang}#batches">Add or change batches</a></div>
 <div class="tablewrap">
-<table id="ptable"><tr><th class="c-rem"><span class="cbhead" title="Remind">&#10003;</span></th><th>Party</th><th class="r">Baaki</th><th class="r">Overdue</th><th>Batch<button class="bhead" title="Put every party shown below into one batch">set for all shown</button></th><th class="r">Credit days</th><th>WhatsApp</th><th></th></tr>
+<table id="ptable"><tr><th>Remind</th><th>Party</th><th>Baaki</th><th>Overdue</th><th>WhatsApp</th><th>Actions</th></tr>
 {''.join(rows)}
 </table>
-<div id="noneshown" class="none" hidden></div>
 </div>
 
 <div class="modal" id="duemodal" onclick="if(event.target===this)this.classList.remove('show')">
@@ -913,13 +924,15 @@ def admin_page(token: str = Query(...), lang: str = Query("english")):
   <div class="modalbox">
     <h3>Add a customer not in Tally</h3>
     <div class="hint" style="margin:0 0 6px">A customer you track in ASVA only. Same reminders and payment handling.</div>
-    <label>Party name</label>
-    <input id="nb_name" type="text" maxlength="120" placeholder="Ramesh Traders">
-    <label>WhatsApp number (10 digits, optional)</label>
-    <input id="nb_phone" type="text" inputmode="numeric" placeholder="9876543210">
-    <div class="mbtns">
+    <label style="font-weight:600;display:block;margin:10px 0 5px">Party name</label>
+    <input id="nb_name" type="text" maxlength="120" placeholder="Ramesh Traders"
+      style="width:100%;padding:11px 12px;font-size:1em;border:1px solid #EAEAEA;border-radius:8px;box-sizing:border-box">
+    <label style="font-weight:600;display:block;margin:12px 0 5px">WhatsApp number (10 digits, optional)</label>
+    <input id="nb_phone" type="text" inputmode="numeric" placeholder="9876543210"
+      style="width:100%;padding:11px 12px;font-size:1em;border:1px solid #EAEAEA;border-radius:8px;box-sizing:border-box">
+    <div style="margin-top:18px;text-align:right">
       <button onclick="document.getElementById('newpartymodal').classList.remove('show')">Cancel</button>
-      <button id="nb_save" class="primary">Create</button>
+      <button id="nb_save" style="background:#0a7d33;color:#fff;border:0">Create</button>
     </div>
   </div>
 </div>
@@ -927,12 +940,13 @@ def admin_page(token: str = Query(...), lang: str = Query("english")):
 <div class="modal" id="paymodal" onclick="if(event.target===this)this.classList.remove('show')">
   <div class="modalbox">
     <h3>Record payment</h3>
-    <div id="payparty" class="mwho"></div>
-    <label>Amount received (Rs)</label>
-    <input id="payamt" type="text" inputmode="numeric" placeholder="10000">
-    <div class="mbtns">
+    <div id="payparty" style="font-weight:700;margin-bottom:10px"></div>
+    <label style="font-weight:600;display:block;margin-bottom:5px">Amount received (Rs)</label>
+    <input id="payamt" type="text" inputmode="numeric" placeholder="10000"
+      style="width:100%;padding:11px 12px;font-size:1em;border:1px solid #EAEAEA;border-radius:8px;box-sizing:border-box">
+    <div style="margin-top:18px;text-align:right">
       <button onclick="document.getElementById('paymodal').classList.remove('show')">Cancel</button>
-      <button id="paysave" class="primary">Save</button>
+      <button id="paysave" style="background:#0a7d33;color:#fff;border:0">Save</button>
     </div>
   </div>
 </div>
@@ -940,13 +954,14 @@ def admin_page(token: str = Query(...), lang: str = Query("english")):
 <div class="modal" id="nummodal" onclick="if(event.target===this)this.classList.remove('show')">
   <div class="modalbox">
     <h3>Customer WhatsApp number</h3>
-    <div id="numparty" class="mwho"></div>
-    <label>10-digit mobile number</label>
-    <input id="numinput" type="text" inputmode="numeric" maxlength="14" placeholder="9876543210">
-    <div style="margin-top:8px;font-size:.82em;color:var(--k-ink-2)">Just type the number. +91 is added automatically. No spaces or +.</div>
-    <div class="mbtns">
+    <div id="numparty" style="font-weight:700;margin-bottom:10px"></div>
+    <label style="font-weight:600;display:block;margin-bottom:5px">10-digit mobile number</label>
+    <input id="numinput" type="text" inputmode="numeric" maxlength="14" placeholder="9876543210"
+      style="width:100%;padding:11px 12px;font-size:1em;border:1px solid #EAEAEA;border-radius:8px;box-sizing:border-box">
+    <div style="margin-top:8px;font-size:.82em;color:#787774">Just type the number. +91 is added automatically. No spaces or +.</div>
+    <div style="margin-top:18px;text-align:right">
       <button onclick="document.getElementById('nummodal').classList.remove('show')">Cancel</button>
-      <button id="numsave" class="primary">Save</button>
+      <button id="numsave" style="background:#0a7d33;color:#fff;border:0">Save</button>
     </div>
   </div>
 </div>
@@ -954,12 +969,12 @@ def admin_page(token: str = Query(...), lang: str = Query("english")):
 <div class="modal" id="importnummodal" onclick="if(event.target===this)this.classList.remove('show')">
   <div class="modalbox">
     <h3>Import numbers from your phone</h3>
-    <div style="font-size:.85em;color:var(--k-ink-2);margin-bottom:8px">Paste your contacts (name and number, one per line), or paste a contact file (.vcf) you shared from your phone. ASVA matches each to a Tally party and fills the ones missing a number. Numbers you already have are never changed.</div>
-    <textarea id="imp_text" rows="8" placeholder="Ramesh Traders  9876543210&#10;Anand Electricals, 9876500002"></textarea>
+    <div style="font-size:.85em;color:#787774;margin-bottom:8px">Paste your contacts (name and number, one per line), or paste a contact file (.vcf) you shared from your phone. ASVA matches each to a Tally party and fills the ones missing a number. Numbers you already have are never changed.</div>
+    <textarea id="imp_text" rows="8" placeholder="Ramesh Traders  9876543210&#10;Anand Electricals, 9876500002" style="width:100%;padding:11px 12px;font-size:.95em;border:1px solid #EAEAEA;border-radius:8px;box-sizing:border-box"></textarea>
     <div id="imp_result" style="margin-top:10px;font-size:.88em;line-height:1.5"></div>
-    <div class="mbtns">
+    <div style="margin-top:16px;text-align:right">
       <button onclick="document.getElementById('importnummodal').classList.remove('show')">Close</button>
-      <button id="imp_go" class="primary">Fill numbers</button>
+      <button id="imp_go" style="background:#0a7d33;color:#fff;border:0">Fill numbers</button>
     </div>
   </div>
 </div>
@@ -1007,7 +1022,7 @@ function _searchActive() {{
   return !!(q && (q.value || document.activeElement === q));
 }}
 function updateBusy() {{
-  try {{ window.__ASVA_DIRTY__ = _searchActive() || _asvaBusy() || !!document.querySelector('.modal.show,.bpop.show'); }} catch (e) {{}}
+  try {{ window.__ASVA_DIRTY__ = _searchActive() || _asvaBusy(); }} catch (e) {{}}
 }}
 setInterval(async () => {{
   try {{
@@ -1020,29 +1035,14 @@ setInterval(async () => {{
 let SRC = 'tally';   // Dashboard opens on Tally bills
 let OWING_ONLY = false;   // "A to Z (owing only)" hides parties with nothing due
 function applyFilter() {{
-  const q = document.getElementById('q').value.trim().toLowerCase();
-  let shown = 0, elsewhere = '';
+  const q = document.getElementById('q').value.toLowerCase();
   document.querySelectorAll('tr[data-name]').forEach(r => {{
     const okq = r.dataset.name.includes(q);
     const oks = SRC === 'all' || r.dataset.src === SRC;
     const okOwe = !OWING_ONLY || parseFloat(r.dataset.amt || '0') > 0;
     r.style.display = (okq && oks && okOwe) ? '' : 'none';
-    if (okq && oks && okOwe) shown++;
-    else if (okq && q && r.dataset.src !== SRC) elsewhere = r.dataset.src;
   }});
-  const none = document.getElementById('noneshown'); none.hidden = shown > 0;
-  if (!shown) {{
-    const tab = elsewhere && document.querySelector('.subtabs button[data-sub="' + elsewhere + '"]');
-    none.textContent = q ? 'No party matches this search here.' : 'No parties here.';
-    if (tab) {{
-      const b = document.createElement('button'); b.textContent = 'Look in ' + tab.textContent.replace(/ \\(.*/, '');
-      b.onclick = () => tab.click(); none.append(' ', b);
-    }}
-  }}
 }}
-document.addEventListener('keydown', e => {{
-  if (e.key === '/' && !_asvaBusy()) {{ e.preventDefault(); document.getElementById('q').focus(); }}
-}});
 document.getElementById('q').addEventListener('input', () => {{ applyFilter(); updateBusy(); }});
 document.getElementById('q').addEventListener('focus', updateBusy);
 document.getElementById('q').addEventListener('blur', updateBusy);
@@ -1062,101 +1062,6 @@ async function saveTick(cb) {{
   setTimeout(() => {{ if (msg.textContent.indexOf('Could not') < 0) msg.textContent = ''; }}, 2500);
 }}
 document.querySelectorAll('.cb').forEach(c => c.addEventListener('change', () => saveTick(c)));
-// What ASVA will do next for a party, as the server works it out after a change.
-function paintNext(el, d) {{
-  const tr = el.closest('tr'), nx = tr.querySelector('.nx'), od = tr.querySelector('.od');
-  if (d.next === undefined) return;
-  nx.textContent = tr.querySelector('.phbtn.add') ? '' : (d.kind === 'date' ? 'Agla reminder: ' : '') + d.next; nx.className = 'nx ' + d.kind;
-  tr.dataset.od = d.overdue; od.textContent = d.overdue ? d.overdue + ' {_days_word}' : '-';
-}}
-function say(t) {{
-  const msg = document.getElementById('msg'); msg.textContent = t;
-  setTimeout(() => {{ if (msg.textContent === t && t.indexOf('Could not') < 0) msg.textContent = ''; }}, 3000);
-}}
-async function postJson(url, body) {{
-  const r = await fetch(url, {{method:'POST', headers:{{'Content-Type':'application/json'}},
-    body: JSON.stringify(Object.assign({{token: TOKEN}}, body))}});
-  if (!r.ok) throw new Error('http ' + r.status);
-  return r.json();
-}}
-
-// ── Credit days: type the number, leave the box, it is saved ───────────
-document.querySelectorAll('.cdays').forEach(inp => {{
-  inp.dataset.was = inp.value;
-  inp.addEventListener('focus', () => inp.select());
-  inp.addEventListener('keydown', e => {{
-    if (e.key === 'Enter') inp.blur();
-    if (e.key === 'Escape') {{ inp.value = inp.dataset.was; inp.blur(); }}
-  }});
-  inp.addEventListener('change', async () => {{
-    if (inp.value === inp.dataset.was) return;
-    const days = Number(inp.value.trim());
-    if (!Number.isInteger(days) || days < 1 || days > 730) {{
-      inp.classList.add('bad'); inp.value = inp.dataset.was;
-      say('Credit days 1 se 730 ke beech likhein.');
-      setTimeout(() => inp.classList.remove('bad'), 3000); return;
-    }}
-    inp.disabled = true;
-    try {{
-      paintNext(inp, await postJson('/admin/set-credit-days', {{client_id: inp.dataset.cid, days: days}}));
-      inp.dataset.was = String(days); inp.value = days; say('Credit days saved');
-    }} catch (e) {{ inp.value = inp.dataset.was; say('Could not save. Check your connection and try again.'); }}
-    inp.disabled = false;
-  }});
-}});
-
-// ── Batch: one list, two uses. A party's own batch opens it for that party;
-// the column head opens it for every party shown, so search and tabs choose who.
-function esc(s) {{ return String(s==null?'':s).replace(/[&<>]/g, m => ({{'&':'&amp;','<':'&lt;','>':'&gt;'}}[m])); }}
-const BATCHES = {batch_js};
-let BPOP_CHIPS = [], BPOP_FROM = null;
-function shownChips() {{
-  return [...document.querySelectorAll('#ptable tr[data-name]')].filter(r => r.style.display !== 'none').map(r => r.querySelector('.bchip'));
-}}
-function openBatchPop(chips, from) {{
-  BPOP_CHIPS = chips; BPOP_FROM = from;
-  const pop = document.getElementById('bpop'), one = from.classList.contains('bchip');
-  document.getElementById('bpophd').textContent = one ? 'Batch for this party' : 'Put all ' + chips.length + ' parties shown into';
-  document.getElementById('bpoplist').innerHTML = BATCHES.map((b, i) =>
-    '<button class="bpopitem' + (one && Number(from.dataset.b) === i ? ' cur' : '') + '" data-i="' + i + '"><b class="bno b' + (i % 5) + '">' + (i + 1) +
-    '</b><span>' + esc(b.name) + '<span class="bl">' + esc(b.lbl) + '</span></span></button>').join('');
-  document.querySelectorAll('.bpopitem').forEach(it => it.onclick = () => pickBatch(Number(it.dataset.i)));
-  pop.classList.add('show');
-  const r = from.getBoundingClientRect(), up = r.bottom + pop.offsetHeight + 12 > innerHeight && r.top > pop.offsetHeight + 12;
-  pop.style.left = Math.max(8, Math.min(r.left, document.documentElement.clientWidth - pop.offsetWidth - 10)) + scrollX + 'px';
-  pop.style.top = (up ? r.top - pop.offsetHeight - 6 : r.bottom + 6) + scrollY + 'px';
-  (pop.querySelector('.bpopitem.cur') || pop.querySelector('.bpopitem')).focus();
-}}
-function closeBatchPop() {{ document.getElementById('bpop').classList.remove('show'); }}
-document.addEventListener('click', e => {{ if (!e.target.closest('.bpop,.bchip,.bhead')) closeBatchPop(); }});
-document.addEventListener('keydown', e => {{
-  const pop = document.getElementById('bpop');
-  if (!pop.classList.contains('show')) return;
-  if (e.key === 'Escape') {{ closeBatchPop(); BPOP_FROM.focus(); }}
-  if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {{
-    e.preventDefault();
-    const its = [...pop.querySelectorAll('.bpopitem')], n = its.indexOf(document.activeElement) + (e.key === 'ArrowDown' ? 1 : -1);
-    its[(n + its.length) % its.length].focus();
-  }}
-}});
-async function pickBatch(i) {{
-  const chips = BPOP_CHIPS, one = BPOP_FROM.classList.contains('bchip');
-  closeBatchPop(); BPOP_FROM.focus();
-  if (!chips.length || (one && Number(chips[0].dataset.b) === i)) return;
-  if (!one && !confirm('Put all ' + chips.length + ' parties shown into batch ' + (i + 1) + ' (' + BATCHES[i].name + ')?\\n\\nTheir reminders start counting again from today, so overdue parties get one today.')) return;
-  chips.forEach(c => c.classList.add('saving'));
-  try {{
-    const d = await postJson('/admin/assign-batch', {{client_ids: chips.map(c => c.dataset.cid), batch: i}});
-    if (!one) {{ location.reload(); return; }}
-    chips[0].dataset.b = i;
-    chips[0].innerHTML = '<b class="bno b' + (i % 5) + '">' + (i + 1) + '</b><span>' + esc(BATCHES[i].name) + '</span>';
-    paintNext(chips[0], d); say('Batch saved');
-  }} catch (e) {{ say('Could not save. Check your connection and try again.'); }}
-  chips.forEach(c => c.classList.remove('saving'));
-}}
-document.querySelectorAll('.bchip').forEach(c => c.onclick = () => openBatchPop([c], c));
-document.querySelector('.bhead').onclick = e => openBatchPop(shownChips(), e.currentTarget);
-
 function sortRows() {{
   const key = document.getElementById('sort').value;
   OWING_ONLY = (key === 'name_owe');   // this option also filters to debtors
@@ -1341,14 +1246,14 @@ async function buildToday() {{
   // A setup problem outranks everything: the shop is online but importing
   // nothing, so "All clear" would be a lie.
   if (SETUP_PROBLEM) {{
-    el.innerHTML = '<div style="font-weight:700;margin-bottom:6px;color:var(--k-bad)">ASVA cannot read your customers</div>'
+    el.innerHTML = '<div style="font-weight:700;margin-bottom:6px;color:#9F2F2D">ASVA cannot read your customers</div>'
       + '<div style="line-height:1.6">' + SETUP_PROBLEM + '</div>'
-      + '<div style="margin-top:10px;color:var(--k-ink-2)">Nothing has been changed in Tally. Send this message to ASVA support and we will fix the setup.</div>';
+      + '<div style="margin-top:10px;color:#787774">Nothing has been changed in Tally. Send this message to ASVA support and we will fix the setup.</div>';
     BIG_PROBLEM = true; onlyBanner('todaycard');
     return;
   }}
   if (!rows.length && !HAS_PARTIES) {{
-    el.innerHTML = '<div style="font-weight:700;margin-bottom:6px;color:var(--k-bad)">No customers imported yet</div>'
+    el.innerHTML = '<div style="font-weight:700;margin-bottom:6px;color:#9F2F2D">No customers imported yet</div>'
       + '<div style="line-height:1.6">ASVA has not received a single customer from Tally, so there is nothing to chase. '
       + 'Open Tally, keep your company loaded, then press <b>Get latest from Tally</b>.</div>';
     BIG_PROBLEM = true; onlyBanner('todaycard');
@@ -1530,7 +1435,7 @@ function renderBatches(){
   var listEl = document.getElementById('batchlist');
   var headerHtml = '<div class="batch-headers">'
     +'<div class="hcol-num">#</div>'
-    +'<div class="hcol-name">Batch name</div>'
+    +'<div class="hcol-name">Group name</div>'
     +'<div class="hcol-lang">Language</div>'
     +'<div class="hcol-upi">Payment account</div>'
     +'<div class="hcol-time">Send time</div>'
@@ -1561,7 +1466,7 @@ function collectBatches(){
       disc:parseFloat(r.querySelector('.bdisc').value)||0};
   });
 }
-function addBatch(){ if(BATCHES.length>=5){return;} BATCHES=collectBatches(); var dh=(BATCHES[0]&&BATCHES[0].hour!=null)?BATCHES[0].hour:11; BATCHES.push({name:'Batch '+(BATCHES.length+1),lang:'english',upi:'',hour:dh,disc:0}); renderBatches(); }
+function addBatch(){ if(BATCHES.length>=5){return;} BATCHES=collectBatches(); var dh=(BATCHES[0]&&BATCHES[0].hour!=null)?BATCHES[0].hour:11; BATCHES.push({name:'Group '+(BATCHES.length+1),lang:'english',upi:'',hour:dh,disc:0}); renderBatches(); }
 removeBatch = function(i){ BATCHES=collectBatches(); BATCHES.splice(i,1); renderBatches(); }
 function saveBatches(msgId){
   var msg=document.getElementById(msgId||'batchmsg'); msg.textContent='Saving...';
@@ -1594,13 +1499,114 @@ renderBatches=function(){ _render0(); syncSimple(); };
 ['stime','slang'].forEach(function(id){ document.getElementById(id).addEventListener('change', function(){
   var e=row0(id==='stime'?'btime':'blang'); if(e) e.value=this.value; }); });
 renderBatches();
-if (location.hash === '#batches') document.getElementById('batches').open = true;
 """
 
     html = f"""<!doctype html><html><head><meta charset="utf-8">
 <title>{biz['business_name']} - Reminders</title>{_FAVICON}
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<style>{look.REMINDERS}{look.HOLD}</style></head><body>
+<style>
+ body{{font-family:'SF Pro Display','Helvetica Neue',system-ui,sans-serif;margin:0;background:#F7F6F3;color:#2F3437}}
+ .wrap{{max-width:980px;margin:0 auto;padding:20px 16px}}
+ h2{{margin:0 0 4px}} .sub{{color:#787774;margin-bottom:16px;font-size:.95em}}
+ .card{{margin:14px 0;padding:20px;border:1px solid #EAEAEA;border-radius:12px;background:#fff}}
+ .card h3{{margin:0 0 14px;font-size:1.05rem}}
+ .row{{display:flex;align-items:center;gap:12px;margin:12px 0;flex-wrap:wrap}}
+ .row>label{{min-width:150px;font-weight:600}}
+ button{{font:inherit;cursor:pointer;transition:background 150ms ease,transform 120ms ease-out}}
+ button:active{{transform:scale(.97)}}
+ input,select{{padding:8px;font-size:1em;border:1px solid #ddd;border-radius:6px}}
+ #setmsg{{color:#0a7d33;font-weight:600;margin-left:8px}}
+ #savehol{{background:#0a7d33;color:#fff;border:0;border-radius:8px;padding:9px 18px;font-size:1em}}
+ .btn2{{background:#fff;border:1px solid #EAEAEA;border-radius:8px;padding:9px 16px;font-size:.95em}}
+ .btn2:hover{{background:#f4f4f1}}
+ .calwrap{{max-width:340px}}
+ .calhead{{display:flex;align-items:center;justify-content:space-between;margin:4px 0 14px}}
+ .calhead button{{background:#fff;border:1px solid #ddd;border-radius:6px;padding:4px 12px;font-size:1em;color:#555;cursor:pointer}}
+ .calhead span{{font-size:1.5rem;font-weight:700;color:#1f6c9f;flex:1;text-align:center}}
+ .calgrid{{display:grid;grid-template-columns:repeat(7,1fr)}}
+ .dow{{text-align:center;font-size:.82em;color:#787774;font-weight:600;padding-bottom:8px}}
+ .calrule{{grid-column:1/-1;border-bottom:1px solid #e2e2e0;margin-bottom:8px}}
+ .day{{text-align:center;padding:9px 0;border-radius:50%;cursor:pointer;font-size:.95em}}
+ .day:hover{{background:#eef3ef}}
+ .day.today{{box-shadow:inset 0 0 0 2px #0a7d33;color:#0a7d33;font-weight:700}}
+ .day.hol{{background:#e23b2d;color:#fff;font-weight:700}}
+ .day.hol:hover{{background:#c92f22}}
+ .day.past{{color:#ccc;cursor:default}}
+ .day.past:hover{{background:transparent}}
+ .day.blank{{cursor:default}}
+ .day.blank:hover{{background:transparent}}
+ .holist{{margin-top:14px;font-size:.9em;color:#787774;max-width:340px}}
+ .holchip{{display:inline-block;background:#fdebec;color:#9f2f2d;border-radius:6px;padding:3px 9px;margin:4px 5px 0 0}}
+ .hint{{color:#787774;font-size:.85em;margin-top:6px}}
+ .modal{{position:fixed;inset:0;background:rgba(0,0,0,.45);display:none;align-items:center;justify-content:center;z-index:9}}
+ .modal.show{{display:flex}}
+ .modalbox{{background:#fff;max-width:420px;width:90%;border-radius:14px;padding:18px 20px}}
+ .msgprev{{white-space:pre-wrap;background:#f6f6f4;border:1px solid #eee;border-radius:8px;padding:12px;font-size:.95em;line-height:1.5;max-height:50vh;overflow:auto}}
+  /* On a narrow phone screen the fixed-width columns scroll sideways inside
+     the list instead of squashing or spilling off the page. */
+  #batchlist {{ overflow-x: auto; -webkit-overflow-scrolling: touch; }}
+  .batch-headers, .brow {{ min-width: 640px; }}
+  .batch-headers {{
+    display: flex;
+    gap: 10px;
+    padding: 0 12px 6px;
+    font-weight: 600;
+    font-size: 0.85em;
+    color: #787774;
+    border-bottom: 1px solid #EAEAEA;
+    margin-bottom: 8px;
+  }}
+  .hcol-num {{ width: 24px; flex-shrink: 0; }}
+  .hcol-name {{ flex: 1; min-width: 120px; }}
+  .hcol-lang {{ width: 100px; }}
+  .hcol-upi {{ width: 160px; }}
+  .hcol-time {{ width: 100px; }}
+  .hcol-disc {{ width: 90px; }}
+  .hcol-acts {{ width: 130px; text-align: right; }}
+
+  .brow {{
+    display: flex;
+    gap: 10px;
+    align-items: center;
+    padding: 10px 12px;
+    border: 1px solid #EAEAEA;
+    border-radius: 8px;
+    background: #fff;
+    margin-bottom: 8px;
+  }}
+  .bnum {{
+    width: 24px;
+    height: 24px;
+    line-height: 24px;
+    text-align: center;
+    border-radius: 50%;
+    background: #294d38;
+    color: #fff;
+    font-weight: 700;
+    font-size: .8rem;
+    flex-shrink: 0;
+  }}
+  .bname {{ flex: 1; min-width: 120px; }}
+  .blang {{ width: 100px; }}
+  .bupi {{ width: 160px; }}
+  .btime {{ width: 100px; }}
+  .bdisc-wrap {{ display: inline-flex; align-items: center; gap: 4px; width: 90px; }}
+  .bdisc {{ width: 60px; }}
+  .pct {{ color: #787774; font-size: .85em; }}
+  .bacts {{ width: 130px; display: inline-flex; gap: 6px; justify-content: flex-end; }}
+  .brm {{ border: 1px solid #EAEAEA; background: #fff; border-radius: 6px; padding: 7px 10px; color: #c0392b; font-weight: 700; cursor: pointer; }}
+  .brm:hover {{ background: #fdebec; }}
+  .bprev {{ padding: 7px 12px; }}
+
+  #savebatch,#savesimple{{background:#0a7d33;color:#fff;border:0;border-radius:6px;padding:9px 18px;font-size:1em}}
+  #simplemsg{{color:#0a7d33;font-weight:600}}
+  details.adv>summary{{cursor:pointer;font-weight:600;font-size:1.05rem}}
+  #batchmsg{{color:#0a7d33;font-weight:600}}
+  .guide{{background:#f4f9fd;border-left:3px solid #bfe2f7;border-radius:0 8px 8px 0;padding:9px 14px;margin:0 0 14px;font-size:.88em;line-height:1.6;color:#4a6b82}}
+  details.guide summary{{cursor:pointer;font-weight:600;outline:none}}
+  details.guide[open] summary{{margin-bottom:6px}}
+{_NAV_CSS}
+ </style></head><body>
  <div class="wrap">
  {_topnav(token, lang, "reminders", biz=biz)}
  <h2>Reminders</h2>
@@ -1618,13 +1624,13 @@ if (location.hash === '#batches') document.getElementById('batches').open = true
 Ek party = EK message: saare bills jodkar, total + QR ke saath.</details>
  </div>
 
- <details class="card adv" id="batches">
-  <summary>Batches</summary>
-  <div class="hint" style="margin:10px 0 12px">A batch gives some customers a different time, language, payment account or early-pay discount. Batch 1 is everyone not put in another batch. Choose each party's batch on the Parties list.</div>
+ <details class="card adv">
+  <summary>Advanced</summary>
+  <div class="hint" style="margin:10px 0 12px">Groups give some customers a different time, language, payment account or early-pay discount. Group 1 is everyone not put in another group. Change a party's group on its page.</div>
   <div id="batchlist"></div>
   <div style="margin-top:14px;display:flex;gap:10px;align-items:center;flex-wrap:wrap">
-    <button type="button" class="btn2" onclick="addBatch()">+ Add batch</button>
-    <button id="savebatch" onclick="saveBatches()">Save batches</button>
+    <button type="button" class="btn2" onclick="addBatch()">+ Add group</button>
+    <button id="savebatch" onclick="saveBatches()">Save groups</button>
     <span id="batchmsg" role="status"></span>
   </div>
  </details>
@@ -2203,8 +2209,7 @@ def admin_assign_batch(payload: AssignBatchPayload):
     for chunk in _chunked(ids, 100):
         db.table("clients").update(
             {"reminder_batch": b, "reminder_anchor": today}).in_("id", chunk).execute()
-    return {"ok": True, "assigned": len(ids), "batch": b,
-            **(_row_status(db, biz, ids[0]) if len(ids) == 1 else {})}
+    return {"ok": True, "assigned": len(ids), "batch": b}
 
 
 class SettingsPayload(BaseModel):
@@ -2785,7 +2790,7 @@ def admin_set_credit_days(payload: CreditDaysPayload):
             updated += 1
         except (TypeError, ValueError):
             continue
-    return {"ok": True, "days": days, "bills_updated": updated, **_row_status(db, biz, payload.client_id)}
+    return {"ok": True, "days": days, "bills_updated": updated}
 
 
 # ── Non-Tally bill management (add / edit / delete) ───────────────────
@@ -3405,7 +3410,7 @@ def admin_party(token: str = Query(...), client_id: str = Query(...), lang: str 
         mr = (db.table("messages")
               .select("bill_id, reminder_day, created_at, delivery_status")
               .eq("business_id", biz["id"]).eq("client_id", client_id)
-              .eq("type", "reminder").neq("delivery_status", "failed").limit(500).execute())
+              .eq("type", "reminder").limit(500).execute())
         for m in mr.data or []:
             sent_map[(m.get("bill_id"), m.get("reminder_day"))] = m
     except Exception:
@@ -3460,7 +3465,7 @@ def admin_party(token: str = Query(...), client_id: str = Query(...), lang: str 
         src_tag = ""
         acts = ""
         if non_tally:
-            src_tag = (' <span class="tag" style="background:var(--k-paper-2);color:var(--k-ink)">'
+            src_tag = (' <span class="tag" style="background:#e1f3fe;color:#1f6c9f">'
                        + ("photo" if b.get("source") == "photo" else "WhatsApp") + "</span>")
             acts = (
                 f'<button class="ntbtn" data-id="{b["id"]}" data-amt="{float(b.get("amount") or 0)}"'
@@ -3565,7 +3570,7 @@ def admin_party(token: str = Query(...), client_id: str = Query(...), lang: str 
     # FORWARD from today. A party turned on AFTER the due date should see the
     # overdue messages it will now get, not a history of dates that never sent
     # (reminders were off then). Past points are never shown as "missed".
-    from app.jobs.reminder_sweep import driving_bill, latest_reached_point
+    from app.jobs.reminder_sweep import latest_reached_point
     rem_on = c.get("reminders_enabled", True)
     sent_count = len(sent_map)
     _KIND = {"overdue": "overdue", "escalate": "aapko alert", "nudge": "reminder", "predue": "reminder"}
@@ -3573,10 +3578,8 @@ def admin_party(token: str = Query(...), client_id: str = Query(...), lang: str 
     goes_today = None            # a reached-but-unsent point -> fires next sweep
     upcoming: list = []          # (date, kind) strictly after today
     p_anchor = _client_anchor(c)
-    gets = rem_on and not c.get("excluded")
-    driver = driving_bill(open_bills) if gets and c.get("whatsapp_number") else None
-    if driver:
-        for b in (driver[2],):           # the sweep follows this one bill, so the page does too
+    if rem_on:
+        for b in open_bills:
             inv, pts = _client_points(biz, b, cd_val, p_anchor)
             if not pts:
                 continue
@@ -3593,20 +3596,15 @@ def admin_party(token: str = Query(...), client_id: str = Query(...), lang: str 
 
     def _rc(k):
         return "#c77b0a" if k in ("overdue", "escalate") else "#0a7d33"
-    # "escalate" is the alert to the owner after the last reminder, not a reminder.
-    ahead = [(d, k) for d, k in upcoming if k != "escalate"]
-    reminding = bool(ahead or (goes_today and goes_today != "escalate"))
-    if not gets:
-        next_label, next_color = "OFF", "var(--k-ink-2)"
-    elif open_bills and not c.get("whatsapp_number"):
-        next_label, next_color = "number nahi hai", "var(--k-bad)"
-    elif goes_today and goes_today != "escalate":
+    if not rem_on:
+        next_label, next_color = "OFF", "#999"
+    elif goes_today:
         next_label, next_color = f"Aaj ({_KIND[goes_today]})", _rc(goes_today)
-    elif ahead:
-        d, k = ahead[0]
+    elif upcoming:
+        d, k = upcoming[0]
         next_label, next_color = f"{d.strftime('%d %b')} ({_KIND[k]})", _rc(k)
     else:
-        next_label, next_color = "Sab ho gaye", "var(--k-ink-2)"
+        next_label, next_color = "Sab ho gaye", "#999"
 
     # ── Promise-to-Pay: why the next reminder may be later than usual ──
     # If the customer replied with a promise (or a paid claim), reminders are
@@ -3635,14 +3633,14 @@ def admin_party(token: str = Query(...), client_id: str = Query(...), lang: str 
             _head = f"Reminders paused until {_hold}"
             _sub = "ASVA resumes on its own if the bill stays unpaid."
         # The pause is the real answer to "when is the next reminder".
-        if gets:
-            next_label, next_color = (f"Paused &middot; {_resume}", "var(--k-warn)")
+        if rem_on:
+            next_label, next_color = (f"Paused &middot; {_resume}", "#7d5a0a")
         _saidline = (f'<div style="margin-top:8px">Customer said: '
                      f'<b>&ldquo;{_said}&rdquo;</b>{(" &middot; " + _when) if _when else ""}</div>') if _said else ""
         promise_html = (
-            f'<div class="card" style="margin-bottom:18px;border-left:4px solid var(--k-warn);background:var(--k-warn-bg)">'
-            f'<div style="font-weight:700;color:var(--k-warn)">&#9208;&nbsp; {_head}</div>'
-            f'<div class="hint" style="color:var(--k-warn);margin-top:2px">{_sub}</div>'
+            f'<div class="card" style="margin-bottom:18px;border-left:4px solid #7d5a0a;background:#fbf3db">'
+            f'<div style="font-weight:700;color:#7d5a0a">&#9208;&nbsp; {_head}</div>'
+            f'<div class="hint" style="color:#8a6a2a;margin-top:2px">{_sub}</div>'
             f'{_saidline}</div>')
 
     # Compact forward schedule (only when ON). Shows the TIME too - the owner
@@ -3709,9 +3707,6 @@ def admin_party(token: str = Query(...), client_id: str = Query(...), lang: str 
                 _line = (f'<div><b>{_inr(lg["amount"])}</b> is {_days} days overdue. After '
                          f'<b>{_dl.strftime("%d %b %Y")}</b> the law will not let you recover '
                          f'it.</div>')
-            elif reminding:
-                _line = (f'<div><b>{_inr(lg["amount"])}</b> is {_days} days overdue. Reminders still '
-                         f'go out, but a notice is the stronger step now.</div>')
             else:
                 _line = (f'<div><b>{_inr(lg["amount"])}</b> is {_days} days overdue. WhatsApp '
                          f'reminders have stopped. A notice is the next step.</div>')
@@ -3732,7 +3727,7 @@ def admin_party(token: str = Query(...), client_id: str = Query(...), lang: str 
             f'<a href="/admin/accounts?token={_h(token)}&amp;lang={_h(lang)}">Add it</a>.</div>')
         legal_html = (
             f'<div class="card lcard" style="border-left:4px solid {lg["color"]};'
-            f'background:{"var(--k-paper)" if _dead else "var(--k-bad-bg)"}">'
+            f'background:{"#f7f6f3" if _dead else "#fdecea"}">'
             f'<div class="lhead" style="color:{lg["color"]}">{esc(lg["label"])}</div>'
             f'{_body}{_btns}{_udy_line}</div>')
         legal_modals = (
@@ -3750,7 +3745,7 @@ def admin_party(token: str = Query(...), client_id: str = Query(...), lang: str 
                f'<div class="hint" style="margin:0 0 10px">Your advocate signs this and sends it '
                f'by registered post AD. ASVA does not send it.</div>'
                f'<div class="scroll"><pre id="noticetext" style="white-space:pre;overflow-x:auto;'
-               f'background:var(--k-paper);border:1px solid var(--k-line);border-radius:8px;padding:12px;'
+               f'background:#f7f6f3;border:1px solid #eaeaea;border-radius:8px;padding:12px;'
                f'font-size:.82rem;line-height:1.5;font-family:ui-monospace,Consolas,monospace;'
                f'margin:0">{esc(_notice)}</pre></div>'
                f'<div class="mbtns">'
@@ -3761,7 +3756,7 @@ def admin_party(token: str = Query(...), client_id: str = Query(...), lang: str 
     # Past the cadence the KPI must stop promising a reminder there will never
     # be, and show the decision instead.
     next_kpi_l = "Agla reminder"
-    if lg and not reminding:
+    if lg:
         next_label, next_color, next_kpi_l = lg["label"], lg["color"], "Next step"
 
     # Reminder batch selector (only meaningful when the shop has >1 batch).
@@ -3774,20 +3769,20 @@ def admin_party(token: str = Query(...), client_id: str = Query(...), lang: str 
         bopts = ''.join(
             f'<option value="{i}"{" selected" if i == cur_batch else ""}>{i + 1}. {esc(b["name"])}</option>'
             for i, b in enumerate(pbatches))
-        batch_html = (f'<div class="setrow"><label for="pbatch">Batch</label> '
+        batch_html = (f'<div class="row" style="margin-top:10px"><label for="pbatch">Group:</label> '
                       f'<select id="pbatch" onchange="assignBatch()">{bopts}</select> '
                       f'<span class="muted">(is party ke reminder ki language, UPI aur time)</span></div>')
     else:
         batch_html = ""
-    # Also on the Parties list, where most owners change it.
-    batch_html += (f'<div class="setrow"><label for="pdays">Credit days</label> '
+    # Days to pay lives here, not on the party list: one party, one place.
+    batch_html += (f'<div class="row" style="margin-top:10px"><label for="pdays">Days to pay:</label> '
                    f'<input id="pdays" type="number" min="1" max="730" value="{cd_val or 30}" '
-                   f'> '
+                   f'style="width:80px;padding:6px 8px;font:inherit"> '
                    f'<button id="pdayssave" onclick="saveDays()">Save</button> '
                    f'<span class="muted">Comes from Tally. Change it here if it is wrong or empty.</span></div>')
 
     phone = c.get("whatsapp_number")
-    phone_html = esc(phone) if phone else '<span style="color:var(--k-bad)">number nahi hai</span>'
+    phone_html = esc(phone) if phone else '<span style="color:#c0392b">number nahi hai</span>'
     # The number is shown as text above (dial it on your phone). Add a WhatsApp
     # button: on the desktop app (no dialer) it is the way to reach the customer -
     # message or voice-call them from the PC; on a phone it still works.
@@ -3835,8 +3830,8 @@ def admin_party(token: str = Query(...), client_id: str = Query(...), lang: str 
             _sc_extra = (f'<div class="hint" style="margin-top:6px">Paid so far: '
                          f'<b>{_inr(sc["total_recovered"])}</b></div>')
         scorecard_html = (
-            f'<div style="margin-bottom:22px">'
-            f'<div style="font-weight:700;color:{sc["color"]}">'
+            f'<div class="card" style="margin-bottom:18px;border-left:4px solid {sc["color"]}">'
+            f'<div style="font-weight:700;color:{sc["color"]}">{sc["badge"]} '
             f'Reliability: {esc(sc["grade_label"])}</div>'
             f'<ul class="hint" style="margin:6px 0 0 18px;padding:0">{_sc_reasons}</ul>'
             f'{_sc_extra}</div>')
@@ -3859,55 +3854,53 @@ def admin_party(token: str = Query(...), client_id: str = Query(...), lang: str 
         _rk = _risk.assess(open_total, _max_od, sc.get("grade") if sc else None)
         if _rk["advisory"]:
             _lv = _rk["level"]
-            risk_html = f'<div style="margin-top:4px;font-weight:600">{esc(_rk["advisory"])}</div>'
+            risk_html = (
+                f'<div style="background:{_risk.BG.get(_lv, "#fbf3db")};'
+                f'border:1px solid {_risk.BORDER.get(_lv, "#efdfa8")};color:{_risk.COLOR.get(_lv, "#7a5200")};'
+                f'border-radius:8px;padding:10px 13px;margin-bottom:18px;font-size:.9rem;line-height:1.5">'
+                f'{esc(_rk["advisory"])}</div>')
     except Exception:
         log.exception("risk advisory failed for %s (party page continues)", client_id)
 
-    scorecard_html = (f'<h2>How they pay</h2><div class="card">{scorecard_html}{risk_html}</div>'
-                      if scorecard_html or risk_html else "")
     body = f"""
 <a href="/admin?token={token}&lang={lang}" class="back">&#8592; Parties</a>
 <h1>{esc(c['name'])}</h1>
-{party_actions if is_tally else f'<div class="muted">{src_tag}</div>{party_actions}'}
+<div class="muted">{src_tag} &middot; {biz['business_name']}</div>
+{party_actions}
 
 <div class="grid">
-  <div class="card kpi"><div class="n">&#8377;{_inr_digits(open_total)}</div><div class="l">Total baaki</div></div>
+  <div class="card kpi"><div class="n">{_inr(open_total)}</div><div class="l">Total baaki</div></div>
   <div class="card kpi"><div class="n">{len(open_bills)}</div><div class="l">Open bills</div></div>
-  <div class="card kpi"><div class="n">{cd_val or '-'}</div><div class="l">Credit days</div></div>
-  <div class="card kpi"><div class="n" style="font-size:1.35rem;color:{next_color}">{next_label}</div><div class="l">{next_kpi_l}</div></div>
+  <div class="card kpi"><div class="n">{cd_val or '-'}</div><div class="l">Days to pay</div></div>
+  <div class="card kpi"><div class="n" style="font-size:1rem;color:{next_color}">{next_label}</div><div class="l">{next_kpi_l}</div></div>
 </div>
 
 {legal_html}
 
-{promise_html}
-
-<h2>Bills <button class="ntbtn ntadd" onclick="ntAdd()">+ Add bill</button>{'' if is_tally else ' <button class="ntbtn ntpay" onclick="ntPay()">₹ Record payment</button>'}</h2>
-<div class="muted" style="margin:-4px 0 10px">{bills_summary}</div>
-<div class="tablewrap"><table><tr><th>Bill</th><th>Date</th><th class="n">Amount</th><th class="n">Paid</th>
-  <th class="n">Baaki</th><th>Due</th><th>Status</th><th></th></tr>{bill_rows}</table></div>
-{f'<details class="foldsec"><summary>Settled bills ({len(settled_bills)})</summary><div class="hint" style="margin:0 0 10px">Already cleared in Tally. Kept for the record.</div><div class="tablewrap"><table><tr><th>Bill</th><th>Date</th><th class="n">Amount</th><th class="n">Paid</th><th class="n">Baaki</th><th>Due</th><th>Status</th><th></th></tr>{settled_rows}</table></div></details>' if settled_bills else ''}
-
 {scorecard_html}
 
-<h2>Reminders and contact</h2>
+{risk_html}
+
+{promise_html}
+
 <div class="card" style="margin-bottom:18px">
   <div class="remrow">
     <div>WhatsApp: <b>{phone_html}</b>{phone_actions} &nbsp;&middot;&nbsp; Reminder:
-      <b id="remstate" style="color:{'var(--k-good)' if rem_on else 'var(--k-bad)'}">{'ON' if rem_on else 'OFF'}</b></div>
+      <b id="remstate" style="color:{'#0a7d33' if rem_on else '#c0392b'}">{'ON' if rem_on else 'OFF'}</b></div>
     <button id="remtoggle" class="{toggle_cls}" onclick="toggleRem()">{toggle_label}</button>
   </div>
   <div class="hint" id="remhint">{rem_hint}</div>
-  <div class="remrow">
-    <div>Don’t remind: <b style="color:{'var(--k-warn)' if is_excl else 'var(--k-ink-2)'}">{'Yes, never reminded' if is_excl else 'No'}</b>
+  <div class="remrow" style="margin-top:12px;padding-top:12px;border-top:1px solid #eee">
+    <div>Don’t remind: <b style="color:{'#8a6100' if is_excl else '#6b7770'}">{'Yes, never reminded' if is_excl else 'No'}</b>
       <div class="hint">{'This party gets no reminders and is not on your list.' if is_excl else 'If this party will never pay, stop reminding them so they leave your list.'}</div></div>
     <button id="excltoggle" class="{'primary' if is_excl else 'danger'}" onclick="toggleExcl()">{'Bring back' if is_excl else 'Don’t remind'}</button>
   </div>
-  {'''<div class="remrow">
+  {'''<div class="remrow" style="margin-top:12px;padding-top:12px;border-top:1px solid #eee">
     <div>Confirm balance with customer
       <div class="hint">Ask this customer to confirm their outstanding. Sent once (not more than every 90 days), only when you press it. Their reply comes to you; ASVA does not auto-reply.</div></div>
     <button id="cfbal" class="ntbtn" onclick="confirmBalance()">Ask to confirm</button>
   </div>''' if phone else ''}
-  {f'''<div class="remrow">
+  {f'''<div class="remrow" style="margin-top:12px;padding-top:12px;border-top:1px solid #eee">
     <div>Send a formal reminder
       <div class="hint">A firm, businesslike letter for a customer who is well past due. You see the exact message first and decide. ASVA never sends this on its own and never gets harsher by itself.</div></div>
     <button id="escbtn" class="danger" onclick="openEscalate()">Send formal reminder</button>
@@ -3920,9 +3913,9 @@ def admin_party(token: str = Query(...), client_id: str = Query(...), lang: str 
     <h3>Send a formal reminder</h3>
     <div class="hint" style="margin:0 0 12px">A firmer, one-time letter for a customer who is well past due. You send it; ASVA never does this on its own.</div>
     <div class="scroll">
-      <div id="escmeta" style="font-weight:700;color:var(--k-ink);font-size:.95rem;margin-bottom:8px"></div>
-      <div style="font-size:.72rem;font-weight:600;color:var(--k-ink-2);margin-bottom:5px">This exact message will be sent</div>
-      <div id="escpreview" style="white-space:pre-wrap;background:var(--k-paper);border:1px solid var(--k-line);border-radius:8px;padding:12px;font-size:.9rem;line-height:1.5"></div>
+      <div id="escmeta" style="font-weight:700;color:#1d2420;font-size:.95rem;margin-bottom:8px"></div>
+      <div style="font-size:.72rem;font-weight:600;color:#9a9a94;margin-bottom:5px">This exact message will be sent</div>
+      <div id="escpreview" style="white-space:pre-wrap;background:#f7f6f3;border:1px solid #eaeaea;border-radius:8px;padding:12px;font-size:.9rem;line-height:1.5"></div>
       <div class="hint" style="margin-top:10px">Sent once, from your own WhatsApp number, to this customer only. ASVA does not repeat it or get harsher on its own. Their reply comes straight to you.</div>
     </div>
     <div class="mbtns" style="margin-top:16px;flex-shrink:0">
@@ -3935,6 +3928,12 @@ def admin_party(token: str = Query(...), client_id: str = Query(...), lang: str 
 {legal_modals}
 
 {timeline_html}
+
+<h2>Bills <button class="ntbtn ntadd" onclick="ntAdd()">+ Add bill</button>{'' if is_tally else ' <button class="ntbtn ntpay" onclick="ntPay()">₹ Record payment</button>'}</h2>
+<div class="muted" style="margin:-4px 0 10px">{bills_summary}</div>
+<div class="tablewrap"><table><tr><th>Bill</th><th>Date</th><th class="n">Amount</th><th class="n">Paid</th>
+  <th class="n">Baaki</th><th>Due</th><th>Status</th><th></th></tr>{bill_rows}</table></div>
+{f'<details class="foldsec"><summary>Settled bills ({len(settled_bills)})</summary><div class="hint" style="margin:0 0 10px">Already cleared in Tally. Kept for the record.</div><div class="tablewrap"><table><tr><th>Bill</th><th>Date</th><th class="n">Amount</th><th class="n">Paid</th><th class="n">Baaki</th><th>Due</th><th>Status</th><th></th></tr>{settled_rows}</table></div></details>' if settled_bills else ''}
 
 {f'<details class="foldsec"><summary>Reminder schedule</summary>{sched_section}</details>' if sched_section else ''}
 
@@ -4122,8 +4121,8 @@ async function assignBatch() {{
   try {{
     const r = await fetch('/admin/assign-batch', {{method:'POST', headers:{{'Content-Type':'application/json'}},
       body: JSON.stringify({{token: TOKEN, client_ids: [CID], batch: parseInt(sel.value)}})}});
-    if (r.ok) location.reload(); else alert('Could not change the batch. Please try again.');
-  }} catch (e) {{ alert('Could not change the batch. Please try again.'); }}
+    if (r.ok) location.reload(); else alert('Could not change the group. Please try again.');
+  }} catch (e) {{ alert('Could not change the group. Please try again.'); }}
   sel.disabled = false;
 }}
 async function toggleRem() {{
@@ -4248,18 +4247,184 @@ async function delParty() {{
   }} catch (e) {{ undo(); alert('Could not delete. Please try again.'); }}
 }}
 </script>"""
+    extra = """
+ .back{display:inline-block;margin-bottom:10px;color:#1f6c9f;text-decoration:none;font-weight:600}
+ .remrow{display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px}
+ .tablewrap{overflow-x:auto}
+ .foldsec{border:1px solid #EAEAEA;border-radius:12px;background:#fff;margin:14px 0;overflow:hidden}
+ .foldsec>summary{cursor:pointer;list-style:none;padding:16px 20px;font-weight:700;font-size:1.05rem;display:flex;justify-content:space-between;align-items:center}
+ .foldsec>summary::-webkit-details-marker{display:none}
+ .foldsec>summary::after{content:"+";color:#0a7d33;font-weight:800;font-size:1.2rem}
+ .foldsec[open]>summary::after{content:"\2212"}
+ .foldsec[open]>summary{border-bottom:1px solid #EAEAEA}
+ .foldsec>*:not(summary){margin:14px 20px}
+ .foldsec .tablewrap,.foldsec .card{margin:14px 20px}
+ .ntbtn{border:1px solid #EAEAEA;background:#fff;color:#2F3437;border-radius:6px;padding:4px 10px;font-size:.85em;cursor:pointer;white-space:nowrap}
+ .ntbtn:hover{background:#f6f6f4}
+ .ntbtn.ntdel{color:#fff;background:#c0392b;border-color:#c0392b;font-weight:600}
+ .ntbtn.ntdel:hover{background:#a93226}
+ .ntbtn.ntadd{margin-left:10px;font-weight:600;color:#0a7d33;vertical-align:middle}
+ .ntbtn.ntpay{margin-left:8px;font-weight:600;color:#0a7d33;vertical-align:middle}
+ .pactions{display:flex;gap:8px;margin:12px 0 0;flex-wrap:wrap}
+ .pactions .ntbtn{padding:7px 14px;font-size:.9em}
+ .modal{position:fixed;inset:0;background:rgba(0,0,0,.45);display:none;align-items:center;justify-content:center;z-index:20;padding:16px}
+ .modal.show{display:flex}
+ .modalbox{background:#fff;max-width:460px;width:100%;border-radius:14px;padding:20px 22px;box-sizing:border-box;max-height:88vh;display:flex;flex-direction:column;overflow:hidden}
+ .modalbox h3{margin:0 0 4px}
+ .modalbox>.scroll{overflow-y:auto;margin:0 -22px;padding:0 22px;min-height:0}
+ .modalbox label{display:block;font-size:.88rem;color:#787774;margin:14px 0 5px;font-weight:600}
+ .modalbox input{font:inherit;padding:11px 12px;border:1px solid #EAEAEA;border-radius:8px;width:100%;box-sizing:border-box}
+ .mbtns{display:flex;justify-content:flex-end;gap:10px;margin-top:20px}
+ /* The legal card: one heading, one sentence, one row of buttons. */
+ .lcard{margin-bottom:18px}
+ .lhead{font-weight:700;font-size:1.05rem;margin-bottom:5px}
+ .lstep{display:flex;gap:11px;padding:11px 0;border-top:1px solid #F0F0EE}
+ .lstep:first-child{border-top:0;padding-top:2px}
+ .ln{flex:none;width:23px;height:23px;border-radius:999px;background:#eaf7ee;color:#0a5d28;
+   font-weight:800;font-size:.78rem;display:flex;align-items:center;justify-content:center;margin-top:2px}
+ .lsh{font-weight:700;font-size:.97rem;color:#2F3437}
+ .lst{color:#787774;font-size:.88rem;line-height:1.5;margin-top:2px}
+ .lmore{margin-top:14px;border-top:1px solid #F0F0EE;padding-top:12px}
+ .lmore summary{cursor:pointer;color:#1f6c9f;font-size:.88rem}
+ .tag{font-size:.75rem;border-radius:9999px;padding:2px 9px;font-weight:600;white-space:nowrap}
+ .tag.ok{background:#edf3ec;color:#346538}
+ .tag.warn{background:#fbf3db;color:#956400}
+ .tag.due{background:#fdebec;color:#9f2f2d}
+ .chips{display:flex;gap:6px;flex-wrap:wrap}
+ .chip{font-size:.8rem;border-radius:6px;padding:3px 9px;border:1px solid #e2e2e0;color:#787774;white-space:nowrap}
+ .chip.next{background:#e1f3fe;color:#1f6c9f;border-color:#bfe2f7;font-weight:700}
+ .chip.due{background:#edf3ec;color:#346538;border-color:#cfe3cd}
+ .chip.over{background:#fbf3db;color:#956400;border-color:#f0dfa8}
+ button.danger{background:#c0392b}
+ button.primary{background:#0a7d33}
+ .latechip{display:inline-block;margin-left:6px;font-size:.72rem;font-weight:700;padding:1px 7px;border-radius:9999px;background:#FDEBEC;color:#9F2F2D}
+"""
     nav = _topnav(token, lang, "dashboard",
                   self_url=f"/admin/party?client_id={client_id}", biz=biz)
     return HTMLResponse(_ui_translate(
         f'<!doctype html><meta charset="utf-8">'
         f'<title>{esc(biz.get("business_name") or "ASVA")} - {esc(c["name"])}</title>{_FAVICON}'
         f'<meta name="viewport" content="width=device-width,initial-scale=1">'
-        f'<style>{_CSS}{look.PARTY}{look.TIMELINE}{look.HOLD}</style><div class="wrap">{nav}{body}</div>',
+        f'<style>{_CSS}{extra}{_TL_CSS}</style><div class="wrap">{nav}{body}</div>',
         lang))
 
 
 # ── Shared minimalist styling for the Analytics / Accounts pages ──────────
-_CSS = look.SHARED
+_CSS = """
+ body{font-family:'SF Pro Display','Helvetica Neue',system-ui,sans-serif;margin:0;background:#F7F6F3;color:#2F3437}
+ .wrap{max-width:1280px;margin:0 auto;padding:24px 20px}
+ h1{font-size:1.5rem;font-weight:700;letter-spacing:-0.02em;margin:0 0 3px}
+ .muted{color:#787774;font-size:.9rem}
+ .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:14px;margin:22px 0}
+ .card{background:#fff;border:1px solid #EAEAEA;border-radius:12px;padding:22px}
+ .kpi .n{font-size:1.8rem;font-weight:700;letter-spacing:-0.02em;font-variant-numeric:tabular-nums}
+ .kpi .l{color:#787774;font-size:.85rem;font-weight:600;margin-top:5px}
+ h2{font-size:1rem;font-weight:600;margin:26px 0 10px}
+ table{width:100%;border-collapse:collapse;background:#fff;border:1px solid #EAEAEA;border-radius:12px;overflow:hidden}
+ th,td{padding:11px 14px;text-align:left;border-bottom:1px solid #EAEAEA;font-size:.92rem}
+ th{color:#787774;font-weight:600;font-size:.85rem;font-weight:600}
+ td.n,th.n{text-align:right;font-variant-numeric:tabular-nums}
+ tr:last-child td{border-bottom:0}
+ .age{display:flex;align-items:center;gap:12px;margin:9px 0}
+ .age .lbl{width:80px;font-size:.85rem;color:#787774}
+ .age .amt{width:120px;text-align:right;font-variant-numeric:tabular-nums;font-size:.88rem}
+ .barwrap{flex:1;height:10px;background:#EDEDEA;border-radius:6px;overflow:hidden}
+ .barwrap>i{display:block;height:100%;background:#9F2F2D}
+ input{font:inherit;padding:10px 12px;border:1px solid #EAEAEA;border-radius:8px;background:#fff;width:100%;box-sizing:border-box}
+ label{display:block;font-size:.88rem;color:#787774;margin:16px 0 5px;font-weight:600}
+ button{font:inherit;background:#0a7d33;color:#fff;border:0;border-radius:8px;padding:11px 20px;cursor:pointer;transition:background 150ms ease,transform 120ms ease-out}
+ button:hover{background:#086b2b}
+ button:active{transform:scale(.97)}
+ .okmsg{color:#346538;font-weight:600;margin-left:10px}
+ .hint{color:#787774;font-size:.86rem;line-height:1.5;margin-top:8px}
+""" + _NAV_CSS
+
+
+_TL_CSS = """
+ .tl{background:#fff;border:1px solid #EAEAEA;border-radius:12px;padding:6px 16px;max-height:340px;overflow:auto;margin-bottom:22px}
+ .tl-row{display:flex;gap:12px;align-items:flex-start;padding:8px 0;border-bottom:1px solid #F2F1EE;font-size:.9rem}
+ .tl-row:last-child{border-bottom:0}
+ .tl-when{color:#787774;font-variant-numeric:tabular-nums;white-space:nowrap;width:82px;flex:none;font-size:.82rem;padding-top:1px}
+ .tl-dot{width:9px;height:9px;border-radius:50%;flex:none;margin-top:6px;background:#C9C7C2}
+ .tl-dot.bill{background:#2F3437}.tl-dot.money{background:#0a7d33}.tl-dot.msg{background:#9fb8a4}
+ .tl-dot.tap{background:#956400}.tl-dot.open{background:#e6d8a8}.tl-dot.promise{background:#1F6C9F}
+ .tl-txt{flex:1;min-width:0}
+ .tl-more{color:#787774;font-size:.8rem;padding:8px 0}
+"""
+
+_TODAY_CSS = """
+ .hi{font-size:1.6rem;font-weight:700;letter-spacing:-.02em;margin:0}
+ .day{display:grid;grid-template-columns:minmax(0,1fr) 300px;gap:22px;align-items:start}
+ @media(max-width:900px){.day{grid-template-columns:1fr}}
+ .side .hcard{margin-top:14px}
+ .side .hcard .n{font-size:1.5rem}
+ .side .sec{margin-top:22px}
+ .xline{display:block;text-decoration:none;color:inherit;background:#fbf3db;border:1px solid #f0dfa8;border-radius:12px;padding:12px 16px}
+ .xline b{color:#8a6100}
+ .xrow .note{color:#787774;font-size:.8rem;margin-left:6px}
+ .xrow .ago{color:#787774;font-size:.78rem;white-space:nowrap}
+ .xmore{color:#787774;font-size:.84rem;padding:10px 16px;border-top:1px solid #EAEAEA}
+ .xmore a{color:#0a7d33;font-weight:600;text-decoration:none}
+ .drow .cmain .mt{color:#2F3437}
+ .kdot{width:8px;height:8px;border-radius:50%;flex-shrink:0}
+ .kdot.setup{background:#9F2F2D}.kdot.promise_broken{background:#956400}.kdot.post_failed{background:#9F2F2D}.kdot.no_number{background:#787774}
+ .sk i{display:block;height:54px;border-radius:12px;background:linear-gradient(90deg,#F2F1EE 25%,#FAFAF8 50%,#F2F1EE 75%);background-size:400% 100%;animation:skm 1.2s infinite;margin-bottom:10px}
+ @keyframes skm{0%{background-position:100% 0}100%{background-position:0 0}}
+ @media(prefers-reduced-motion:reduce){.sk i{animation:none}}
+ .hd{color:#787774;font-size:.9rem;margin-top:2px}
+ .synp{display:inline-block;font-size:.74rem;font-weight:600;padding:3px 10px;border-radius:9999px;margin-top:8px}
+ .synp.ok{background:#EDF3EC;color:#346538}
+ .synp.stale{background:#FBF3DB;color:#956400}
+ .hero{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:14px;margin:12px 0 0}
+ .glance{margin-top:26px}
+ .hcard{background:#fff;border:1px solid #EAEAEA;border-radius:14px;padding:20px}
+ .hcard .l{color:#787774;font-size:.85rem;font-weight:600}
+ .hcard .n{font-size:2rem;font-weight:700;letter-spacing:-.02em;font-variant-numeric:tabular-nums;margin-top:6px;line-height:1}
+ .hcard .s{color:#787774;font-size:.82rem;margin-top:7px;line-height:1.4}
+ .hcard.accent{background:#EDF3EC;border-color:#cfe4d0}
+ .hcard .up{color:#346538;font-weight:600}
+ .hcard .dn{color:#9F2F2D;font-weight:600}
+ .sec{margin-top:26px}
+ .sec h2{font-size:1.05rem;font-weight:700;margin:0 0 4px;letter-spacing:-.01em}
+ .sec .sub{color:#787774;font-size:.84rem;margin-bottom:12px}
+ .clist{background:#fff;border:1px solid #EAEAEA;border-radius:14px;overflow:hidden}
+ .crow{display:flex;gap:12px;align-items:center;padding:13px 16px;border-bottom:1px solid #EAEAEA;flex-wrap:wrap}
+ .crow:last-child{border-bottom:0}
+ .crank{width:22px;height:22px;flex-shrink:0;border-radius:6px;background:#F7F6F3;color:#787774;font-size:.78rem;font-weight:700;display:flex;align-items:center;justify-content:center}
+ .cmain{flex:1;min-width:150px}
+ .cmain .nm{font-weight:600;font-size:.96rem}
+ .cmain .mt{color:#787774;font-size:.8rem;margin-top:2px;font-variant-numeric:tabular-nums}
+ .camt{font-weight:700;font-variant-numeric:tabular-nums;font-size:1rem;white-space:nowrap}
+ .late{display:inline-block;font-size:.72rem;font-weight:700;padding:1px 7px;border-radius:9999px;background:#FDEBEC;color:#9F2F2D;margin-left:6px}
+ .rel{display:inline-block;font-size:.7rem;font-weight:700;padding:1px 8px;border-radius:9999px;margin-left:6px;vertical-align:middle}
+ .cacts{display:flex;gap:7px;flex-shrink:0}
+ .cacts a,.cacts button{font-size:.8rem;padding:7px 12px;border-radius:7px;text-decoration:none;cursor:pointer}
+ .cacts .rem{background:#0a7d33;color:#fff;border:0}
+ .cacts .op{background:#fff;color:#2F3437;border:1px solid #EAEAEA}
+ .cacts .op:hover{background:#f4f4f1}
+ .empty{color:#787774;padding:22px 16px;text-align:center;line-height:1.5}
+ .nudge{background:#FBF3DB;border:1px solid #f0e3b8;border-radius:12px;padding:16px 18px;margin-top:18px;color:#7a5c12;font-size:.9rem;line-height:1.5}
+ .nudge a{color:#956400;font-weight:700}
+ .flash{max-height:0;overflow:hidden;opacity:0;transition:all .25s ease;background:#EDF3EC;color:#346538;border-radius:10px;font-weight:600;padding:0 14px}
+ .flash.on{max-height:60px;opacity:1;padding:11px 14px;margin-top:12px}
+ .twocol{display:grid;grid-template-columns:1fr 1fr;gap:18px}
+ @media(max-width:720px){.twocol{grid-template-columns:1fr}}
+ .cacts .call{background:#EDF3EC;color:#346538;border:1px solid #cfe4d0;font-variant-numeric:tabular-nums}
+ .cacts .call:hover{background:#e2eee2}
+ .cacts .warn{background:#FBF3DB;color:#7a5c12;border:1px solid #f0e3b8}
+ .nudgebtn{background:#956400;color:#fff;border:0;border-radius:8px;padding:8px 14px;font:inherit;font-weight:600;cursor:pointer;margin-left:4px}
+ .nudgebtn:hover{background:#7a5203}
+ .cfback{position:fixed;inset:0;background:rgba(0,0,0,.45);z-index:20;align-items:center;justify-content:center}
+ .cfbox{background:#fff;border-radius:14px;padding:22px 24px;max-width:460px;width:92%;max-height:88vh;overflow:auto;box-shadow:0 20px 50px rgba(0,0,0,.25)}
+ .cfbox h3{margin:0 0 6px;font-size:1.15rem}
+ button.ghost{background:#fff;color:#2F3437;border:1px solid #EAEAEA;border-radius:8px;padding:9px 16px;font:inherit;cursor:pointer}
+ button.ghost:hover{background:#f4f4f1}
+ .anrow{display:flex;gap:10px;align-items:center;padding:10px 0;border-bottom:1px solid #EAEAEA;flex-wrap:wrap}
+ .anrow:last-child{border-bottom:0}
+ .anmain{flex:1;min-width:120px}
+ .aninp{width:150px;font:inherit;padding:8px 10px;border:1px solid #EAEAEA;border-radius:7px;font-variant-numeric:tabular-nums}
+ .saved{color:#346538;font-weight:700}
+"""
 
 
 @router.get("/admin/today", response_class=HTMLResponse)
@@ -4340,7 +4505,7 @@ let LOADED_ONCE = false;
 async function load(){
   let data;
   try{
-    const r = await fetch('/admin/today/data?token='+encodeURIComponent(TOKEN)+'&lang='+LANG);
+    const r = await fetch('/admin/today/data?token='+encodeURIComponent(TOKEN));
     if(!r.ok) throw new Error('http '+r.status);
     data = await r.json();
   }catch(e){
@@ -4371,8 +4536,8 @@ function heroCard(label, big, sub, cls){
 function render(){
   const t=T; if(!t) return;
   document.getElementById('thead').innerHTML =
-    '<h1 class="hi">'+esc(t.business)+'</h1>'+
-    '<span class="hd">'+esc(t.date_label)+'. </span>'+
+    '<h1 class="hi">'+esc(t.greeting)+'</h1>'+
+    '<div class="hd">'+esc(t.business)+' \\u00b7 '+esc(t.date_label)+'</div>'+
     (t.sync? '<span class="synp '+(t.sync.stale?'stale':'ok')+'">'+esc(t.sync.label)+'</span>' : '');
 
   // ── Hero: the morning brief ──────────────────────────────────────
@@ -4400,8 +4565,9 @@ function render(){
   // ── Who to chase today (the daily action) ────────────────────────
   const C=t.chase||[];
   let chaseRows = C.length ? C.map((c,i)=>{
-    const late = c.days_late>0 ? '<span class="late">'+c.days_late+' '+TT('days past due')+'</span>' : '';
-    const grade = (c.grade && c.grade!=='new') ? ' \\u00b7 '+esc(c.grade_label||'') : '';
+    const late = c.days_late>0 ? '<span class="late">'+c.days_late+TT('d late')+'</span>' : '';
+    const grade = (c.grade && c.grade!=='new')
+      ? ' <span class="rel" style="background:'+esc(c.grade_color||'#6b7770')+'22;color:'+esc(c.grade_color||'#6b7770')+'">'+esc(c.grade_label||'')+'</span>' : '';
     // The number is ALWAYS shown as plain text below the name, so the owner can
     // read it and dial on his phone on ANY device. The action button then differs:
     //  - on a phone, one tap Calls (tel:);
@@ -4420,8 +4586,8 @@ function render(){
     }
     const numline = (c.has_number && c.phone) ? (' \\u00b7 '+esc(c.phone)) : (c.has_number?'':' \\u00b7 '+TT('no WhatsApp number'));
     return '<div class="crow"><div class="crank">'+(i+1)+'</div>'+
-      '<div class="cmain"><div class="nm">'+esc(c.display)+'</div>'+
-      '<div class="mt">'+late+grade+numline+'</div></div>'+
+      '<div class="cmain"><div class="nm">'+esc(c.display)+late+grade+'</div>'+
+      '<div class="mt">'+(c.days_late>0?(c.days_late+' '+TT('days past due')):'')+numline+'</div></div>'+
       '<div class="camt">'+fmt(c.amount)+'</div>'+
       '<div class="cacts">'+acts+'</div></div>';
   }).join('') : '<div class="empty">'+TT('Nothing overdue right now. When bills cross their due date, the ones worth chasing show here, biggest first.')+'</div>';
@@ -4477,7 +4643,7 @@ function render(){
       '<div class="sec"><h2>'+TT('Who to chase today')+'</h2><div class="sub">'+esc(chaseHead)+'</div><div class="clist">'+chaseRows+'</div></div>'+
       '<div class="sec"><h2>'+TT('Needs a decision')+'</h2><div class="sub">'+TT('Only what you can settle. Everything else ASVA handles.')+'</div><div class="clist">'+dRows+'</div></div>'+
     '</div><div class="side">'+
-      hero +
+      hero.replace('class="hero"','class="hero" style="grid-template-columns:1fr;gap:0"') +
       '<div class="sec"><h2>'+TT('Said they will pay')+'</h2><div class="clist">'+promRows+'</div></div>'+
       '<div class="sec"><h2>'+TT('Where your money is stuck')+'</h2><div class="card">'+ageRows+'</div></div>'+
     '</div></div>';
@@ -4513,14 +4679,14 @@ function closeAddNum(){ document.getElementById('addnum').style.display='none'; 
 async function saveNum(clientId, btn){
   const row=btn.closest('.anrow'); const inp=row.querySelector('.aninp');
   const num=(inp.value||'').replace(/\\D/g,'');
-  if(num.length!==10 || !'6789'.includes(num[0])){ inp.style.borderColor='var(--k-bad)'; inp.focus(); return; }
+  if(num.length!==10 || !'6789'.includes(num[0])){ inp.style.borderColor='#c0392b'; inp.focus(); return; }
   btn.disabled=true; btn.textContent='...';
   try{
     const r=await fetch('/admin/set-number',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({token:TOKEN,client_id:clientId,number:num})});
     if(r.ok){ row.innerHTML='<div class="anmain"><div class="nm">'+esc(row.querySelector('.nm')?row.querySelector('.nm').textContent:'')+'</div></div><span class="saved">\\u2713 '+TT('Saved')+'</span>';
       T.no_number.parties=(T.no_number.parties||[]).filter(x=>x.client_id!==clientId);
       T.no_number.count=Math.max(0,(T.no_number.count||1)-1); }
-    else { btn.disabled=false; btn.textContent=TT('Save'); inp.style.borderColor='var(--k-bad)'; }
+    else { btn.disabled=false; btn.textContent=TT('Save'); inp.style.borderColor='#c0392b'; }
   }catch(e){ btn.disabled=false; btn.textContent=TT('Save'); }
 }
 load();
@@ -4541,7 +4707,7 @@ setInterval(load, 30000);
         f'<!doctype html><meta charset="utf-8">'
         f'<title>{title} - Today</title>{_FAVICON}'
         f'<meta name="viewport" content="width=device-width,initial-scale=1">'
-        f'<style>{_CSS}{look.TODAY}{look.HOLD}</style>'
+        f'<style>{_CSS}{_TODAY_CSS}</style>'
         f'<div class="wrap">{_topnav(token, lang, "today", biz=biz)}{body}</div>',
         lang))
 
@@ -4551,13 +4717,15 @@ def _setup_left(token: str, lang: str) -> str:
     from app.routers import start
     n = start.left(require_db(), _biz_by_token(token))
     return "" if not n else (
-        f'<a class="setup" href="/admin/start?token={_h(token)}&amp;lang={_h(lang)}">'
-        f'<span><b>Finish setting up ASVA</b>{n} step{"" if n == 1 else "s"} to go, about five minutes</span>'
-        '<i>Quick setup</i></a>')
+        f'<a href="/admin/start?token={_h(token)}&amp;lang={_h(lang)}" style="display:flex;align-items:center;gap:12px;'
+        'background:#17211b;color:#f2f6f3;text-decoration:none;border-radius:16px;padding:14px 18px;margin:14px 0">'
+        f'<span style="flex:1"><b>Finish setting up ASVA</b><br><span style="opacity:.8">{n} step{"" if n == 1 else "s"} '
+        'to go, about five minutes</span></span><span style="background:#F2B705;color:#14201B;font-weight:700;'
+        'border-radius:12px;padding:10px 16px">Quick setup</span></a>')
 
 
 @router.get("/admin/today/data")
-def admin_today_data(token: str = Query(...), lang: str = "hinglish"):
+def admin_today_data(token: str = Query(...)):
     """JSON behind the Today home. Best-effort - always returns a usable shape."""
     biz = _biz_by_token(token)
     db = require_db()
@@ -4574,7 +4742,7 @@ def admin_today_data(token: str = Query(...), lang: str = "hinglish"):
             stale = synced_dt.astimezone(_TODAY_IST).date() != _dt.datetime.now(_TODAY_IST).date()
     except Exception:
         stale = True
-    data["sync"] = {"label": i18n.translate_html(label, lang), "stale": stale}
+    data["sync"] = {"label": f"Tally: {label}", "stale": stale}
     return data
 
 
@@ -4611,7 +4779,7 @@ def _inr_digits(n) -> str:
 
 
 def _inr(n) -> str:
-    return "₹" + _inr_digits(n)
+    return "Rs " + _inr_digits(n)
 
 
 @router.get("/admin/setup", response_class=HTMLResponse)
@@ -4623,16 +4791,16 @@ def admin_setup(token: str = Query(...), lang: str = Query("english")):
     biz = _biz_by_token(token)
     upi_cur = (biz.get("upi_vpa") or "").replace('"', "&quot;")
     # Every choice control on this page carries an EXPLICIT colour. The shared
-    # _CSS sets button{color:var(--k-paper)} for the green primary, and a choice button
+    # _CSS sets button{color:#fff} for the green primary, and a choice button
     # that forgets to restate its own colour renders white on white, so the
     # owner cannot read what they are picking.
     cat_opts = "".join(
-        f'<option value="{k}" style="color:var(--k-ink);background:var(--k-sheet)">{v} &middot; '
+        f'<option value="{k}" style="color:#2F3437;background:#fff">{v} &middot; '
         f'{CATEGORY_CREDIT_DAYS.get(k, 30)} days</option>'
         for k, v in CATEGORY_LABELS.items())
     cat_days = json.dumps(CATEGORY_CREDIT_DAYS)
     body = f"""
-<div style="font-weight:800;letter-spacing:.18em;font-size:.78rem;color:var(--k-good)">ASVA</div>
+<div style="font-weight:800;letter-spacing:.18em;font-size:.78rem;color:#0a7d33">ASVA</div>
 <h1 style="margin:6px 0 4px">Let us set up {_h(names.clean_business(biz['business_name']))}</h1>
 <div class="muted">Four answers, about a minute. You can change any of it later from the
 Reminders tab, and nothing goes out to a customer until you have seen it.</div>
@@ -4675,7 +4843,7 @@ Reminders tab, and nothing goes out to a customer until you have seen it.</div>
    </div>
  </div></div>
 
- <div style="margin-top:22px;padding-top:18px;border-top:1px solid var(--k-line)">
+ <div style="margin-top:22px;padding-top:18px;border-top:1px solid #EAEAEA">
    <button onclick="finish()" style="font-size:1.05rem;padding:13px 26px">Save and continue</button>
    <span id="msg" class="okmsg"></span></div>
  <div class="hint" id="donehint" style="display:none;margin-top:14px">
@@ -4690,30 +4858,30 @@ Reminders tab, and nothing goes out to a customer until you have seen it.</div>
    </div>
    <div style="margin-top:12px">
      <a href="/admin/whatsapp?token={_h(token)}&amp;lang={_h(lang)}"
-        style="display:inline-block;background:var(--k-ink);color:var(--k-paper);text-decoration:none;
+        style="display:inline-block;background:#0a7d33;color:#fff;text-decoration:none;
                padding:11px 18px;border-radius:8px;font-weight:600">Connect WhatsApp now</a>
      <a href="/admin/start?token={_h(token)}&amp;lang={_h(lang)}"
-        style="display:inline-block;margin-left:12px;color:var(--k-good);font-weight:600">See what is left</a>
+        style="display:inline-block;margin-left:12px;color:#0a7d33;font-weight:600">See what is left</a>
    </div>
  </div>
 </div>
 <style>
- .sq{{display:flex;gap:14px;padding:18px 0;border-top:1px solid var(--k-line)}}
+ .sq{{display:flex;gap:14px;padding:18px 0;border-top:1px solid #F0F0EE}}
  .sq:first-child{{border-top:0;padding-top:4px}}
  .sb{{flex:1;min-width:0}}
- .st{{font-weight:700;font-size:1.02rem;color:var(--k-ink)}}
- .sn{{flex:none;width:28px;height:28px;border-radius:999px;background:var(--k-good-bg);color:var(--k-good);
+ .st{{font-weight:700;font-size:1.02rem;color:#2F3437}}
+ .sn{{flex:none;width:28px;height:28px;border-radius:999px;background:#eaf7ee;color:#0a5d28;
    font-weight:800;font-size:.9rem;display:flex;align-items:center;justify-content:center;margin-top:1px}}
- #cat{{font:inherit;padding:11px 12px;border:1px solid var(--k-line);border-radius:8px;
-   background:var(--k-sheet);color:var(--k-ink);width:100%;max-width:360px;box-sizing:border-box}}
+ #cat{{font:inherit;padding:11px 12px;border:1px solid #EAEAEA;border-radius:8px;
+   background:#fff;color:#2F3437;width:100%;max-width:360px;box-sizing:border-box}}
  #upi{{max-width:360px}}
- .seg{{display:inline-flex;border:1px solid var(--k-line);border-radius:8px;overflow:hidden;flex-wrap:wrap}}
+ .seg{{display:inline-flex;border:1px solid #EAEAEA;border-radius:8px;overflow:hidden;flex-wrap:wrap}}
  /* Explicit colour on BOTH states. The shared button rule is white-on-green,
     and a choice button that inherits it is unreadable on this white card. */
- .seg button{{background:var(--k-sheet);color:var(--k-ink);border:0;border-radius:0;padding:10px 18px;cursor:pointer}}
- .seg button + button{{border-left:1px solid var(--k-line)}}
- .seg button:hover{{background:var(--k-paper-2)}}
- .seg button.on{{background:var(--k-ink);color:var(--k-paper)}}
+ .seg button{{background:#fff;color:#2F3437;border:0;border-radius:0;padding:10px 18px;cursor:pointer}}
+ .seg button + button{{border-left:1px solid #EAEAEA}}
+ .seg button:hover{{background:#F4F9F4}}
+ .seg button.on{{background:#0a7d33;color:#fff}}
 </style>
 <script>
 const TOKEN = {token!r};
@@ -4769,7 +4937,7 @@ async function finish() {{
         f'<!doctype html><meta charset="utf-8">'
         f'<title>ASVA - Setup</title>{_FAVICON}'
         f'<meta name="viewport" content="width=device-width,initial-scale=1">'
-        f'<style>{_CSS}{look.HOLD}</style><div class="wrap">{body}</div>', lang))
+        f'<style>{_CSS}</style><div class="wrap">{body}</div>', lang))
 
 
 # -- Start with ten --------------------------------------------------------
@@ -4817,7 +4985,7 @@ def admin_pick(token: str = Query(...), lang: str = Query("english"),
         return HTMLResponse(_ui_translate(
             f'<!doctype html><meta charset="utf-8"><title>ASVA - Pick</title>'
             f'{_FAVICON}<meta name="viewport" content="width=device-width,initial-scale=1">'
-            f'<style>{_CSS}{look.HOLD}</style><div class="wrap">{body}</div>', lang))
+            f'<style>{_CSS}</style><div class="wrap">{body}</div>', lang))
 
     rows = []
     for r in ranked:
@@ -4832,7 +5000,7 @@ def admin_pick(token: str = Query(...), lang: str = Query("english"),
                f'This adds to them.</div>' if on_now else '')
     rows_html = "".join(rows)
     body = f"""
-<a href="/admin?token={_h(token)}&amp;lang={_h(lang)}" style="color:var(--k-good);font-weight:600;text-decoration:none">&larr; Back</a>
+<a href="/admin?token={_h(token)}&amp;lang={_h(lang)}" style="color:#0a7d33;font-weight:600;text-decoration:none">&larr; Back</a>
 <h1 style="margin:6px 0 4px">Who should ASVA chase?</h1>
 <div class="muted" style="max-width:600px">These are the customers who owe you the
 most, for the longest. ASVA will remind only the ones you leave ticked and will
@@ -4840,7 +5008,7 @@ stay completely silent about everybody else.</div>
 
 <div class="card" style="margin-top:18px;max-width:640px">
  {rows_html}
- <div style="margin-top:18px;padding-top:16px;border-top:1px solid var(--k-line)">
+ <div style="margin-top:18px;padding-top:16px;border-top:1px solid #EAEAEA">
   <button onclick="go()" id="gob" style="font-size:1.05rem;padding:13px 26px">
    Start with these <span id="cnt">{len(ranked)}</span></button>
   <span id="msg" class="okmsg"></span>
@@ -4854,12 +5022,12 @@ stay completely silent about everybody else.</div>
 </div>
 <style>
  .prow{{display:flex;align-items:center;gap:12px;padding:11px 0;
-   border-top:1px solid var(--k-line);cursor:pointer}}
+   border-top:1px solid #F0F0EE;cursor:pointer}}
  .prow:first-child{{border-top:0}}
- .prow input{{width:18px;height:18px;flex:none;accent-color:var(--k-good)}}
- .pn{{flex:1;min-width:0;font-weight:600;color:var(--k-ink);overflow-wrap:anywhere}}
- .pa{{font-variant-numeric:tabular-nums;font-weight:700;color:var(--k-ink)}}
- .pd{{flex:none;width:110px;text-align:right;color:var(--k-ink-2);font-size:.86rem}}
+ .prow input{{width:18px;height:18px;flex:none;accent-color:#0a7d33}}
+ .pn{{flex:1;min-width:0;font-weight:600;color:#2F3437;overflow-wrap:anywhere}}
+ .pa{{font-variant-numeric:tabular-nums;font-weight:700;color:#2F3437}}
+ .pd{{flex:none;width:110px;text-align:right;color:#787774;font-size:.86rem}}
  @media(max-width:520px){{
    .prow{{flex-wrap:wrap}}
    .pn{{flex-basis:100%}}
@@ -4896,7 +5064,7 @@ async function go(){{
         f'<!doctype html><meta charset="utf-8">'
         f'<title>ASVA - Who to chase</title>{_FAVICON}'
         f'<meta name="viewport" content="width=device-width,initial-scale=1">'
-        f'<style>{_CSS}{look.HOLD}</style><div class="wrap">{body}</div>', lang))
+        f'<style>{_CSS}</style><div class="wrap">{body}</div>', lang))
 
 
 @router.post("/admin/pick/save")
@@ -5047,8 +5215,8 @@ async function poll(){{
   el('<p><b>Connected.</b> Your reminders and bills now go from ASVA\\'s server, even when this computer is off.</p>'
    + '<div class="hint">If WhatsApp shows an older ASVA entry under Linked devices, you can log it out. '
    + 'ASVA now sends only from the server.</div>'
-   + '<button id="wa_off" onclick="disconnect()" style="margin-top:16px;background:var(--k-sheet);color:var(--k-bad);'
-   + 'border:1px solid var(--k-bad)">Take my WhatsApp off the server</button>'
+   + '<button id="wa_off" onclick="disconnect()" style="margin-top:16px;background:#fff;color:#9F2F2D;'
+   + 'border:1px solid #9F2F2D">Take my WhatsApp off the server</button>'
    + '<div class="hint" style="margin-top:8px">Your number is unlinked from ASVA\\'s server and sending moves '
    + 'back to this computer, so ASVA must be open here for reminders to go out. Your customers, bills and '
    + 'history are not touched. You can move it back any time.</div>');
@@ -5059,7 +5227,7 @@ poll();
         f'<!doctype html><meta charset="utf-8">'
         f'<title>ASVA - WhatsApp</title>{_FAVICON}'
         f'<meta name="viewport" content="width=device-width,initial-scale=1">'
-        f'<style>{_CSS}{look.HOLD}</style><div class="wrap">{body}</div>', lang))
+        f'<style>{_CSS}</style><div class="wrap">{body}</div>', lang))
 
 
 @router.get("/admin/analytics", response_class=HTMLResponse)
@@ -5153,7 +5321,7 @@ def admin_analytics(token: str = Query(...), lang: str = Query("english")):
     cmax = max((v for _, v in last6), default=Decimal(1)) or Decimal(1)
     coll_html = "".join(
         f'<div class="age"><div class="lbl">{m}</div>'
-        f'<div class="barwrap"><i style="width:{float(v / cmax * 100):.1f}%;background:var(--k-good)"></i></div>'
+        f'<div class="barwrap"><i style="width:{float(v / cmax * 100):.1f}%;background:#346538"></i></div>'
         f'<div class="amt">{_inr(v)}</div></div>'
         for m, v in last6)
 
@@ -5175,7 +5343,7 @@ def admin_analytics(token: str = Query(...), lang: str = Query("english")):
         f'<!doctype html><meta charset="utf-8">'
         f'<title>{biz.get("business_name") or "ASVA"} - Analytics</title>{_FAVICON}'
         f'<meta name="viewport" content="width=device-width,initial-scale=1">'
-        f'<style>{_CSS}{look.HOLD}</style><div class="wrap">{_topnav(token, lang, "analytics", biz=biz)}{body}</div>',
+        f'<style>{_CSS}</style><div class="wrap">{_topnav(token, lang, "analytics", biz=biz)}{body}</div>',
         lang))
 
 
@@ -5231,8 +5399,8 @@ def admin_payments(token: str = Query(...), lang: str = Query("english")):
     <div class="hint" style="margin:2px 0 8px">Type the customer's name to find them. You confirm the amount and deposit account next, then post it into Tally. Nothing posts without your confirm.</div>
     <label>Customer</label>
     <input id="addsearch" placeholder="Type a name to search..." autocomplete="off" oninput="filterAdd()"
-      style="width:100%;box-sizing:border-box;padding:11px 12px;border:1px solid var(--k-line);border-radius:8px;font:inherit">
-    <div id="addlist" style="max-height:240px;overflow:auto;border:1px solid var(--k-line);border-radius:8px;margin-top:8px;display:none"></div>
+      style="width:100%;box-sizing:border-box;padding:11px 12px;border:1px solid #EAEAEA;border-radius:8px;font:inherit">
+    <div id="addlist" style="max-height:240px;overflow:auto;border:1px solid #EAEAEA;border-radius:8px;margin-top:8px;display:none"></div>
     <div style="margin-top:18px;display:flex;gap:10px">
       <button onclick="pickAdd()" id="addnext">Next</button>
       <button class="ghost" onclick="closeAdd()">Cancel</button>
@@ -5326,8 +5494,8 @@ function render(){{
   let qh = Q.length ? Q.map(q=>(
     '<div class="prow"><div class="pmain"><b>'+esc(q.party_display||q.party_ledger)+'</b> '+statusChip(q.status)+
       '<div class="meta">&#8377;'+inr(q.amount)+' &middot; into '+esc(q.deposit_ledger||'Cash')+'</div>'+
-      (q.error?'<div class="said" style="color:var(--k-bad)">'+esc(q.error)+'</div>':'')+
-      (q.agent_offline?'<div class="said" style="color:var(--k-warn)">&#9888; Waiting '+q.waiting_mins+'m &middot; open ASVA on the shop PC (Tally open) so this posts. It will send itself once the agent runs.</div>':'')+
+      (q.error?'<div class="said" style="color:#9f2f2d">'+esc(q.error)+'</div>':'')+
+      (q.agent_offline?'<div class="said" style="color:#956400">&#9888; Waiting '+q.waiting_mins+'m &middot; open ASVA on the shop PC (Tally open) so this posts. It will send itself once the agent runs.</div>':'')+
     '</div><div class="pacts">'+
       (q.status==='pending'||q.status==='failed'
         ? '<button class="mini" onclick=\\'enterPending('+JSON.stringify(q.id)+')\\'>Review &amp; post</button>'+
@@ -5354,7 +5522,7 @@ function render(){{
         const what = '<b>'+esc(x.name)+'</b> tapped Pay <b>&#8377;'+inr(x.amount)+'</b>'+(x.note?' <span class="meta">('+esc(x.note)+')</span>':'');
         if(x.resolved_by){{
           const how = x.resolved_by==='tally' ? 'Received in Tally' : x.resolved_by==='screenshot' ? 'Customer sent proof' : 'You recorded it';
-          return '<div class="prow"><div class="pmain">'+what+'<div class="meta">'+when+' &middot; <span style="color:var(--k-good)">&#10003; '+how+'</span></div></div></div>';
+          return '<div class="prow"><div class="pmain">'+what+'<div class="meta">'+when+' &middot; <span style="color:#0a7d33">&#10003; '+how+'</span></div></div></div>';
         }}
         return '<div class="prow"><div class="pmain">'+what+'<div class="meta">'+when+' &middot; look for this amount in your bank or UPI app</div></div>'+
           '<div class="pacts">'+
@@ -5403,7 +5571,7 @@ function enterPending(id){{
   if(q.ocr_ref) bits.push('Ref: '+q.ocr_ref);
   let html = bits.join(' &middot; ');
   if(q.ocr_confidence!=null && q.ocr_confidence < 0.6)
-    html += (html?'<br>':'')+'<span style="color:var(--k-warn)">&#9888; Blurry screenshot - please check the amount.</span>';
+    html += (html?'<br>':'')+'<span style="color:#956400">&#9888; Blurry screenshot - please check the amount.</span>';
   document.getElementById('cfocr').innerHTML = html;
 }}
 async function postReceipt(){{
@@ -5471,15 +5639,15 @@ let ADD_CID='';
 function renderAddList(q){{
   const box=document.getElementById('addlist');
   q=(q||'').trim().toLowerCase();
-  if(!ADDCLIENTS.length){{ box.style.display='block'; box.innerHTML='<div class="addrow" style="padding:12px;color:var(--k-ink-2)">No customers found</div>'; return; }}
+  if(!ADDCLIENTS.length){{ box.style.display='block'; box.innerHTML='<div class="addrow" style="padding:12px;color:#787774">No customers found</div>'; return; }}
   let list = q ? ADDCLIENTS.filter(c=>(c.name||'').toLowerCase().includes(q)) : ADDCLIENTS;
   list = list.slice(0,60);
   box.style.display='block';
   box.innerHTML = list.length
     ? list.map(c=>'<div class="addrow" data-cid="'+esc(c.client_id)+'" onclick="pickRow(this.dataset.cid)"'
-        +' style="padding:11px 13px;cursor:pointer;border-bottom:1px solid var(--k-line);display:flex;justify-content:space-between;gap:10px">'
-        +'<span>'+esc(c.name)+'</span>'+(c.outstanding>0?('<span style="color:var(--k-ink-2)">\\u20b9'+inr(c.outstanding)+'</span>'):'')+'</div>').join('')
-    : '<div class="addrow" style="padding:12px;color:var(--k-ink-2)">No match. Try another spelling.</div>';
+        +' style="padding:11px 13px;cursor:pointer;border-bottom:1px solid #F2F1EE;display:flex;justify-content:space-between;gap:10px">'
+        +'<span>'+esc(c.name)+'</span>'+(c.outstanding>0?('<span style="color:#787774">\\u20b9'+inr(c.outstanding)+'</span>'):'')+'</div>').join('')
+    : '<div class="addrow" style="padding:12px;color:#787774">No match. Try another spelling.</div>';
 }}
 function filterAdd(){{ ADD_CID=''; renderAddList(document.getElementById('addsearch').value); }}
 function pickRow(cid){{
@@ -5487,7 +5655,7 @@ function pickRow(cid){{
   const c=ADDCLIENTS.find(x=>x.client_id===cid)||{{}};
   document.getElementById('addsearch').value=c.name||'';
   const box=document.getElementById('addlist');
-  box.innerHTML='<div class="addrow" style="padding:11px 13px;background:var(--k-good-bg);color:var(--k-good);font-weight:600;display:flex;justify-content:space-between;gap:10px">'
+  box.innerHTML='<div class="addrow" style="padding:11px 13px;background:#EDF3EC;color:#346538;font-weight:600;display:flex;justify-content:space-between;gap:10px">'
     +'<span>\\u2713 '+esc(c.name||'')+'</span>'+(c.outstanding>0?('<span>\\u20b9'+inr(c.outstanding)+'</span>'):'')+'</div>';
 }}
 async function openAdd(){{
@@ -5502,7 +5670,7 @@ async function openAdd(){{
     ADDCLIENTS=d.clients||[];
     renderAddList('');
     si.focus();
-  }}catch(e){{ box.style.display='block'; box.innerHTML='<div class="addrow" style="padding:12px;color:var(--k-bad)">Could not load customers</div>'; }}
+  }}catch(e){{ box.style.display='block'; box.innerHTML='<div class="addrow" style="padding:12px;color:#9f2f2d">Could not load customers</div>'; }}
 }}
 function closeAdd(){{document.getElementById('addcf').style.display='none';}}
 function pickAdd(){{
@@ -5521,9 +5689,40 @@ setInterval(load, 15000);   // reflect posted/failed status as the agent works
         f'<!doctype html><meta charset="utf-8">'
         f'<title>{title} - Payments</title>{_FAVICON}'
         f'<meta name="viewport" content="width=device-width,initial-scale=1">'
-        f'<style>{_CSS}{look.PAYMENTS}{look.HOLD}</style>'
+        f'<style>{_CSS}{_PAYMENTS_CSS}</style>'
         f'<div class="wrap">{_topnav(token, lang, "payments", biz=biz)}{body}</div>',
         lang))
+
+
+_PAYMENTS_CSS = """
+ .cols{display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:18px;margin-top:14px}
+ .colp{min-width:0}
+ .card.pad0{padding:0}
+ .prow{display:flex;gap:12px;align-items:flex-start;flex-wrap:wrap;padding:14px 16px;border-bottom:1px solid #EAEAEA}
+ .prow:last-child{border-bottom:0}
+ .pmain{flex:1;min-width:180px}
+ .cnt{display:inline-block;background:#EDF3EC;color:#346538;font-size:.72rem;font-weight:700;border-radius:9999px;padding:1px 9px;vertical-align:middle;margin-left:4px}
+ .postnote{color:#1F6C9F;font-size:.85rem;margin:2px 0 8px}
+ .flash{max-height:0;overflow:hidden;opacity:0;transition:all .25s ease;background:#EDF3EC;color:#346538;border-radius:10px;font-weight:600;padding:0 14px}
+ .flash.on{max-height:60px;opacity:1;padding:11px 14px;margin-top:12px}
+ .pmain b{font-weight:600}
+ .said{color:#5a6b60;font-size:.86rem;margin-top:4px;line-height:1.45}
+ .meta{color:#787774;font-size:.82rem;margin-top:4px;font-variant-numeric:tabular-nums}
+ .pacts{display:flex;flex-direction:column;gap:6px;flex-shrink:0}
+ .mini{padding:7px 12px;font-size:.82rem;border-radius:7px}
+ button.ghost{background:#fff;color:#2F3437;border:1px solid #EAEAEA}
+ button.ghost:hover{background:#f4f4f1}
+ .empty{color:#787774;padding:24px 16px;text-align:center;line-height:1.5}
+ .chip{display:inline-block;font-size:.7rem;font-weight:700;padding:2px 8px;border-radius:9999px;letter-spacing:.03em;vertical-align:middle}
+ .chip.wait{background:#E1F3FE;color:#1F6C9F}
+ .chip.bad{background:#FDEBEC;color:#9F2F2D}
+ .cfback{position:fixed;inset:0;background:rgba(0,0,0,.45);z-index:20;align-items:center;justify-content:center}
+ .cfbox{background:#fff;border-radius:14px;padding:22px 24px;max-width:420px;width:92%;max-height:90vh;overflow:auto;box-shadow:0 20px 50px rgba(0,0,0,.25)}
+ .cfbox h3{margin:0 0 6px;font-size:1.1rem}
+ .cfbox select,.cfbox input[type=date]{font:inherit;padding:10px 12px;border:1px solid #EAEAEA;border-radius:8px;background:#fff;width:100%;box-sizing:border-box}
+ .cfparty{background:#F7F6F3;border:1px solid #EAEAEA;border-radius:8px;padding:8px 12px;font-weight:600;font-size:.92rem;margin-bottom:6px}
+ .cfparty:empty{display:none}
+"""
 
 
 @router.get("/admin/payments/data")
@@ -5928,7 +6127,7 @@ def admin_accounts(token: str = Query(...), lang: str = Query("english")):
     # Extra UPI IDs and the bank fold away; open when any of them is filled in.
     more_open = " open" if any(b.get(k) for k in ("upi_vpa_2", "upi_vpa_3", "bank_account_no",
                                                    "bank_account_name", "bank_ifsc", "bank_name")) else ""
-    body = f"""<style>details.more2{{margin-top:14px}}details.more2>summary{{cursor:pointer;color:var(--k-ink);font-weight:600}}</style>
+    body = f"""<style>details.more2{{margin-top:14px}}details.more2>summary{{cursor:pointer;color:#1f6c9f;font-weight:600}}</style>
 <h1>Settings</h1>
 <div class="muted">{b['business_name']}</div>
 <div class="card" style="margin-top:20px;max-width:560px">
@@ -5960,11 +6159,11 @@ def admin_accounts(token: str = Query(...), lang: str = Query("english")):
  <label style="margin-top:16px">Udyam registration number</label>
  <input id="udyam" value="{val('udyam_number')}" placeholder="UDYAM-TN-00-0000000">
  <div class="hint" style="margin-top:8px">Registered as a micro or small enterprise? This lets you claim interest and file free at <b>odr.msme.gov.in</b>. Not registered? It is free at <b>udyamregistration.gov.in</b>.</div>
- <details style="margin-top:8px"><summary style="cursor:pointer;color:var(--k-ink);font-size:.86rem">Why this matters</summary>
+ <details style="margin-top:8px"><summary style="cursor:pointer;color:#1f6c9f;font-size:.86rem">Why this matters</summary>
   <div class="hint" style="margin-top:6px">Section 16 of the MSMED Act gives you interest at three times the RBI bank rate, compounded monthly, from the day payment was due. On a debt a few years old that is often more than the bill itself. Register before you need it: it does not revive a claim that has already run out of time.</div>
  </details>
  <label style="margin-top:16px">Shop address (as it should appear on a notice)</label>
- <textarea id="addr" rows="3" placeholder="12 Main Bazaar Road&#10;Chennai 600001" style="width:100%;font:inherit;padding:11px 12px;border:1px solid var(--k-line);border-radius:8px;box-sizing:border-box">{val('shop_address')}</textarea>
+ <textarea id="addr" rows="3" placeholder="12 Main Bazaar Road&#10;Chennai 600001" style="width:100%;font:inherit;padding:11px 12px;border:1px solid #EAEAEA;border-radius:8px;box-sizing:border-box">{val('shop_address')}</textarea>
  <div style="margin-top:18px"><button onclick="saveLegal()">Save</button><span id="lmsg" class="okmsg"></span></div>
 </div>
 {mail_card}
@@ -6042,7 +6241,7 @@ async function save() {{
         f'<!doctype html><meta charset="utf-8">'
         f'<title>{b.get("business_name") or "ASVA"} - Settings</title>{_FAVICON}'
         f'<meta name="viewport" content="width=device-width,initial-scale=1">'
-        f'<style>{_CSS}{look.HOLD}</style><div class="wrap">{_topnav(token, lang, "accounts", biz=b)}{body}</div>',
+        f'<style>{_CSS}</style><div class="wrap">{_topnav(token, lang, "accounts", biz=b)}{body}</div>',
         lang))
 
 

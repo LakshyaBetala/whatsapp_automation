@@ -312,14 +312,15 @@ def _schedule(db, biz: dict, client: dict, open_bills: list, today) -> dict:
     the next message", and the only place that existed was the desktop.
     """
     try:
-        from app.routers.admin import _client_anchor, _next_reminder, _reached, _sent_points
+        from app.routers.admin import _next_reminder, _client_anchor
         row = (db.table("businesses").select(
             "id, reminder_style, reminder_cadence, overdue_repeat_days, "
             "overdue_max_repeats, weekly_off_day, blackout_dates, reminder_hour")
             .eq("id", biz["id"]).limit(1).execute()).data or [{}]
         full = {**biz, **(row[0] or {})}
-        args = (full, open_bills, int(client.get("credit_days") or 30), today, _client_anchor(client))
-        label, colour = _next_reminder(*args, _sent_points(db, biz["id"], [_reached(*args)]))
+        label, colour = _next_reminder(
+            full, open_bills, int(client.get("credit_days") or 30), today,
+            _client_anchor(client))
         return {"label": label or "", "colour": colour or ""}
     except Exception:
         return {"label": "", "colour": ""}
