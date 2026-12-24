@@ -15,6 +15,9 @@ from __future__ import annotations
 
 import datetime as _dt
 import logging
+import os
+import re
+import time
 
 log = logging.getLogger(__name__)
 IST = _dt.timezone(_dt.timedelta(hours=5, minutes=30))
@@ -54,12 +57,12 @@ def get_today(db, business_id: str) -> dict | None:
             "held": list(r[0].get("checkpoint_held") or [])}
 
 
-def hold(db, business_id: str, client_id: str) -> bool:
-    """Add one party to today's hold list (skip its reminder today)."""
+def hold(db, business_id: str, client_id: str, on: bool = True) -> bool:
+    """Add one party to today's hold list (skip its reminder today), or take it off again (on=False)."""
     cur = get_today(db, business_id)
     if cur is None:
         return False
-    held = sorted(set(cur["held"]) | {client_id})
+    held = sorted(set(cur["held"]) | {client_id} if on else set(cur["held"]) - {client_id})
     try:
         db.table("businesses").update({"checkpoint_held": held}).eq("id", business_id).execute()
         return True
@@ -98,3 +101,32 @@ def held_sets(db, business_ids: list[str]) -> dict[str, set]:
         if str(r.get("checkpoint_date") or "")[:10] == today:
             out[r["id"]] = set(r.get("checkpoint_held") or [])
     return out
+
+
+# shortcut: a file on this one server, not a column; move it to the businesses row if ASVA ever runs on two.
+def _seen_file(business_id: str) -> str:
+    root = os.environ.get("ASVA_APP_SEEN") or os.path.join(
+        os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "logs", "app_seen")
+    return os.path.join(root, re.sub(r"[^0-9A-Za-z-]", "", str(business_id)) or "unknown")
+
+
+def app_opened(business_id: str) -> None:
+    """The owner looked at the day in the app just now."""
+    try:
+        path = _seen_file(business_id)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w"):
+            pass
+    except OSError:
+        log.warning("could not note that the app was opened")
+
+
+def in_app(business_id: str) -> bool:
+    """Is the app this owner's daily message? Only while they really open it: 2 days away and WhatsApp takes over."""
+    from app.config import settings
+    if not settings.owner_daily_in_app:
+        return False
+    try:
+        return time.time() - os.path.getmtime(_seen_file(business_id)) < 2 * 86400
+    except OSError:
+        return False

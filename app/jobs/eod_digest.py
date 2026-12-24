@@ -397,6 +397,7 @@ async def run() -> None:
     )
     businesses = biz_resp.data or []
 
+    from app.services import checkpoint
     from app.services import subscription as subs
     from app.services import license as lic
 
@@ -409,6 +410,9 @@ async def run() -> None:
             dh = settings.eod_digest_hour if dh is None else int(dh)
             if now_ist.hour < dh:
                 skipped += 1
+                continue
+            if checkpoint.in_app(biz["id"]):
+                skipped += 1                           # the same summary is in their app from 8 pm
                 continue
             if await _digest_sent_today(db, biz["id"], today):
                 skipped += 1

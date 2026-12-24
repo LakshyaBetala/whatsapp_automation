@@ -3,7 +3,8 @@
 The watchdog (jobs/monitor.py) calls ``reconcile`` with the set of problems it
 currently sees. We open a NEW alert only for a problem that is not already open
 (so you get one email when a shop's WhatsApp drops, not one every 5 minutes),
-and we resolve alerts whose problem has cleared (with a short "recovered" note).
+and we resolve alerts whose problem has cleared. One issue is one mail, however
+often it drops and comes back.
 
 Email is best-effort and config-gated: with no SMTP set, alerts are still
 recorded in alert_log and shown in the Command Center - they just are not
@@ -21,6 +22,8 @@ from typing import Optional
 from app.config import settings
 
 log = logging.getLogger(__name__)
+
+CALM_H = 24          # a problem that comes back within this is still the same issue: no second mail
 
 
 def email_configured() -> bool:
@@ -77,11 +80,30 @@ def list_recent(db, limit: int = 40) -> list[dict]:
     return r.data or []
 
 
+def _already_mailed(rows: list[dict], now: _dt.datetime) -> set[tuple]:
+    """Issues already mailed and not over yet: an issue is over after CALM_H hours without the problem. `rows` are
+    past alerts, newest first. Pure; unit tested."""
+    def at(v):
+        return _dt.datetime.fromisoformat(str(v).replace("Z", "+00:00"))
+    calm, begun, done, mailed = _dt.timedelta(hours=CALM_H), {}, set(), set()
+    for a in rows:
+        key = _open_key(a)
+        if key in done:
+            continue
+        if begun.get(key, now) - at(a.get("resolved_at") or now.isoformat()) > calm:
+            done.add(key)                              # quiet for a day before this point: older rows are another issue
+            continue
+        begun[key] = at(a["created_at"])
+        if a.get("emailed"):
+            mailed.add(key)
+    return mailed
+
+
 def reconcile(db, problems: list[dict]) -> dict:
     """Open new alerts, resolve cleared ones. `problems` = the CURRENT issues,
     each {kind, business_id?, severity, title, body}. Returns counts + whether
-    anything was emailed. One email per newly-opened problem; one 'recovered'
-    email per critical that cleared.
+    anything was emailed. One mail per issue and none for a recovery: a flapping WhatsApp used
+    to send two mails each time and ate the mail allowance customers' mails also use.
     """
     now = _dt.datetime.now(_dt.timezone.utc).isoformat()
     open_now = list_open(db)
@@ -89,6 +111,11 @@ def reconcile(db, problems: list[dict]) -> dict:
     want_by_key = {(p["kind"], p.get("business_id")): p for p in problems}
 
     opened = resolved = emailed = 0
+    try:
+        mailed = _already_mailed(list_recent(db, 1000), _dt.datetime.now(_dt.timezone.utc))
+    except Exception:
+        log.exception("Could not read past alerts: nothing new is mailed this time")
+        mailed = set(want_by_key)
 
     # 1) Open the problems that are new (not already open).
     for key, p in want_by_key.items():
@@ -99,7 +126,7 @@ def reconcile(db, problems: list[dict]) -> dict:
         # Email ONLY critical health issues (backend/WhatsApp down, jobs stalled).
         # Warnings are still recorded in alert_log + shown in the Command Center,
         # just not mailed - so the inbox stays high-signal.
-        if sev == "critical":
+        if sev == "critical" and key not in mailed:
             did_mail = send_email(f"[ASVA CRITICAL] {p['title']}",
                                   (p.get("body") or p["title"]) +
                                   f"\n\nTime: {now}\nOpen your Command Center to check.")
@@ -122,9 +149,6 @@ def reconcile(db, problems: list[dict]) -> dict:
         try:
             db.table("alert_log").update({"resolved_at": now}).eq("id", a["id"]).execute()
             resolved += 1
-            if a.get("severity") == "critical":
-                send_email(f"[ASVA recovered] {a['title']}",
-                           f"This has recovered: {a['title']}\nTime: {now}")
         except Exception:
             log.exception("Failed to resolve alert %s", a.get("id"))
 

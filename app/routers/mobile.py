@@ -43,7 +43,9 @@ Endpoints:
   POST /m/api/pending/cancel   -> it was not a payment
   POST /m/api/signal/dismiss   -> clear a pay-page tap
   GET  /m/api/checkpoint       -> today's list, before it goes out
-  POST /m/api/hold             -> hold one party today (or all of them)
+  POST /m/api/hold             -> hold one party today (or all of them), or put one back (on=false)
+  GET  /m/api/day              -> how today went: received, bills made, promises
+  GET  /m/api/names            -> every party's name (new bill, voice)
   POST /m/api/photo-bill       -> read a bill from a photo
   POST /m/api/photo-bill/save  -> turn that reading into a real bill
   POST /m/api/party            -> add a party that is not in Tally yet
@@ -312,15 +314,14 @@ def _schedule(db, biz: dict, client: dict, open_bills: list, today) -> dict:
     the next message", and the only place that existed was the desktop.
     """
     try:
-        from app.routers.admin import _next_reminder, _client_anchor
+        from app.routers.admin import _client_anchor, _next_reminder, _reached, _sent_points
         row = (db.table("businesses").select(
             "id, reminder_style, reminder_cadence, overdue_repeat_days, "
             "overdue_max_repeats, weekly_off_day, blackout_dates, reminder_hour")
             .eq("id", biz["id"]).limit(1).execute()).data or [{}]
         full = {**biz, **(row[0] or {})}
-        label, colour = _next_reminder(
-            full, open_bills, int(client.get("credit_days") or 30), today,
-            _client_anchor(client))
+        args = (full, open_bills, int(client.get("credit_days") or 30), today, _client_anchor(client))
+        label, colour = _next_reminder(*args, _sent_points(db, biz["id"], [_reached(*args)]))
         return {"label": label or "", "colour": colour or ""}
     except Exception:
         return {"label": "", "colour": ""}
@@ -543,6 +544,7 @@ class _MHold(BaseModel):
     token: str
     client_id: str = ""
     all: bool = False
+    on: bool = True
 
 
 class _MPhoto(BaseModel):
@@ -1595,35 +1597,61 @@ def api_signal_dismiss(p: _MId):
     return admin_pay_signal_dismiss(PaySignalPayload(token=p.token, id=p.id))
 
 
+EVENING_HOUR = 20       # from 8 pm the day's result comes first in the app
+
+
 @router.get("/api/checkpoint")
 def api_checkpoint(token: str = Query("")):
-    """Today's list before it goes out, with who is already held.
+    """Today's list before it goes out: each party with the bills behind the amount, and who is held.
 
-    This is the morning checkpoint the chat used to ask about. Holding a
-    party who has already paid is a thirty-second job that stops an
-    embarrassing message, and it belongs on a screen, not in a thread.
-    """
+    This is the morning message, as a screen: the owner unticks who has already paid, and does nothing for the
+    rest, which go at the shop's reminder hour."""
+    import asyncio
+    from app.jobs import reminder_checkpoint as job
+    from app.jobs.reminder_sweep import _biz_hour
+    from app.services import checkpoint, license as lic, subscription as subs
     biz = _biz(token)
-    from app.services import checkpoint
-    cp = checkpoint.get_today(require_db(), biz["id"]) or {}
+    db, bid, now = require_db(), biz["id"], _dt.datetime.now(IST)
+    checkpoint.app_opened(bid)
+    full = {**biz, **(((db.table("businesses").select(job.BIZ_COLS).eq("id", bid).limit(1).execute()).data or [{}])[0] or {})}
+    hour = _biz_hour(full)
+    cp = checkpoint.get_today(db, bid)
+    if (cp is None and checkpoint.in_app(bid) and 6 <= now.hour < hour and full.get("reminders_enabled")
+            and subs.effective_status(full.get("plan_expires_on")) != "suspended" and not lic.is_dormant(full)):
+        due = asyncio.run(job._due_parties(db, full, now.date()))   # opened before the hourly job got there
+        if due and checkpoint.set_today(db, bid, due):
+            cp = {"items": due, "held": []}
+    cp = cp or {}
     held = set(cp.get("held") or [])
+    ids = [it.get("client_id") or it.get("id") for it in cp.get("items") or []]
+    bills: dict = {}
+    for i in range(0, len(ids), 40):
+        for b in (db.table("bills").select("client_id, invoice_number, outstanding, invoice_date, due_date")
+                  .eq("business_id", bid).in_("client_id", ids[i:i + 40])
+                  .in_("status", ["pending", "partial", "overdue"]).order("invoice_date").execute()).data or []:
+            bills.setdefault(b.get("client_id"), []).append(b)
     items = []
-    for it in (cp.get("items") or []):
-        cid = it.get("client_id") or it.get("id")
+    for cid, it in zip(ids, cp.get("items") or []):
+        mine = bills.get(cid) or []
         items.append({
             "client_id": cid,
             "name": names.clean_display(it.get("name") or "") or "(unnamed)",
-            "amount": _inr(it.get("amount") or 0),
+            "amount": _inr(it.get("amount") or 0), "amt": float(it.get("amount") or 0),
+            "late": max([_overdue_days(b.get("due_date"), now.date()) for b in mine] or [0]),
+            "bills": [{"no": b.get("invoice_number") or "", "date": str(b.get("invoice_date") or "")[:10],
+                       "amount": _inr(b.get("outstanding") or 0),
+                       "late": _overdue_days(b.get("due_date"), now.date())} for b in mine],
             "held": cid in held,
         })
-    return JSONResponse({"open": bool(cp), "items": items, "held": len(held)})
+    return JSONResponse({"open": bool(cp), "items": items, "held": sum(1 for i in items if i["held"]),
+                         "hour": hour, "gone": now.hour >= hour, "evening": now.hour >= EVENING_HOUR,
+                         "list_hour": max(0, hour - 1), "reminders_on": bool(full.get("reminders_enabled"))})
 
 
 @router.post("/api/hold")
 def api_hold(p: _MHold):
-    """Skip today's reminder for a party who has already paid. Nothing is
-    marked paid and nothing is written to Tally: the party simply comes back
-    on its next cadence day, which is what the chat's HOLD always did."""
+    """Skip today's reminder for a party who has already paid, or put it back (on=false). Nothing is marked paid
+    and nothing is written to Tally: the party simply comes back on its next cadence day."""
     biz = _biz(p.token)
     from app.services import checkpoint
     db = require_db()
@@ -1631,8 +1659,64 @@ def api_hold(p: _MHold):
         return JSONResponse({"ok": True, "held": checkpoint.hold_all(db, biz["id"])})
     if not p.client_id:
         raise HTTPException(status_code=400, detail="Pick a party to hold.")
-    checkpoint.hold(db, biz["id"], p.client_id)
+    if not checkpoint.hold(db, biz["id"], p.client_id, p.on):
+        raise HTTPException(status_code=409, detail="Today's list is not ready yet.")
     return JSONResponse({"ok": True, "held": 1})
+
+
+@router.get("/api/day")
+def api_day(token: str = Query("")):
+    """How today went: money received, bills made, promises given. The evening message, as a screen."""
+    from app.jobs.eod_digest import todays_bills
+    biz = _biz(token)
+    db, bid = require_db(), biz["id"]
+    day = _dt.datetime.now(IST).date()
+    got = (db.table("tally_receipts").select("client_id, amount").eq("business_id", bid)
+           .eq("receipt_date", day.isoformat()).execute()).data or []
+    made = todays_bills((db.table("bills").select("amount, client_id, invoice_number, tally_voucher_number")
+                         .eq("business_id", bid).eq("invoice_date", day.isoformat()).execute()).data or [])
+
+    def given_today(r):
+        try:
+            t = _dt.datetime.fromisoformat(str(r.get("created_at")).replace("Z", "+00:00"))
+            return (r.get("kind") or "promise") == "promise" and t.astimezone(IST).date() == day
+        except (TypeError, ValueError):
+            return False
+    said = [r for r in promises.open_for_business(db, bid) if given_today(r)]
+    ids = sorted({r["client_id"] for r in got + made + said if r.get("client_id")})
+    who: dict = {}
+    for i in range(0, len(ids), 40):
+        who.update({c["id"]: names.clean_display(c.get("name") or "") for c in
+                    (db.table("clients").select("id, name").in_("id", ids[i:i + 40]).execute()).data or []})
+
+    def rows(src, amount):
+        by: dict = {}
+        for r in src:
+            by[r.get("client_id")] = by.get(r.get("client_id"), 0) + float(r.get(amount) or 0)
+        return [{"client_id": c, "name": who.get(c) or "Cash", "amount": _inr(a)}
+                for c, a in sorted(by.items(), key=lambda kv: -kv[1])]
+    return JSONResponse({
+        "received": rows(got, "amount"), "received_total": _inr(sum(float(r.get("amount") or 0) for r in got)),
+        "bills": rows(made, "amount"), "bills_n": len(made),
+        "bills_total": _inr(sum(float(r.get("amount") or 0) for r in made)),
+        "promised": [{"client_id": r["client_id"], "name": who.get(r["client_id"]) or "A customer",
+                      "by": str(r.get("promise_date") or r.get("hold_until") or "")[:10]} for r in said]})
+
+
+@router.get("/api/names")
+def api_names(token: str = Query("")):
+    """Every party's name, for picking who a new bill is for and for finding a spoken name."""
+    biz = _biz(token)
+    db, out = require_db(), []
+    while True:                                            # 1,000 rows at a time is all the database gives
+        page = (db.table("clients").select("id, name, excluded").eq("business_id", biz["id"])
+                .is_("archived_at", "null").order("id").range(len(out), len(out) + 999).execute()).data or []
+        out += page
+        if len(page) < 1000:
+            break
+    return JSONResponse({"parties": sorted(
+        ({"id": c["id"], "name": names.clean_display(c.get("name") or "") or "(unnamed)"} for c in out),
+        key=lambda c: c["name"].lower())})
 
 
 @router.post("/api/photo-bill")

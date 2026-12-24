@@ -154,8 +154,8 @@ def test_excluded_party_is_off_the_chase_list_and_nudge():
     assert "c1" in chase_ids
     assert snap["no_number"]["count"] == 1        # only the non-excluded ower counts
     assert snap["chase"][0]["phone"] == ""        # no number -> empty dial string
-    # Outstanding total still reflects ALL money owed (excluded party still owes).
-    assert snap["outstanding"]["total"] == 590000
+    # The figure is what there is to collect, the same as the Parties page shows.
+    assert snap["outstanding"] == {"total": 90000, "party_count": 1}
 
 
 def test_build_today_tolerates_empty_shop():

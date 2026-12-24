@@ -218,6 +218,12 @@ def _message(items: list[dict], risky: list[str] | None = None) -> str:
     return "\n".join(lines)
 
 
+BIZ_COLS = ("id, business_name, whatsapp_number, plan, price_version, reminders_enabled, "
+            "reminder_cadence, reminder_hour, overdue_repeat_days, "
+            "overdue_max_repeats, plan_expires_on, checkpoint_date, last_seen, "
+            "weekly_off_day, send_on_holidays, blackout_dates, created_at")
+
+
 async def run() -> None:
     """Hourly. Each business previews once, at reminder_hour - checkpoint_lead_hours."""
     if not settings.enable_reminder_checkpoint:
@@ -227,10 +233,7 @@ async def run() -> None:
     today = now.date()
 
     biz_rows = (db.table("businesses")
-                .select("id, business_name, whatsapp_number, plan, price_version, reminders_enabled, "
-                        "reminder_cadence, reminder_hour, overdue_repeat_days, "
-                        "overdue_max_repeats, plan_expires_on, checkpoint_date, last_seen, "
-                        "weekly_off_day, send_on_holidays, blackout_dates, created_at")
+                .select(BIZ_COLS)
                 .eq("reminders_enabled", True).execute()).data or []
 
     for biz in biz_rows:
@@ -251,6 +254,10 @@ async def run() -> None:
                 continue   # already previewed today
 
             items = await _due_parties(db, biz, today)
+            if checkpoint.in_app(biz["id"]):
+                if checkpoint.get_today(db, biz["id"]) is None:      # opened meanwhile: keep the owner's ticks
+                    checkpoint.set_today(db, biz["id"], items)
+                continue
             risky = _at_risk_lines(db, biz["id"], today)
             silent = _silent_lines(db, biz["id"], today)
             for more in (silent, _unreachable_lines(db, biz["id"], today)):

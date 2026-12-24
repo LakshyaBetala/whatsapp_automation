@@ -250,7 +250,7 @@ def test_pwa_shell_serves_installable_html(monkeypatch):
     assert "/m/manifest.webmanifest" in r.text          # installable
     assert "serviceWorker" in r.text                    # registers the SW
     # Four destinations in a bottom bar, not a chat thread full of verbs.
-    for tab in ("Today", "Parties", "Payments", "Settings"):
+    for tab in ("Today", "Recovery", "Bills", "Salesmen"):
         assert "'" + tab + "'" in r.text, tab + " tab missing from the bottom bar"
     # The screen that decides whether a shop keeps ASVA.
     assert "Who should ASVA chase?" in r.text
@@ -831,3 +831,35 @@ def test_a_tally_voice_only_shop_sees_the_add_on_not_the_app(monkeypatch):
     db.tables["businesses"][0]["plan"] = "growth"
     assert c.get("/m/api/summary?token=tok-good").status_code == 200
     assert "lockedView" in c.get("/m").text
+
+
+@pytest.mark.skipif(_NODE is None, reason="needs node to run the phone's own code")
+def test_the_phone_voice_button_opens_the_right_thing():
+    """The spoken words choose a screen, a party or a bill to fill in. Nothing here can send or save."""
+    import json
+    from app.routers.mobile_ui import APP_HTML
+    js = APP_HTML[APP_HTML.index("var NOTNAME"):APP_HTML.index("function voiceOpen()")]
+    shop = [{"id": str(i), "name": n} for i, n in enumerate(
+        ["Gupta Stores", "Sharma Electricals", "Sharma Hardware", "Krishna Traders", "Balaji Traders", "Shree Lakshmi Agencies"])]
+    cases = {
+        "Gupta ka bill banao 2 ceiling fan 1800": ("bill", ["Gupta Stores"], "2 ceiling fan 1800"),
+        "make a bill for Balaji": ("bill", ["Balaji Traders"], ""),
+        "Sharma ka balance batao": ("party", ["Sharma Electricals", "Sharma Hardware"], None),
+        "Sharma Hardware kitna baki hai": ("party", ["Sharma Hardware"], None),
+        "krisna": ("party", ["Krishna Traders"], None),
+        "laxmi ka khata": ("party", ["Shree Lakshmi Agencies"], None),
+        "Verma ka khata": ("none", None, None),
+        "kitna udhaar hai": ("parties", None, None),
+        "lakshmi ka khata": ("party", ["Shree Lakshmi Agencies"], None),
+        "aaj ki list dikhao": ("today", None, None),
+        "salesman kholo": ("team", None, None),
+        "recovery dikhao": ("parties", None, None),
+        "new bill": ("bills", None, None),
+        "Mehta ka bill 2 fan": ("none", None, None),
+        "traders": ("none", None, None),
+    }
+    out = subprocess.run([_NODE, "-e", js + "\nconsole.log(JSON.stringify(" + json.dumps(list(cases)) + ".map(t => voicePlan(t, "
+                          + json.dumps(shop) + "))))"], capture_output=True, text=True)
+    assert out.returncode == 0, out.stderr
+    for (said, (screen, who, items)), got in zip(cases.items(), json.loads(out.stdout)):
+        assert (got["open"], [h["name"] for h in got["hits"]] if who else None, got.get("items")) == (screen, who, items), (said, got)

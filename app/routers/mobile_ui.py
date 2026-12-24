@@ -5,7 +5,8 @@ single HTML document and talks to /m/api/* with the shop's own token.
 
 Layout rules this file keeps to, because a shopkeeper uses it one-handed while
 standing in his shop:
-  - four destinations, in a bottom bar within thumb reach, never a hamburger;
+  - four screens, never more: Today (the day's list, then its result), Recovery (who
+    owes), Bills, Salesmen. Settings sit behind the gear, voice is a button on top;
   - one job per screen, and the first screen answers "what do I do now";
   - money is tabular-nums and Indian-grouped, so lakhs read at a glance;
   - urgency is a stripe down the left of a row, not a rainbow of pills;
@@ -381,6 +382,8 @@ var I = {
   bell:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M18 15.5V10a6 6 0 1 0-12 0v5.5L4.5 18h15z"/><path d="M9.5 21h5"/></svg>',
   tick:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 12.5l5 5 10-11"/></svg>',
   find:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="11" cy="11" r="6.2"/><path d="M15.6 15.6 21 21"/></svg>',
+  bill:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3h12v18l-3-2-3 2-3-2-3 2zM9.500 8h5M9.500 12h5"/></svg>',
+  mic:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.500 11.500a6.500 6.500 0 0 0 13 0M12 18v3"/></svg>',
   plus:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>',
   cam:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 8.5h3.2l1.4-2h8.8l1.4 2H21v10H3z"/><circle cx="12" cy="13" r="3.2"/></svg>'
 };
@@ -425,18 +428,16 @@ function header(title, sub, back){
    + (back ? '<button class="back" onclick="' + esc(back) + '" aria-label="Back">&#8592;</button>'
            : '<div class="mark">' + MARK + '</div>')
    + '<div class="who"><div class="n">' + esc(title) + '</div>'
-   + '<div class="s">' + esc(sub || '') + '</div></div></header>';
+   + '<div class="s">' + esc(sub || '') + '</div></div>'
+   + (back || !TOKEN ? '' : '<button class="gear" aria-label="Settings" onclick="go(\'setup\')">' + I.gear + (S.sum && S.sum.stage === 'pick' ? '<span class="dot"></span>' : '') + '</button>') + '</header>';
 }
 function tabs(){
-  var items = [['today','Today',I.today], ['parties','Parties',I.people],
-               ['money','Payments',I.money], ['setup','Settings',I.gear]];   // same names as the PC
-  if ((S.team || {}).allowed) items.splice(2, 0, ['team','Team',I.bag]);   // its own page
-  var needs = S.sum && S.sum.stage === 'pick';
-  return '<nav class="tabs">' + items.map(function(it){
-    var dot = (it[0] === 'setup' && needs) ? '<span class="dot"></span>' : '';
-    return '<button class="' + (TAB === it[0] ? 'on' : '') + '" onclick="' + (it[0] === 'team' ? 'openTeam()' : 'go(' + jq(it[0]) + ')') + '">'
-      + it[2] + dot + (it[0] === 'team' && S.team.waiting ? '<i>' + S.team.waiting + '</i>' : '') + '<span>' + it[1] + '</span></button>';
-  }).join('') + '</nav>';
+  var items = [['today','Today',I.today], ['parties','Recovery',I.money], ['bills','Bills',I.bill], ['team','Salesmen',I.people]];
+  return '<nav class="tabs" aria-label="Screens">' + items.map(function(it){
+    var n = it[0] === 'team' ? (S.team || {}).waiting : 0;
+    return '<button class="' + (TAB === it[0] ? 'on' : '') + '"' + (TAB === it[0] ? ' aria-current="page"' : '') + ' onclick="go(' + jq(it[0]) + ')">'
+      + it[2] + (n ? '<i>' + n + '</i>' : '') + '<span>' + it[1] + '</span></button>';
+  }).join('') + '</nav><button class="mic" aria-label="Speak to ASVA" onclick="voiceOpen()">' + I.mic + '</button>';
 }
 function shell(title, sub, inner){
   document.body.classList.remove('noTabs');
@@ -464,7 +465,8 @@ function go(tab){
   TAB = tab; window.scrollTo(0,0);
   if (tab === 'today')   return renderToday();
   if (tab === 'parties') return renderParties();
-  if (tab === 'money')   return renderMoney();
+  if (tab === 'bills')   return renderBills();
+  if (tab === 'team')    return renderTeam();
   return renderSetup();
 }
 function shopName(){
@@ -477,7 +479,7 @@ function shopSub(){
   var on = (d.reminders_on_count !== undefined) ? d.reminders_on_count : d.reminders_on;
   if (on === undefined) return '';
   return 'Tally ' + (t === 'never' ? 'not synced yet' : t)
-       + ' · chasing ' + on + ' part' + (on === 1 ? 'y' : 'ies');
+       + ', reminders on for ' + on;
 }
 
 async function redeemLogin(code){
@@ -528,15 +530,6 @@ async function loadTeam(){
   try { var r = await fetch('/team/api/waiting?token=' + encodeURIComponent(TOKEN));
         S.team = r.ok ? await r.json() : {}; } catch (e) { S.team = {}; }
 }
-function openTeam(){ location.href = '/admin/team?app=1&token=' + encodeURIComponent(TOKEN); }
-function teamCard(){
-  var n = (S.team || {}).waiting || 0;
-  if (!n) return '';
-  return '<div style="margin-top:14px"><div class="act fade"><h3>' + n + (n > 1 ? ' things' : ' thing')
-   + ' to approve</h3><p>Bills and money from your salesmen. Nothing goes into Tally without your yes.</p>'
-   + '<div style="margin-top:13px"><button class="btn btn-pri" onclick="openTeam()">Look at '
-   + (n > 1 ? 'them' : 'it') + '</button></div></div></div>';
-}
 function actCard(){
   var d = S.today || S.sum;
   if (!d) return '';
@@ -549,11 +542,11 @@ function actCard(){
   }
   if (d.stage === 'review') {
     return '<div class="act fade"><h3>Your ' + d.stage_on + ' picked customers have had two weeks</h3>'
-     + '<p>Open Money to see what they paid. If you are happy with it, point ASVA at '
+     + '<p>Open Recovery to see what they paid. If you are happy with it, point ASVA at '
      + 'the next fifty.</p>'
      + '<div style="margin-top:13px;display:flex;gap:9px;flex-wrap:wrap">'
      + '<button class="btn btn-pri" onclick="pickView(50)">Add the next 50</button>'
-     + '<button class="btn" onclick="go(\'money\')">See what they paid</button>'
+     + '<button class="btn" onclick="go(\'parties\')">See what they paid</button>'
      + '</div></div>';
   }
   return '';
@@ -575,179 +568,111 @@ function inr(n){
          out = rest.replace(/\B(?=(\d{2})+(?!\d))/g, ',') + ',' + last3; }
   return (x < 0 ? '-' : '') + out;
 }
-function gradeDot(p){
-  if (!p.grade) return '';
-  return '<span class="gd" title="' + esc(p.grade_label || '') + '" style="background:'
-   + esc(p.grade_color || 'var(--muted)') + '"></span>';
+// The day has three faces, chosen by the clock: before the reminder hour, the list to look over; after it, who was
+// reminded; from 8 pm, how the day went.
+function hourWord(h){ return (h % 12 || 12) + (h < 12 ? ' am' : ' pm'); }
+function lateWord(n){ return n > 0 ? n + ' day' + (n > 1 ? 's' : '') + ' late' : 'not late yet'; }
+function plural(n, one, many){ return n + ' ' + (n === 1 ? one : many); }
+function okToday(){ try { return localStorage.getItem('asva_ok_day') === new Date().toDateString(); } catch (e) { return false; } }
+function billLines(it){
+  var one = function(b){ return '<li><span>' + esc(b.no || 'Bill') + '<small>' + esc(dmy(b.date)) + ', ' + lateWord(b.late)
+    + '</small></span><b class="num">' + rupee(b.amount) + '</b></li>'; };
+  var b = it.bills || [], more = b.slice(2);
+  if (!b.length) return '';
+  return '<ul class="bl">' + b.slice(0, 2).map(one).join('') + '</ul>'
+    + (more.length ? '<details class="blm"><summary>' + plural(more.length, 'more bill', 'more bills') + '</summary><ul class="bl">'
+        + more.map(one).join('') + '</ul></details>' : '');
 }
-// The first thing the owner sees: the money still out, how old it is, and what
-// came in today. One card, the brand's deep green, the only place lime is used.
-var AGE = [['current','Not due','#7fd1a8'], ['d1_30','1-30 days','#c9f26d'], ['d31_60','31-60','#f2c14e'],
-           ['d61_90','61-90','#ff9a62'], ['d90p','90+','#ff6f59']];
-function heroCard(d, mi){
-  var out = d.outstanding || {}, total = +out.total || 0;
-  var bk = ((d.dso || {}).buckets || []).reduce(function(m, b){ m[b.key] = +b.amount || 0; return m; }, {});
-  var bar = total > 0 ? '<div class="age" role="img" aria-label="How late the money is">' + AGE.map(function(a){
-      var w = (bk[a[0]] || 0) / total * 100;
-      return w > 0 ? '<i style="width:' + w.toFixed(2) + '%;background:' + a[2] + '"></i>' : ''; }).join('') + '</div>'
-    + '<div class="agek">' + AGE.filter(function(a){ return bk[a[0]] > 0; }).map(function(a){
-      return '<span style="--c:' + a[2] + '">' + a[1] + ' ' + Math.round(bk[a[0]] / total * 100) + '%</span>'; }).join('')
-    + '</div>' : '';
-  var stuck = (d.dso || {}).days_stuck;
-  return '<div class="hero fade"><div class="hl">Still out with customers</div>'
-   + '<div class="hv num"><small>\u20b9</small>' + inr(total) + '</div>'
-   + '<div class="hs"><b>' + (out.party_count || 0) + ' parties</b>'
-   + (stuck ? ' \u00b7 money waits ' + stuck + ' days on average' : '') + '</div>' + bar
-   + '<div class="hin"><span class="l">Came in today' + (mi.today.count ? ' \u00b7 ' + mi.today.count + ' payment'
-   + (mi.today.count > 1 ? 's' : '') : '') + '</span><span class="v num">\u20b9' + inr(mi.today.amount) + '</span></div></div>';
+function planCard(cp){
+  var on = cp.items.filter(function(i){ return !i.held; }), sum = on.reduce(function(t, i){ return t + i.amt; }, 0), at = hourWord(cp.hour);
+  return '<div class="plan"><h2>' + (on.length ? 'Remind ' + plural(on.length, 'party', 'parties') + ' for <span class="num">' + rupee(inr(sum)) + '</span>'
+      : 'Nobody will be reminded today') + '</h2>'
+    + '<p>' + (on.length ? 'Goes at ' + at + ' by itself. Untick anyone who has already paid.' : 'You unticked everyone. Tick a party to remind them.') + '</p></div>'
+    + '<div class="rows">' + cp.items.map(function(it, n){
+        return '<div class="tk' + (it.held ? ' off' : '') + '"><label><input type="checkbox"' + (it.held ? '' : ' checked')
+          + ' onchange="tickParty(' + n + ',this)"><span class="nm"><b>' + esc(it.name) + '</b><small>'
+          + (it.held ? 'Not today' : lateWord(it.late)) + '</small></span><span class="amt num">' + rupee(it.amount) + '</span></label>'
+          + billLines(it) + '</div>'; }).join('') + '</div>'
+    + (on.length ? '<div class="okbar">' + (okToday()
+        ? '<div class="okd">' + I.tick + ' Checked. Reminders go at ' + at + '.</div>'
+        : '<button class="btn btn-pri btn-full" onclick="okPlan()">OK, remind ' + (on.length === 1 ? 'this party' : 'these ' + on.length) + ' at ' + at + '</button>') + '</div>' : '');
+}
+async function tickParty(n, box){
+  var it = S.cp.items[n], y = window.scrollY;
+  box.disabled = true;
+  try { await post('hold', {client_id: it.client_id, on: !box.checked}); it.held = !box.checked;
+        toast(it.held ? it.name + ' will not be reminded today' : it.name + ' is back on the list'); }
+  catch (e) { toast('Could not save: ' + e.message); }
+  if (TAB === 'today') { await renderToday(); window.scrollTo(0, y); }
+}
+function okPlan(){
+  try { localStorage.setItem('asva_ok_day', new Date().toDateString()); } catch (e) {}
+  window.scrollTo(0, 0); renderToday();
+}
+function goneCard(d, cp){
+  var n = d.sent_today || 0, held = cp.items.filter(function(i){ return i.held; }).length;
+  return '<div class="plan fade"><h2>' + (n ? plural(n, 'reminder', 'reminders') + ' sent today' : 'No reminder has gone out yet today') + '</h2><p>'
+    + (n ? '' : cp.items.length - held > 0 ? 'They go one by one through the day from ' + hourWord(cp.hour) + '. ' : 'Nobody was due for one. ')
+    + (held ? 'You held back ' + held + '.' : '') + '</p>'
+    + ((d.sent_names || []).length ? '<details class="sent"><summary>See who was reminded</summary><ol>' + d.sent_names.map(function(x){
+        return '<li>' + esc(x) + '</li>'; }).join('') + '</ol></details>' : '') + '</div>';
+}
+function dayRows(head, total, rows, none){
+  return '<div class="sect">' + head + (total ? '<span class="cnt num">' + total + '</span>' : '') + '</div>'
+    + (rows.length ? '<div class="rows">' + rows.map(function(r){
+        return '<button class="row"' + (r.client_id ? ' onclick="partyView(' + jq(r.client_id) + ')"' : ' disabled') + '><span class="nm"><b>' + esc(r.name) + '</b></span>'
+          + '<span class="amt num">' + (r.by !== undefined ? (r.by ? 'by ' + esc(dmy(r.by)) : 'no date') : rupee(r.amount)) + '</span></button>'; }).join('') + '</div>'
+      : '<div class="none">' + none + '</div>');
+}
+function eveningCard(d, day){
+  return '<div class="plan fade"><h2><span class="num">' + rupee(day.received_total) + '</span> received today</h2><p>'
+    + plural(d.sent_today || 0, 'reminder', 'reminders') + ' sent, ' + plural(day.promised.length, 'promise', 'promises') + ' to pay.</p></div>'
+    + dayRows('Received', '', day.received, 'No payment entered in Tally today.')
+    + (day.promised.length ? dayRows('Promised to pay', '', day.promised, '') : '')
+    + dayRows('Bills made', day.bills_n ? plural(day.bills_n, 'bill', 'bills') + ', ' + rupee(day.bills_total) : '', day.bills, 'No bill made in Tally today.');
+}
+// What only the owner can settle. One list, each line opens the place to settle it.
+function needsYou(d){
+  var od = S.orders || {}, team = (S.team || {}).waiting || 0, claims = ((S.inbox || {}).pending || []).length;
+  var orders = od.enabled ? (od.orders || []).filter(function(o){ return o.status === 'drafted' || o.status === 'failed'; }).length + (od.questions || []).length : 0;
+  var rows = [];
+  if (team) rows.push(["go('team')", plural(team, 'thing', 'things') + ' from your salesmen', 'Bills and money waiting for your yes']);
+  if (orders) rows.push(["go('bills')", plural(orders, 'order', 'orders') + ' to check', 'From your customers']);
+  if (claims) rows.push(["go('parties')", plural(claims, 'party says', 'parties say') + ' they paid', 'Check and save the payment']);
+  (d.decisions || []).forEach(function(x){
+    rows.push([x.action === 'numbers' ? "setPF('nonum');go('parties')" : (x.client_id ? 'partyView(' + jq(x.client_id).replace(/&quot;/g, '"') + ')' : "go('parties')"), x.display, x.text]); });
+  if (!rows.length) return '';
+  return '<div class="sect">Needs you<span class="cnt">' + rows.length + '</span></div><div class="rows wrapn">' + rows.map(function(r){
+    return '<button class="row" onclick="' + esc(r[0]) + '"><span class="nm"><b>' + esc(r[1]) + '</b><span>' + esc(r[2])
+      + '</span></span><span class="chev">&#8250;</span></button>'; }).join('') + '</div>';
 }
 async function renderToday(){
-  if (!S.today) {
+  if (!S.today || !S.cp) {
     shell(shopName(), shopSub(), skeleton());
-    try { S.today = await api('today'); }
-    catch (e) { if (String(e.message) !== 'unauthorised')
-                  shell(shopName(), shopSub(), errBox('renderToday()')); return; }
-    try { S.cp = await api('checkpoint'); } catch (e) { S.cp = {}; }
-    try { S.orders = await api('orders'); } catch (e) { S.orders = {}; }
-    try { S.voice = await api('voice'); } catch (e) { S.voice = {}; }
-    await loadTeam();
+    var soft = function(p, empty){ return api(p).catch(function(){ return empty; }); };
+    try {
+      var got = await Promise.all([api('today'), api('checkpoint'), soft('orders', {}), soft('inbox', {}), loadTeam()]);
+      S.today = got[0]; S.cp = got[1]; S.orders = got[2]; S.inbox = got[3];
+    } catch (e) { if (String(e.message) !== 'unauthorised' && TAB === 'today') shell(shopName(), shopSub(), errBox('renderToday()')); return; }
   }
-  var d = S.today;
-  var act = actCard();
-  var chase = d.chase || [];
-
-  // The brief's own opening line, so the app and the 8am message agree.
-  var hello = '<div class="lede">' + esc(d.greeting || 'Today') + '</div>'
-   + '<div class="leded">' + esc(d.date_label || '') + '</div>';
-
-  var mi = d.money_in || {today:{amount:0,count:0}, yesterday:{amount:0,count:0}};
-  var money = heroCard(d, mi);
-
-  // Needs a decision: the handful of things only the owner can settle. These
-  // were the bot messages he used to get and ignore.
-  var dec = (d.decisions || []).length
-    ? '<div class="sect">Needs you<span class="cnt">' + d.decisions.length + '</span></div>'
-      + '<div class="rows fade d1">' + d.decisions.map(function(x){
-          var go_ = x.action === 'numbers' ? "setPF('nonum');go('parties')"
-                  : (x.client_id ? 'partyView(' + jq(x.client_id) + ')' : "go('money')");
-          return '<button class="row sv1" onclick="' + esc(go_) + '">'
-           + '<span class="stripe"></span>'
-           + '<span class="nm"><b>' + esc(x.display) + '</b><span>' + esc(x.text)
-           + '</span></span><span class="chev">&#8250;</span></button>'; }).join('')
-      + '</div>'
-    : '';
-
-  var list = chase.length
-    ? '<div class="rows fade d1">' + chase.map(function(p, i){
-        var sv = severity(p.days_late, false);
-        var why = !p.has_number ? sv[1] + ' · no number'
-                : (p.reminders_on === false ? sv[1] + ' · not chased' : sv[1]);
-        var w = waNum(p.phone);
-        var acts = '<span class="ract">'
-         + (p.has_number
-             ? '<button class="qa qa-pri" onclick="event.stopPropagation();rowRemind('
-               + jq(p.client_id) + ',' + jq(p.name) + ',this)">' + I.bell + ' Remind</button>'
-               + '<a class="qa" target="_blank" rel="noopener" onclick="event.stopPropagation()"'
-               + ' href="https://wa.me/' + esc(w) + '">' + I.wa + '</a>'
-             : '<button class="qa qa-pri" onclick="event.stopPropagation();partyView('
-               + jq(p.client_id) + ')">' + I.plus + ' Add number</button>')
-         + '<button class="qa" onclick="event.stopPropagation();rowStop(' + jq(p.client_id)
-         + ',' + jq(p.display) + ',' + (p.reminders_on ? 'true' : 'false') + ',this)">'
-         + (p.reminders_on ? 'Stop' : 'Start') + '</button>'
-         + '<button class="qa" onclick="event.stopPropagation();partyView('
-         + jq(p.client_id) + ')">Check</button></span>';
-        return '<div class="trow ' + sv[0] + '" onclick="partyView(' + jq(p.client_id) + ')">'
-         + '<span class="stripe"></span>'
-         + '<span class="thead"><span class="rk num">' + (i+1) + '</span>'
-         + '<span class="nm"><b>' + gradeDot(p) + esc(p.display) + '</b><span>'
-         + esc(why) + '</span></span>'
-         + '<span class="amt num">' + rupee(inr(p.amount)) + '</span></span>'
-         + acts + '</div>'; }).join('') + '</div>'
-    : emptyBox(I.tick, 'Nobody to chase today',
-               'Every overdue party has been handled.');
-
-  var waNew = wa().state === 'new'
-    ? '<div class="act fade" style="margin-bottom:14px"><h3>Link your WhatsApp to start</h3>'
-      + '<p>Bills and reminders go from your own number. It takes a minute, right here on this phone.</p>'
-      + '<div style="margin-top:12px"><button class="btn btn-pri" onclick="waLinkView()">Link WhatsApp</button></div></div>'
-    : '';
-  var waDown = wa().state === 'down'
-    ? '<div class="act fade" style="background:var(--crit-bg);border-color:'
-      + 'color-mix(in srgb,var(--crit) 30%,transparent);margin-bottom:14px">'
-      + '<h3 style="color:var(--crit)">Your WhatsApp is not connected</h3>'
-      + '<p>Nothing is going out to any customer right now. Link it again from '
-      + 'this phone, it takes a minute. Everything below is waiting, not lost.</p>'
-      + '<div style="margin-top:12px"><button class="btn btn-pri" onclick="waLinkView()">'
-      + 'Link it now</button></div></div>'
-    : '';
-
-  // Today's list, before it goes out. Holding a party who has already paid
-  // is a thirty second job that stops an embarrassing message, and it used to
-  // mean replying HOLD to a chat thread.
-  var cp = S.cp || {};
-  var checkpoint = (cp.open && (cp.items || []).length)
-    ? '<div class="sect">Going out today<span class="cnt">'
-      + cp.items.length + (cp.held ? ' \u00b7 ' + cp.held + ' held' : '') + '</span></div>'
-      + '<div class="rows fade d1">' + cp.items.map(function(it){
-          return '<div class="row" style="cursor:default">'
-           + '<span class="nm"><b>' + esc(it.name) + '</b><span>'
-           + (it.held ? 'held, nothing goes to them today' : 'will be reminded today')
-           + '</span></span><span class="amt num">' + rupee(it.amount) + '</span>'
-           + (it.held ? '<span class="pill pill-off">held</span>'
-               : '<button class="qa" onclick="doHold(' + jq(it.client_id) + ',this)">'
-                 + 'Hold</button>') + '</div>'; }).join('') + '</div>'
-      + (cp.held < cp.items.length
-          ? '<div style="margin-top:10px"><button class="btn btn-full"'
-            + ' onclick="doHoldAll(this)">They have all paid, hold everyone</button></div>'
-          : '')
-    : '';
-
-  shell(shopName(), shopSub(),
-    installBar() + waNew + waDown + hello + money
-    + (act ? '<div style="margin-top:14px">' + act + '</div>' : '')
-    + teamCard() + orderCards() + voiceCard() + dec + checkpoint
-    + '<div class="sect">Chase today<span class="cnt">'
-    + (d.chase_overdue_count || chase.length) + ' overdue</span></div>'
-    + list
-    + ((d.chase_overdue_count || 0) > chase.length
-        ? '<div style="margin-top:12px"><button class="btn btn-full" onclick="go(\'parties\')">'
-          + 'See all parties</button></div>' : '')
-    + '<div class="foot">'
-    // Who was reminded, by name: the chat's SENT, so a wrong send is caught
-    // before the customer complains.
-    + (d.sent_today ? '<details class="sent"><summary><b>' + d.sent_today + '</b> reminder'
-        + (d.sent_today === 1 ? '' : 's') + ' went out today. See who &#8250;</summary><ol>'
-        + (d.sent_names || []).map(function(n){ return '<li>' + esc(n) + '</li>'; }).join('')
-        + '</ol></details>' : '')
-    + 'This is the same list as your morning message.<br>'
-    + 'ASVA sends from your own WhatsApp number.</div>');
+  if (S.cp.evening && !S.day) { try { S.day = await api('day'); } catch (e) { S.day = null; } }
+  if (TAB !== 'today') return;                 // the owner moved on while it loaded
+  var d = S.today, cp = S.cp, act = actCard(), mi = (d.money_in || {}).today || {amount: 0, count: 0};
+  var main = cp.evening && S.day ? eveningCard(d, S.day)
+    : cp.gone ? goneCard(d, cp)
+    : (cp.items || []).length ? planCard(cp)
+    : '<div class="plan fade"><h2>' + (!cp.reminders_on ? 'Reminders are off' : cp.open ? 'Nobody to remind today' : 'Today\u2019s list comes at ' + hourWord(cp.list_hour)) + '</h2><p>'
+      + (!cp.reminders_on ? 'Turn them on from ASVA on your computer.' : cp.open ? 'No party is due for a reminder.' : 'You can look it over before anything goes out at ' + hourWord(cp.hour) + '.') + '</p></div>';
+  var wst = wa().state;
+  var link = wst !== 'new' && wst !== 'down' ? '' : '<div class="act fade" style="margin-bottom:16px"><h3>'
+    + (wst === 'new' ? 'Link your WhatsApp to start' : 'Your WhatsApp is not connected') + '</h3><p>'
+    + (wst === 'new' ? 'Bills and reminders go from your own number. It takes a minute, right here on this phone.'
+       : 'Nothing is going out to any customer right now. Link it again from this phone. What is waiting goes out after that.')
+    + '</p><div style="margin-top:12px"><button class="btn btn-pri" onclick="waLinkView()">Link WhatsApp</button></div></div>';
+  shell(shopName(), shopSub(), installBar() + link + (act ? act + '<div style="height:16px"></div>' : '') + main
+    + (cp.evening ? '' : '<button class="line" onclick="go(\'parties\')"><span>Received today</span><b class="num">' + rupee(inr(mi.amount)) + '</b></button>')
+    + needsYou(d));
 }
-async function doHold(cid, btn){
-  var done = busy(btn, '...');
-  try { await post('hold', {client_id: cid});
-        toast('Held for today'); S.cp = null; S.today = null; renderToday(); }
-  catch (e) { toast('Could not hold: ' + e.message); done(); }
-}
-async function doHoldAll(btn){
-  var done = busy(btn, 'Holding...');
-  try { var r = await post('hold', {all: true});
-        toast('Held ' + (r.held || 0) + ' for today');
-        S.cp = null; S.today = null; renderToday(); }
-  catch (e) { toast('Could not hold: ' + e.message); done(); }
-}
-async function rowRemind(cid, name, btn){
-  var done = busy(btn, 'Sending');
-  try { await post('remind', {party: name}); toast('Reminder queued'); btn.innerHTML = 'Sent'; }
-  catch (e) { toast('Could not send: ' + e.message); done(); }
-}
-async function rowStop(cid, name, isOn, btn){
-  var done = busy(btn, '...');
-  try { await post('reminders', {client_id: cid, on: !isOn});
-        toast(isOn ? name + ' will not be chased' : 'ASVA will chase ' + name);
-        S.today = null; S.sum = null; await refresh(); renderToday(); }
-  catch (e) { toast('Could not save: ' + e.message); done(); }
-}
-
 // ── orders (Order Desk) ─────────────────────────────────────────────────
 // A customer's typed order becomes one card: their own words, the matched
 // items with stock and price, and what they owe. Nothing reaches the customer
@@ -914,19 +839,19 @@ async function qSend(id, i, btn){
         if (r.result !== 'sent') { toast('Could not send: '
               + String(r.result).replace('not sent: ', '')); done(); return; }
         toast('Sent to the customer.' + (keep ? ' ASVA will answer this itself next time.' : ''));
-        S.orders = null; S.today = null; renderToday(); }
+        S.orders = null; S.today = null; S.day = null; go('bills'); }
   catch (e) { toast('Could not send: ' + e.message); done(); }
 }
 async function qSkip(id, btn){
   var done = busy(btn, '...');
   try { await post('question/answer', {id: id, answer: ''});
-        toast('Removed. Nothing was sent.'); S.orders = null; S.today = null; renderToday(); }
+        toast('Removed. Nothing was sent.'); S.orders = null; S.today = null; S.day = null; go('bills'); }
   catch (e) { toast('Could not save: ' + e.message); done(); }
 }
 // Sales follow-ups. ASVA sends nothing here: the owner opens his own WhatsApp.
 async function followView(){
   document.body.classList.add('noTabs');
-  app.innerHTML = header('Due to reorder', 'From your own bills', "go('today')")
+  app.innerHTML = header('Due to reorder', 'From your own bills', "go('bills')")
    + '<div class="wrap">' + skeleton() + '</div>';
   var d;
   try { d = await api('followups'); }
@@ -939,7 +864,7 @@ async function followView(){
      + ' days ago</span><span>usual bill ' + rupee(p.usual) + '</span></span>'
      + (w ? '<a class="qa" target="_blank" rel="noopener" aria-label="Message on WhatsApp"'
             + ' href="https://wa.me/' + esc(w) + '">' + I.wa + '</a>' : '') + '</div>'; }).join('');
-  app.innerHTML = header('Due to reorder', 'From your own bills', "go('today')")
+  app.innerHTML = header('Due to reorder', 'From your own bills', "go('bills')")
    + '<div class="wrap">' + (rows ? '<div class="rows fade">' + rows + '</div>'
        : '<div class="lede">Nobody is overdue</div><div class="leded">Every regular customer'
          + ' has been billed within their usual gap.</div>')
@@ -966,7 +891,7 @@ async function orderDone(id, billed, btn){
   var done = busy(btn, '...');
   try { await post('order/done', {id: id, billed: billed});
         toast(billed ? 'Marked billed.' : 'Marked cancelled.');
-        S.orders = null; S.today = null; renderToday(); }
+        S.orders = null; S.today = null; S.day = null; go('bills'); }
   catch (e) { toast('Could not save: ' + e.message); done(); }
 }
 function orderToast(r){
@@ -982,13 +907,13 @@ function orderToast(r){
 async function orderOk(id, btn){
   var done = busy(btn, 'Confirming...');
   try { var r = await post('order/confirm', {id: id});
-        toast(orderToast(r)); S.orders = null; S.today = null; renderToday(); }
+        toast(orderToast(r)); S.orders = null; S.today = null; S.day = null; go('bills'); }
   catch (e) { toast('Could not confirm: ' + e.message); done(); }
 }
 async function orderNo(id, btn){
   var done = busy(btn, '...');
   try { await post('order/reject', {id: id}); toast('Removed. Nothing was sent to them.');
-        S.orders = null; S.today = null; renderToday(); }
+        S.orders = null; S.today = null; S.day = null; go('bills'); }
   catch (e) { toast('Could not remove: ' + e.message); done(); }
 }
 
@@ -1011,7 +936,7 @@ function orderFix(id, asBill){
             qty: l.qty, rate: lr, rate0: lr, disc: d, disc0: d, hint: l.rate_hint || null,
             gst: has(l.gst_rate) ? Number(l.gst_rate) : null, candidates: l.candidates || []}; })};
   document.body.classList.add('noTabs');
-  app.innerHTML = header(FIX.bill ? 'Make bill' : 'Fix this order', esc(o.party || ''), "S.today=null;go('today')")
+  app.innerHTML = header(FIX.bill ? 'Make bill' : 'Fix this order', esc(o.party || ''), "go('bills')")
    + '<div class="wrap"><div class="said" style="margin:0 0 12px">They said: “'
    + esc(o.said) + '”</div>' + FIX.lines.map(fixLine).join('')
    + (FIX.bill
@@ -1130,7 +1055,7 @@ async function fixSave(btn){
   var edits = fe.edits;
   var done = busy(btn, 'Confirming...');
   try { var r = await post('order/confirm', {id: FIX.id, lines: edits});
-        toast(orderToast(r)); FIX = null; S.orders = null; S.today = null; go('today'); }
+        toast(orderToast(r)); FIX = null; S.orders = null; S.today = null; S.day = null; go('bills'); }
   catch (e) { toast('Could not confirm: ' + e.message); done(); }
 }
 
@@ -1188,7 +1113,7 @@ async function billSend(btn){
   var done = busy(btn, 'Sending...');
   try { await post('order/confirm', {id: FIX.id, lines: fe.edits, as_bill: true, charges: ch});
         toast('Bill of ' + rupee(inrRate(b.total)) + ' is going into Tally.');
-        FIX = null; S.orders = null; S.today = null; go('today'); }
+        FIX = null; S.orders = null; S.today = null; S.day = null; go('bills'); }
   catch (e) { toast('Could not send the bill: ' + e.message); done(); }
 }
 function quickBillView(){
@@ -1208,32 +1133,61 @@ async function quickBill(btn){
   catch (e) { toast(e.message); done(); }
 }
 
-// ── 2. PARTIES ───────────────────────────────────────────────────────────
-var PQ = '', PF = 'owing', PSORT = 'overdue', PPAGE = 0, PER = 25;
-function renderParties(){
+// ── 2. RECOVERY: who owes, how late, and what they said ──────────────────
+var PQ = '', PF = 'all', PSORT = 'overdue', PPAGE = 0, PER = 25;
+var LATE = [['Not late yet', 0, 0, 'b0'], ['Up to 30 days late', 1, 30, 'b1'], ['1 to 3 months late', 31, 90, 'b2'], ['Over 3 months late', 91, 1e9, 'b3']];
+async function renderParties(){
+  if (!S.today || !S.money || !S.inbox || !S.sum) {
+    shell(shopName(), shopSub(), skeleton());
+    try {
+      var got = await Promise.all([S.today || api('today'), S.money || api('money'), S.inbox || api('inbox').catch(function(){ return {}; }), S.sum || api('summary')]);
+      S.today = got[0]; S.money = got[1]; S.inbox = got[2]; S.sum = got[3];
+    } catch (e) { if (String(e.message) !== 'unauthorised' && TAB === 'parties') shell(shopName(), shopSub(), errBox('renderParties()')); return; }
+  }
+  if (TAB !== 'parties') return;
+  var d = S.today, m = S.money, k = {}, out = d.outstanding || {}, total = +out.total || 0;
+  ((d.dso || {}).buckets || []).forEach(function(b){ k[b.key] = +b.amount || 0; });
+  var part = [k.current || 0, k.d1_30 || 0, (k.d31_60 || 0) + (k.d61_90 || 0), k.d90p || 0];
+  var bar = total > 0 ? '<div class="mbar" aria-hidden="true">' + LATE.map(function(l, i){
+      return part[i] > 0 ? '<i class="' + l[3] + '" style="flex-grow:' + (part[i] / total).toFixed(4) + '"></i>' : ''; }).join('') + '</div>'
+    + '<div class="mkey">' + LATE.map(function(l, i){
+      return '<button aria-pressed="' + (PF === 'late' + i) + '" onclick="setPF(' + jq(PF === 'late' + i ? 'all' : 'late' + i) + ')"><i class="' + l[3] + '"></i><span>'
+        + l[0] + '</span><b class="num">' + rupee(inr(part[i])) + '</b></button>'; }).join('') + '</div>' : '';
+  var claims = (S.inbox || {}).pending || [], sigs = (S.inbox || {}).signals || [];
+  var said = claims.length ? '<div class="sect">Says they paid<span class="cnt">' + claims.length + '</span></div><div class="rows">' + claims.map(function(c){
+      return '<div class="row" style="cursor:default;display:block"><div style="display:flex;align-items:center;gap:12px"><span class="nm"><b>'
+       + esc(c.party_display || c.name || 'A customer') + '</b><span>' + esc(c.note || c.raw_text || 'said they have paid') + '</span></span><span class="amt num">'
+       + (c.amount ? rupee(inr(c.amount)) : 'no amount') + '</span></div><div class="ract" style="margin-left:0">'
+       + '<button class="qa qa-pri" onclick="claimOk(' + jq(c.id) + ',this)">Yes, save in Tally</button>'
+       + '<button class="qa" onclick="claimNo(' + jq(c.id) + ',this)">Not a payment</button></div></div>'; }).join('') + '</div>' : '';
+  var tapped = sigs.length ? '<div class="sect">Opened your pay page, no payment yet<span class="cnt">' + sigs.length + '</span></div><div class="rows">' + sigs.map(function(g){
+      return '<div class="row" style="cursor:default"><span class="nm"><b>' + esc(g.party_display || g.name || 'A customer') + '</b>'
+       + (g.amount ? '<span>for ' + rupee(inr(g.amount)) + '</span>' : '') + '</span><button class="qa" onclick="sigGone(' + jq(g.id) + ',this)">Clear</button></div>'; }).join('') + '</div>' : '';
+  var chip = [['all', 'All'], ['promise', 'Promised or on hold'], ['off', 'Reminders off'], ['nonum', 'Number not working']];
   shell(shopName(), shopSub(),
-    '<button class="btn btn-full fade" style="margin-bottom:12px" onclick="newPartyView()">'
-    + I.plus + ' Add a party</button>'
-    + '<div class="chips" id="pchips"></div>'
-    + '<div class="find"><input id="q" placeholder="Search a party" autocomplete="off"'
-    + ' value="' + esc(PQ) + '">'
-    + '<select id="srt"><option value="overdue">Most late</option>'
-    + '<option value="amount">Biggest</option><option value="name">A to Z</option></select></div>'
-    + '<div id="plist"></div><div id="ppage"></div>');
-  var chips = [['owing','Owing'],['chasing','ASVA chasing'],['promise','On hold'],
-               ['off','Not chased'],['nonum','No working number'],['all','All']];
-  document.getElementById('pchips').innerHTML = chips.map(function(c){
-    return '<button class="chip ' + (PF===c[0]?'on':'') + '" onclick="setPF(' + jq(c[0]) + ')">'
-      + c[1] + '</button>'; }).join('');
-  var box = document.getElementById('pchips'), on = box.querySelector('.on');
-  if (on) box.scrollLeft = on.offsetLeft - box.offsetLeft - 16;      // the chosen filter is always in view
+    '<div class="owe fade"><div class="ot num">' + rupee(inr(total)) + '</div><div class="os">to collect from ' + plural(out.party_count || 0, 'party', 'parties') + '</div>' + bar
+    + '<div class="duo2"><div><span>Received in ' + esc(m.recovered_month || 'this month') + '</span><b class="num">' + rupee(m.recovered_this_month) + '</b></div>'
+    + '<div><span>Expected in ' + m.coming_days + ' days</span><b class="num">' + rupee(m.coming_total) + '</b></div></div></div>'
+    + said + tapped
+    + '<div class="sect" id="plh">' + (PF.slice(0, 4) === 'late' ? LATE[+PF.slice(4)][0] : 'Parties') + '</div>'
+    + '<div class="find"><input id="q" placeholder="Search a party" aria-label="Search a party" autocomplete="off" value="' + esc(PQ) + '">'
+    + '<select id="srt" aria-label="Order"><option value="overdue">Most late</option><option value="amount">Biggest</option><option value="name">A to Z</option></select></div>'
+    + '<div class="chips" id="pchips">' + chip.map(function(c){
+        return '<button class="chip' + (PF === c[0] ? ' on' : '') + '" aria-pressed="' + (PF === c[0]) + '" onclick="setPF(' + jq(c[0]) + ')">' + c[1] + '</button>'; }).join('') + '</div>'
+    + '<div id="plist"></div><div id="ppage"></div>'
+    + '<button class="btn btn-full" style="margin-top:14px" onclick="newPartyView()">' + I.plus + ' Add a party</button>');
   var q = document.getElementById('q');
   q.oninput = function(){ PQ = q.value; PPAGE = 0; paintParties(); };
   var sr = document.getElementById('srt'); sr.value = PSORT;
   sr.onchange = function(){ PSORT = sr.value; PPAGE = 0; paintParties(); };
   paintParties();
 }
-function setPF(f){ PF = f; PPAGE = 0; if (TAB === 'parties') renderParties(); }
+async function setPF(f){
+  PF = f; PPAGE = 0;
+  if (TAB !== 'parties') return;
+  await renderParties();
+  var h = document.getElementById('plh'); if (h) h.scrollIntoView({block: 'start'});
+}
 
 // A party who is not in Tally yet: a cash customer, a new buyer, somebody the
 // owner just agreed terms with standing in the shop. It was desktop-only, and
@@ -1273,11 +1227,12 @@ async function newPartySave(btn){
 }
 function partyPool(){
   var all = S.sum.chase || [];
-  if (PF === 'chasing') return all.filter(function(p){ return p.reminders_on && !p.paused; });
+  if (PF.slice(0, 4) === 'late') { var l = LATE[+PF.slice(4)];
+    return all.filter(function(p){ return p.overdue_days >= l[1] && p.overdue_days <= l[2]; }); }
   if (PF === 'promise') return all.filter(function(p){ return p.paused; });
   if (PF === 'off')     return all.filter(function(p){ return !p.reminders_on; });
   if (PF === 'nonum')   return all.filter(function(p){ return !p.whatsapp || p.number_bad; });
-  return all;                                   // owing + all are the same list
+  return all;
 }
 function paintParties(){
   var term = PQ.trim().toLowerCase();
@@ -1301,9 +1256,9 @@ function paintParties(){
     // severity() already answers "on promise" when paused, so ask it for the
     // lateness instead and add the state once, not twice.
     var late = severity(p.overdue_days, false)[1];
-    var tag = p.paused ? holdWords(p.hold).tag + ' \u00b7 ' + late
-            : (p.reminders_on === false ? late + ' \u00b7 not chased' : late);
-    if (p.number_bad) tag += ' \u00b7 number not working';
+    var tag = p.paused ? holdWords(p.hold).tag + ', ' + late
+            : (p.reminders_on === false ? late + ', reminders off' : late);
+    if (p.number_bad) tag += ', number not working';
     return '<button class="row ' + (p.paused ? '' : sv[0]) + '" onclick="partyView(' + jq(p.id) + ')">'
      + '<span class="stripe"></span>'
      + '<span class="nm"><b>' + esc(p.name) + '</b><span>' + esc(tag) + '</span></span>'
@@ -1338,12 +1293,12 @@ async function partyView(id){
 function paintParty(){
   var d = CUR;
   var w = waNum(d.whatsapp), t = telNum(d.whatsapp);
-  var head = '<div class="big fade"><div class="l">Outstanding</div>'
+  var head = '<div class="big fade"><div class="l">To collect</div>'
    + '<div class="v num">' + rupee(d.outstanding) + '</div><div class="s">'
-   + (d.open_bills.length ? d.open_bills.length + ' open bill'
-        + (d.open_bills.length>1?'s':'') : 'no open bills')
+   + (d.open_bills.length ? d.open_bills.length + ' unpaid bill'
+        + (d.open_bills.length>1?'s':'') : 'no unpaid bills')
    + ' · <span class="pill ' + (d.reminders_on && !d.promise ? 'pill-on' : 'pill-off') + '">'
-   + (d.promise ? 'on hold' : (d.reminders_on ? 'ASVA is chasing' : 'not being chased'))
+   + (d.promise ? 'on hold' : (d.reminders_on ? 'reminders on' : 'reminders off'))
    + '</span></div></div>';
 
   var reach = w
@@ -1394,7 +1349,7 @@ function paintParty(){
     ? '<div class="card fade d1" style="margin-top:12px;display:flex;'
       + 'align-items:center;gap:12px"><div style="flex:1;min-width:0">'
       + '<div style="font-size:.88rem;color:var(--muted)">Next reminder</div>'
-      + '<div style="font-weight:650;margin-top:3px">' + esc(d.schedule.label)
+      + '<div style="font-weight:650;margin-top:3px">' + esc(String(d.schedule.label).replace(' (overdue)', ''))
       + '</div></div>'
       + (d.reminders_on ? '' : '<span class="pill pill-off">paused</span>')
       + '</div>'
@@ -1409,7 +1364,7 @@ function paintParty(){
   var bills = d.open_bills.length
     ? '<div class="card fade d2">' + d.open_bills.map(function(b){
         return '<div class="bill"><div class="inv">' + esc(b.invoice)
-         + (b.overdue_days > 0 ? '<span class="od num">' + b.overdue_days + 'd</span>' : '')
+         + (b.overdue_days > 0 ? '<span class="od num">' + b.overdue_days + ' days late</span>' : '')
          + '</div><div class="amt num">' + rupee(b.amount) + '</div></div>'; }).join('')
       + '</div>'
     : '';
@@ -1422,8 +1377,8 @@ function paintParty(){
     : '';
 
   var settings = '<div class="sect">This party</div><div class="rows fade d2">'
-   + srow('Reminders', d.reminders_on ? 'ASVA chases this party on its own schedule'
-                                      : 'ASVA will not chase this party',
+   + srow('Reminders', d.reminders_on ? 'Sent by themselves on their days'
+                                      : 'Nothing is sent to this party',
           '<button class="sw ' + (d.reminders_on ? 'on' : '') + '" role="switch"'
           + ' aria-checked="' + (d.reminders_on ? 'true' : 'false')
           + '" aria-label="Reminders" onclick="toggleRem(this)"></button>')
@@ -1435,27 +1390,24 @@ function paintParty(){
    + srow('E-mail', d.email ? esc(d.email) : 'none saved, so no e-mail reminders',
           '<button class="btn" style="min-height:40px;padding:9px 13px" onclick="emailView()">'
           + (d.email ? 'Change' : 'Add') + '</button>')
-   + srow('Don’t remind', d.excluded ? 'this party gets no reminders'
-                                     : 'keep them out of every list and reminder',
-          '<button class="sw ' + (d.excluded ? 'on' : '') + '" role="switch"'
-          + ' aria-checked="' + (d.excluded ? 'true' : 'false')
-          + '" aria-label="Don’t remind" onclick="toggleExcl(this)"></button>')
+   + srow('Your list', d.excluded ? 'Removed. No reminders, not counted in what you are owed.' : 'Remove a party you never want to chase',
+          '<button class="btn" style="min-height:40px;padding:9px 13px" onclick="toggleExcl(this)">' + (d.excluded ? 'Put back' : 'Remove') + '</button>')
    + '</div>';
 
-  var book = '<div class="sect">Book something</div>'
+  var book = '<div class="sect">Add to this party</div>'
    + '<button class="btn btn-pri btn-full fade d2" onclick="payView()">' + I.tick
    + ' Payment received</button>'
    + '<button class="btn btn-full fade d2" style="margin-top:9px" onclick="billView()">'
    + I.plus + ' Add a bill</button>'
    + (d.whatsapp
        ? '<button class="btn btn-full fade d2" style="margin-top:9px"'
-         + ' onclick="letterView()">Formal reminder letter</button>' : '');
+         + ' onclick="letterView()">Send formal reminder</button>' : '');
 
   app.innerHTML = header(d.name, d.whatsapp ? prettyPhone(d.whatsapp) : 'no number saved',
                          'go(\'' + TAB + '\')')
    + '<div class="wrap">' + head + actions + promise
    + replies + record + sched
-   + (bills ? '<div class="sect">Open bills</div>' + bills : '')
+   + (bills ? '<div class="sect">Unpaid bills</div>' + bills : '')
    + settled + book + settings + '</div>' + tabs();
 }
 function srow(title, sub, control){
@@ -1485,14 +1437,12 @@ async function toggleRem(el){
         refresh(); }
   catch (e) { el.classList.toggle('on', !next); toast('Could not save: ' + e.message); }
 }
-async function toggleExcl(el){
-  var next = !el.classList.contains('on');
-  el.classList.toggle('on', next); el.setAttribute('aria-checked', next ? 'true' : 'false');
+async function toggleExcl(btn){
+  var next = !CUR.excluded, done = busy(btn, '...');
   try { await post('exclude', {client_id: CUR.id, on: next});
-        CUR.excluded = next;
-        toast(next ? 'Moved to Don’t remind' : 'Back in the normal list');
-        refresh(); }
-  catch (e) { el.classList.toggle('on', !next); toast('Could not save: ' + e.message); }
+        CUR.excluded = next; toast(next ? 'Removed from your list' : 'Back on your list');
+        await refresh(); paintParty(); }
+  catch (e) { toast('Could not save: ' + e.message); done(); }
 }
 
 // ── small forms, as their own page (never a dialog) ──────────────────────
@@ -1626,128 +1576,170 @@ async function letterSend(btn){
 }
 
 // ── 4. MONEY ─────────────────────────────────────────────────────────────
-async function renderMoney(){
-  shell(shopName(), shopSub(), skeleton());
-  var m;
-  try { m = await api('money'); }
-  catch (e) { if (String(e.message) !== 'unauthorised')
-                shell(shopName(), shopSub(), errBox('renderMoney()')); return; }
-  S.money = m;
-  try { S.inbox = await api('inbox'); } catch (e) { S.inbox = {pending:[], signals:[]}; }
-  var low = (m.collected_pct !== null && m.collected_pct !== undefined
-             && m.collected_pct < 40);
-  var pct = (m.collected_pct === null || m.collected_pct === undefined) ? ''
-    : '<div class="s">' + (low ? '<span class="pill pill-crit">' + m.collected_pct
-         + '%</span> of what you billed this month'
-        : m.collected_pct + '% of what you billed this month') + '</div>';
-  var promises = (m.promises || []).length
-    ? '<div class="rows fade d2">' + m.promises.map(function(p){
-        // What he actually said beats the date we parsed out of it: "Friday
-        // pakka sir" is the thing the owner recognises.
-        var hw = holdWords(p.kind, p.promise_date, p.hold_until);
-        var line = hw.list + (p.said ? ' · “' + p.said + '”' : '');
-        // A promise whose day has gone by is the one to act on: it says so, in red, with a stripe.
-        var gone = p.kind === 'promise' && p.promise_date
-          ? Math.floor((Date.now() - new Date(p.promise_date + 'T00:00:00+05:30')) / 864e5) - 1 : -1;   // calendar days since the promised day
-        return '<div class="row' + (gone >= 0 ? ' sv2' : '') + '" style="cursor:pointer" onclick="partyView('
-         + jq(p.client_id) + ')"><span class="stripe"></span>'
-         + '<span class="nm"><b>' + esc(p.name) + '</b>'
-         + (gone >= 0 ? '<span style="color:var(--crit);font-weight:650">Promise broken, '
-             + (gone + 1) + ' day' + (gone ? 's' : '') + ' ago</span>' : '')
-         + '<span>' + esc(line) + '</span></span>'
-         // a questioned bill is settled on the party page, with the bills in view
-         + (p.kind === 'dispute'
-             ? '<span class="chev">&#8250;</span>'
-             : '<button class="btn" style="min-height:40px;padding:9px 12px" onclick="event.stopPropagation();'
-               + 'releaseFrom(' + jq(p.client_id) + ',this)">Chase again</button>')
-         + '</div>'; }).join('') + '</div>'
-    : emptyBox(I.tick, 'Nobody is on hold', 'No promises, payment claims or questioned bills right now.');
-
-  // "Someone says they paid" used to arrive as a chat nudge and was settled
-  // by scrolling back up the thread to find it. It is a list now.
-  var inb = S.inbox || {};
-  var claims = (inb.pending || []).concat([]);
-  var sigs = (inb.signals || []);
-  var sigBlock = sigs.length
-    ? '<div class="sect">Tapped pay, nothing yet<span class="cnt">' + sigs.length
-      + '</span></div><div class="rows fade">' + sigs.map(function(g){
-          return '<div class="row" style="cursor:default">'
-           + '<span class="nm"><b>' + esc(g.party_display || g.name || 'A customer')
-           + '</b><span>opened your pay page'
-           + (g.amount ? ' for ' + rupee(inr(g.amount)) : '') + '</span></span>'
-           + '<button class="qa" onclick="sigGone(' + jq(g.id) + ',this)">Clear</button>'
-           + '</div>'; }).join('') + '</div>'
-    : '';
-  var inbox = claims.length
-    ? '<div class="sect">Says they paid<span class="cnt">' + claims.length + '</span></div>'
-      + '<div class="rows fade">' + claims.map(function(c){
-          var amt = c.amount ? rupee(inr(c.amount)) : 'amount not given';
-          return '<div class="row" style="cursor:default;display:block">'
-           + '<div style="display:flex;align-items:center;gap:12px">'
-           + '<span class="nm"><b>' + esc(c.party_display || c.name || 'A customer')
-           + '</b><span>' + esc(c.note || c.raw_text || 'said they have paid')
-           + '</span></span><span class="amt num">' + amt + '</span></div>'
-           + '<div class="ract" style="margin-left:0">'
-           + '<button class="qa qa-pri" onclick="claimOk(' + jq(c.id) + ',this)">'
-           + 'Book it</button>'
-           + '<button class="qa" onclick="claimNo(' + jq(c.id) + ',this)">Not a payment'
-           + '</button></div></div>'; }).join('') + '</div>'
-    : '';
-
-  // On the 1st of a month every shop has recovered zero, and a big zero with
-  // no context reads as "the app is broken" on exactly the day an owner is
-  // most likely to open it. Last month carries the screen until this one has
-  // numbers of its own.
-  var nil = String(m.recovered_this_month || '').replace(/[^1-9]/g, '') === '';
-  var lastLine = (nil && m.recovered_last_month)
-    ? '<div class="s">Nothing yet this month. Last month you recovered '
-      + rupee(m.recovered_last_month) + '.</div>'
-    : '';
-
+// ── 4. BILLS: a new bill, by hand, by photo or by a salesman, and today's ─
+async function renderBills(){
+  if (!S.orders || !S.day || !S.team) {
+    shell(shopName(), shopSub(), skeleton());
+    var soft = function(p, empty){ return api(p).catch(function(){ return empty; }); };
+    var got = await Promise.all([S.today || soft('today', null), soft('orders', {}), soft('day', {bills: [], bills_n: 0, received: [], promised: []}), soft('voice', {}), loadTeam()]);
+    S.today = got[0]; S.orders = got[1]; S.day = got[2]; S.voice = got[3];
+  }
+  if (TAB !== 'bills') return;
+  var team = (S.team || {}).waiting || 0, day = S.day;
   shell(shopName(), shopSub(),
-    inbox + sigBlock
-    + '<div class="big fade"><div class="l">Recovered in ' + esc(m.recovered_month || 'this month')
-    + '</div><div class="v num">' + rupee(m.recovered_this_month) + '</div>'
-    + pct + lastLine
-    + (m.after_reminder_n ? '<div class="s">' + rupee(m.after_reminder) + ' of it within a week of a reminder, from '
-       + m.after_reminder_n + ' customer' + (m.after_reminder_n === 1 ? '' : 's') + '</div>' : '')
-    + '</div>'
-    + '<div class="duo">'
-    + '<div class="big fade d1"><div class="l">Coming in</div><div class="v num">'
-    + rupee(m.coming_total) + '</div><div class="s">next ' + m.coming_days + ' days</div></div>'
-    + '<div class="big fade d1"><div class="l">Billed</div><div class="v num">'
-    + rupee(m.billed_this_month) + '</div><div class="s">this month</div></div></div>'
-    + '<div class="sect">Waiting on them<span class="cnt">' + (m.promises||[]).length + '</span></div>'
-    + promises
-    + '<div class="sect">Add a bill</div>'
-    + '<button class="btn btn-full fade" onclick="photoPick()">' + I.cam
-    + ' Read a bill from a photo</button>'
-    + '<input type="file" id="pbfile" accept="image/*"'
-    + ' style="display:none" onchange="photoRead(this)">'
-    + '<div class="hint" style="margin-top:9px;color:var(--muted);font-size:.8rem;'
-    + 'line-height:1.5">Pick it from your gallery (WhatsApp saves what customers '
-    + 'send you), or take a new photo. You can also forward the bill straight to '
-    + 'the ASVA number and it will read it there.</div>'
-    + '<div class="foot">Recovered counts receipts booked in Tally.<br>'
-    + 'Coming in is what customers promised plus what falls due.</div>');
+    '<div class="two fade"><button onclick="newBillView()">' + I.plus + '<b>New bill</b><span>Pick a party, type the items</span></button>'
+    + '<button onclick="photoPick()">' + I.cam + '<b>Photo of a bill</b><span>ASVA reads it, you check it</span></button></div>'
+    + '<input type="file" id="pbfile" accept="image/*" style="display:none" onchange="photoRead(this)">'
+    + (team ? '<div class="sect">From your salesmen</div><div class="rows"><button class="row" onclick="go(\'team\')"><span class="nm"><b>' + team
+        + ' waiting for your yes</b><span>Nothing goes into Tally before that</span></span><span class="chev">&#8250;</span></button></div>' : '')
+    + orderCards()
+    + dayRows('Bills made today', day.bills_n ? plural(day.bills_n, 'bill', 'bills') + ', ' + rupee(day.bills_total) : '', day.bills, 'No bill made in Tally today.')
+    + voiceCard());
 }
+async function allNames(){
+  if (!S.names) S.names = (await api('names')).parties || [];
+  return S.names;
+}
+async function newBillView(){
+  document.body.classList.add('noTabs');
+  app.innerHTML = header('New bill', 'Who is it for?', "go('bills')") + '<div class="wrap"><div class="find"><input id="nbq" placeholder="Search a party" aria-label="Search a party" autocomplete="off"></div><div id="nbl">'
+    + skeleton() + '</div></div>';
+  try { await allNames(); } catch (e) { var l = document.getElementById('nbl'); if (l) l.innerHTML = errBox('newBillView()'); return; }
+  var q = document.getElementById('nbq'); if (!q) return;
+  var draw = function(){
+    var t = q.value.trim().toLowerCase(), hit = S.names.filter(function(p){ return !t || p.name.toLowerCase().indexOf(t) >= 0; });
+    document.getElementById('nbl').innerHTML = hit.length ? '<div class="rows">' + hit.slice(0, 60).map(function(p){
+        return '<button class="row" onclick="billFor(' + jq(p.id) + ',' + jq(p.name) + ')"><span class="nm"><b>' + esc(p.name) + '</b></span><span class="chev">&#8250;</span></button>'; }).join('')
+      + '</div>' + (hit.length > 60 ? '<div class="pinfo">Type a few letters to see the rest.</div>' : '') : emptyBox(I.find, 'No party by that name', 'Try part of the name.');
+  };
+  q.oninput = draw; draw(); q.focus();
+}
+// Items need the shop's item list and Tally writing; without them it is a bill amount.
+async function billFor(id, name, items){
+  CUR = {id: id, name: name};
+  if (!S.orders) { try { S.orders = await api('orders'); } catch (e) { S.orders = {}; } }
+  if (!S.orders.tally_write) return billView();
+  quickBillView();
+  if (items) document.getElementById('qbt').value = items;
+}
+
+// ── 3. SALESMEN: the team page, inside the app ───────────────────────────
+function renderTeam(){
+  shell(shopName(), shopSub(), '');
+  document.querySelector('.wrap').outerHTML = '<iframe class="teamf" title="Your salesmen" src="/admin/team?app=1&tab=1&token=' + encodeURIComponent(TOKEN) + '"></iframe>';
+}
+
+// ── the voice button ─────────────────────────────────────────────────────
+// It opens things and fills them in. It never sends, saves or deletes: the button on the screen it opens does that.
+var REC = null;
+var NOTNAME = /^(ka|ke|ki|ko|se|the|a|an|of|for|to|me|mera|mere|meri|please|batao|bata|dikhao|dikha|kholo|khol|open|show|go|jao|banao|bana|bnao|karo|kar|do|dena|make|create|new|naya|nayi|and|aur|hai|is|what|whats|how|much|kitna|kitni|kitne|bhejo|bhej|send|remind|reminder|yaad|dilao|call|screen|page|party|parties|wala|wale)$/;
+var DUEWORD = /^(baki|baaki|balance|bal|hisab|hisaab|khata|account|due|dues|owe|owes|outstanding|udhaar|udhar|paisa|paise|money|payment|ledger)$/;
+var BILLWORD = /^(bill|bills|bil|invoice|voucher|parchi)$/;
+var COMMON = /^(traders?|trading|electricals?|electronics|hardware|stores?|store|enterprises?|agency|agencies|company|co|brothers|bros|sons|and|house|lights?|lighting|sanitary|paints?|tiles?|mart|center|centre|shop|industries|corporation|pvt|ltd)$/;
+function sound(w){
+  return w.replace(/ph/g, 'f').replace(/w/g, 'v').replace(/z/g, 'j').replace(/x/g, 'ks').replace(/q|ck|c(?!h)/g, 'k').replace(/([bcdgjkpstr])h/g, '$1').replace(/ee|y/g, 'i').replace(/oo/g, 'u')
+    .replace(/(.)\1+/g, '$1').replace(/(.)a$/, '$1');
+}
+function near(a, b){                                       // the same word as it sounds, or one letter out in a long one
+  a = sound(a); b = sound(b);
+  if (a === b) return 1;
+  if (Math.min(a.length, b.length) < 5 || Math.abs(a.length - b.length) > 1) return 0;
+  var i = 0, j = 0, miss = 0;
+  while (i < a.length && j < b.length) {
+    if (a[i] === b[j]) { i++; j++; continue; }
+    if (++miss > 1) return 0;
+    if (a.length > b.length) i++; else if (b.length > a.length) j++; else { i++; j++; }
+  }
+  return miss + (a.length - i) + (b.length - j) > 1 ? 0 : .8;
+}
+function findParty(words, names){
+  var best = 0, hits = [];
+  names.forEach(function(p){
+    var own = false, score = 0;
+    String(p.name).toLowerCase().split(/[^a-z0-9]+/).filter(Boolean).forEach(function(t){
+      var s = 0; words.forEach(function(w){ s = Math.max(s, near(w, t)); });
+      if (!s) return;
+      if (COMMON.test(t)) score += .3 * s; else { score += s; own = true; }
+    });
+    if (!own) return;
+    if (score > best + .01) { best = score; hits = [p]; } else if (score > best - .01) hits.push(p);
+  });
+  return hits;
+}
+function voicePlan(text, names){
+  var words = String(text).toLowerCase().replace(/[^a-z0-9.\s]/g, ' ').split(/\s+/).filter(Boolean);
+  var at = -1; words.forEach(function(w, i){ if (at < 0 && BILLWORD.test(w)) at = i; });
+  var before = at >= 0 && words.slice(0, at).some(function(w){ return !NOTNAME.test(w) && !DUEWORD.test(w); });
+  var after = at >= 0 ? words.slice(at + 1).filter(function(w, i, all){ return !(NOTNAME.test(w) && all.slice(0, i).every(function(x){ return NOTNAME.test(x); })); }) : [];
+  var said = (at >= 0 ? (before ? words.slice(0, at) : after) : words).filter(function(w){ return !NOTNAME.test(w) && !DUEWORD.test(w) && !BILLWORD.test(w) && !/^[\d.]+$/.test(w); });
+  var hits = findParty(said, names);
+  if (at >= 0) return hits.length ? {open: 'bill', hits: hits, items: before ? after.join(' ') : ''} : said.length && before ? {open: 'none'} : {open: 'bills'};
+  if (hits.length) return {open: 'party', hits: hits};
+  var has = function(re){ return words.some(function(w){ return re.test(w); }); };
+  if (has(/^(salesman|salesmen|salesperson|salesmans|team|staff)$/)) return {open: 'team'};
+  if (has(/^(setting|settings|setup)$/)) return {open: 'setup'};
+  if (has(/^(photo|foto)$/)) return {open: 'bills'};
+  if (has(/^(recovery|recover|vasooli|vasuli|collection|late|overdue|parties|party|promised?)$/) || (!said.length && has(DUEWORD))) return {open: 'parties'};
+  if (has(/^(today|aaj|aj|list|subah|morning|summary|home|reminders?)$/)) return {open: 'today'};
+  return {open: 'none'};
+}
+function voiceOpen(){
+  var SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  var dl = document.getElementById('vdl');
+  if (!dl) { dl = document.createElement('dialog'); dl.id = 'vdl'; dl.setAttribute('aria-label', 'Speak to ASVA'); document.body.appendChild(dl);
+             dl.addEventListener('close', function(){ if (REC) { REC.onresult = REC.onend = REC.onerror = null; REC.abort(); REC = null; } }); }
+  dl.innerHTML = '<form onsubmit="voiceSay(document.getElementById(\'vtx\').value);return false"><div class="vst" id="vst" role="status">' + (SR ? 'Listening' : 'Type what you want') + '</div>'
+    + '<input id="vtx" autocomplete="off" aria-label="What you want" placeholder="Gupta ka bill 2 ceiling fan">'
+    + '<div id="vhit"></div><div class="vex">' + ['Sharma ka balance', 'Gupta ka bill 2 ceiling fan', 'Aaj ki list'].map(function(x){ return '<span>' + x + '</span>'; }).join('') + '</div>'
+    + '<div class="acts"><button type="button" class="btn" onclick="document.getElementById(\'vdl\').close()">Close</button><button class="btn btn-pri">Open</button></div></form>';
+  dl.showModal();
+  allNames().catch(function(){});
+  if (!SR) return;
+  REC = new SR(); REC.lang = 'en-IN'; REC.interimResults = true;
+  var vs = document.getElementById('vst'), heard = '';
+  vs.classList.add('on');
+  REC.onresult = function(e){
+    heard = Array.prototype.map.call(e.results, function(r){ return r[0].transcript; }).join(' ');
+    var t = document.getElementById('vtx'); if (t) t.value = heard; };
+  REC.onerror = function(e){ vs.textContent = e.error === 'not-allowed' ? 'Allow the microphone for ASVA, or type here' : 'I did not hear that. Type it here'; };
+  REC.onend = function(){ REC = null; vs.classList.remove('on'); if (heard) voiceSay(heard); else if (vs.textContent === 'Listening') vs.textContent = 'I did not hear that. Type it here'; };
+  try { REC.start(); } catch (e) { REC = null; vs.classList.remove('on'); vs.textContent = 'Type what you want'; }
+}
+async function voiceSay(text){
+  var vs = document.getElementById('vst'), box = document.getElementById('vhit');
+  if (!text.trim()) return;
+  try { await allNames(); } catch (e) { vs.textContent = 'Could not reach ASVA. Check your internet.'; return; }
+  var p = voicePlan(text, S.names);
+  if (p.open === 'none') { vs.textContent = 'I did not find that party or screen. Change the words and press Open'; box.innerHTML = ''; return; }
+  if (!p.hits) { document.getElementById('vdl').close(); return go(p.open); }
+  if (p.hits.length === 1) return voiceGo(p.open, p.hits[0].id, p.hits[0].name, p.items);
+  vs.textContent = 'Which one?';
+  box.innerHTML = '<div class="rows">' + p.hits.slice(0, 6).map(function(h){
+    return '<button type="button" class="row" onclick="voiceGo(' + [p.open, h.id, h.name, p.items || ''].map(jq).join(',') + ')"><span class="nm"><b>' + esc(h.name) + '</b></span></button>'; }).join('') + '</div>';
+}
+function voiceGo(open, id, name, items){
+  document.getElementById('vdl').close();
+  if (open === 'bill') { TAB = 'bills'; return billFor(id, name, items); }
+  TAB = 'parties'; partyView(id);
+}
+
 async function claimOk(id, btn){
   var done = busy(btn, 'Booking...');
   try { await post('pending/confirm', {id: id});
         toast('Approved. It posts when the shop computer is on.');
-        S.inbox = null; await refresh(); renderMoney(); }
+        S.inbox = null; await refresh(); go('parties'); }
   catch (e) { toast('Could not book: ' + e.message); done(); }
 }
 async function sigGone(id, btn){
   var done = busy(btn, '...');
   try { await post('signal/dismiss', {id: id}); toast('Cleared');
-        S.inbox = null; renderMoney(); }
+        S.inbox = null; go('parties'); }
   catch (e) { toast('Could not clear: ' + e.message); done(); }
 }
 async function claimNo(id, btn){
   var done = busy(btn, '...');
   try { await post('pending/cancel', {id: id});
-        toast('Cleared'); S.inbox = null; renderMoney(); }
+        toast('Cleared'); S.inbox = null; go('parties'); }
   catch (e) { toast('Could not clear: ' + e.message); done(); }
 }
 
@@ -1776,7 +1768,7 @@ function photoRead(inp){
 function photoForm(rd){
   document.body.classList.add('noTabs');
   app.innerHTML = header('Bill from a photo', 'check it before saving',
-                         "go('money')")
+                         "go('bills')")
    + '<div class="wrap"><div class="leded" style="margin-bottom:12px">'
    + 'ASVA read this from the photo. Fix anything it got wrong.</div>'
    + '<div class="card fade"><div class="fgrid">'
@@ -1805,14 +1797,14 @@ async function photoSave(btn){
   var done = busy(btn, 'Saving...');
   try { await post('photo-bill/save', {party_name: nm, amount: amt, phone: ph,
           bill_number: fval('pbno'), bill_date: fval('pbdate') || null});
-        toast('Bill saved'); await refresh(); go('money'); }
+        toast('Bill saved'); await refresh(); go('bills'); }
   catch (e) { toast('Could not save: ' + e.message); done(); }
 }
 
 async function releaseFrom(cid, btn){
   var done = busy(btn, '...');
   try { await post('release', {client_id: cid}); toast('Back in the chase list');
-        await refresh(); renderMoney(); }
+        await refresh(); go('parties'); }
   catch (e) { toast('Could not do that: ' + e.message); done(); }
 }
 
@@ -1879,13 +1871,13 @@ async function renderSetup(){
   // the brief calls it reminders_on_count, the summary calls it reminders_on
   var onN = (d.reminders_on_count !== undefined) ? d.reminders_on_count
           : (d.reminders_on || 0);
-  var pickRow = srow('Who ASVA chases',
+  var pickRow = srow('Who gets reminders',
     onN + ' of your parties are being reminded'
     + (d.stage === 'pick' ? '. Nobody yet, so nothing is going out.' : ''),
     '<button class="btn" style="min-height:40px;padding:9px 13px" onclick="pickView(10)">'
     + (d.stage === 'pick' ? 'Pick' : 'Add more') + '</button>');
   shell(shopName(), shopSub(),
-    '<div class="lede">Setup</div>'
+    '<div class="lede">Settings</div>'
     + '<div class="leded">Whether ASVA is working, and everything to set it up. '
     + 'To change batches, timings, UPI or letters, message the ASVA team below.</div>'
     + '<div class="sect">Is it working</div><div class="rows fade">' + pickRow
@@ -1907,7 +1899,7 @@ async function renderSetup(){
            + encodeURIComponent(TOKEN) + '">Open</a>')
     + ((S.team || {}).allowed ? srow('Your salesmen', S.team.team
              ? 'Who is on duty, where they are, and the bills they made' : 'Give each one an app with only their parties',
-           '<button class="btn" style="min-height:40px;padding:9px 13px" onclick="openTeam()">Open</button>') : '')
+           '<button class="btn" style="min-height:40px;padding:9px 13px" onclick="go(\'team\')">Open</button>') : '')
     + srow('Your plan', 'What is used this month, and refills',
            '<a class="btn" style="min-height:40px;padding:9px 13px" href="/admin/plan?app=1&token='
            + encodeURIComponent(TOKEN) + '">Open</a>')
@@ -2252,8 +2244,19 @@ async function doLogin(){
   try { localStorage.setItem('asva_m_token', v); } catch(e){}   // the computer app's long code (older shops)
   TOKEN = v; boot();
 }
-async function refresh(){ S.today = null; S.money = null; S.inbox = null; S.cp = null; S.orders = null;
+async function refresh(){ S.today = null; S.money = null; S.inbox = null; S.cp = null; S.orders = null; S.day = null; S.names = null; S.team = null;
   try { S.sum = await api('summary'); } catch (e) {} }
+
+// The day turns by itself: the list, then its result, then the evening. An app left open or brought back is reloaded
+// when the hour has changed, but never under the owner's hands (another page or the voice box open).
+var HOUR = new Date().getHours();
+function newHour(){
+  var h = new Date().getHours(), dl = document.getElementById('vdl');
+  if (h === HOUR || document.hidden || TAB !== 'today' || !document.querySelector('.gear') || (dl && dl.open)) return;
+  HOUR = h; S.today = null; S.cp = null; S.day = null; renderToday();
+}
+setInterval(newHour, 60000);
+document.addEventListener('visibilitychange', newHour);
 
 // ── go ───────────────────────────────────────────────────────────────────
 boot();
@@ -2266,4 +2269,44 @@ if ('serviceWorker' in navigator) {
 
 from app.routers.skin import FONT, OWNER_SKIN, THEME_JS  # noqa: E402
 
-APP_HTML = APP_HTML.replace("</style></head>", OWNER_SKIN + "</style>" + FONT + THEME_JS + "</head>", 1)
+SCREENS = """
+ /* ── the four screens (25 Dec 2026) ─────────────────────────────────── */
+ header .gear{flex:none;width:44px;height:44px;border-radius:14px;border:1px solid var(--hline);background:var(--head2);color:var(--hink);display:grid;place-items:center;cursor:pointer}
+ header .gear svg{width:22px;height:22px}
+ :root[data-theme]{--b0:#8fb79c;--b1:#e8b93c;--b2:#e08a3c;--b3:#c2453c}
+ .plan h2{margin:0;font-size:1.62rem;line-height:1.16;font-weight:700;letter-spacing:-.025em;text-wrap:balance}
+ .plan p{margin:8px 0 18px;color:var(--ink2);font-size:1rem;line-height:1.45}.plan .sent{margin:-8px 0 18px}
+ .tk{border-top:1px solid var(--line);padding:14px 16px}.tk:first-child{border-top:0}
+ .tk label{display:flex;align-items:center;gap:14px;cursor:pointer;min-height:44px}
+ .tk input{flex:none;width:28px;height:28px;min-height:0;margin:0;accent-color:var(--accent)}
+ .tk .nm{flex:1;min-width:0}.tk .nm b{display:block;font-size:1.06rem;font-weight:640;line-height:1.25;overflow-wrap:anywhere}
+ .tk .nm small,.bl small{display:block;font-size:.88rem;color:var(--muted);margin-top:2px}
+ .tk .amt{flex:none;font-weight:700;font-size:1.1rem}
+ .tk.off .nm b,.tk.off .amt{color:var(--muted);text-decoration:line-through;text-decoration-thickness:1px}.tk.off .bl,.tk.off .blm{display:none}
+ .bl{list-style:none;margin:6px 0 0 42px;padding:0}.bl li{display:flex;justify-content:space-between;gap:12px;padding:7px 0;font-size:.95rem;color:var(--ink2);border-top:1px solid var(--line)}
+ .bl b{font-weight:600}.blm summary{margin-left:42px;padding:10px 0 4px;font-size:.92rem;font-weight:600;color:var(--accent);cursor:pointer}
+ .okbar{position:sticky;bottom:calc(var(--tabh) + 26px + env(safe-area-inset-bottom));margin-top:14px;padding-right:74px;z-index:20}
+ .okbar .btn{min-height:58px;border-radius:18px}.okd{display:flex;align-items:center;gap:10px;min-height:58px;padding:0 18px;border-radius:18px;background:var(--paid-bg);color:var(--paid);font-weight:620}.okd svg{width:22px;height:22px;flex:none}
+ .line{display:flex;justify-content:space-between;align-items:center;width:100%;margin-top:18px;padding:17px 16px;border:0;border-radius:var(--r2);background:var(--card);color:var(--ink);font:inherit;cursor:pointer}.line b{font-size:1.14rem;font-weight:700}
+ #plh{scroll-margin-top:100px}.wrapn .nm b{white-space:normal}.wrap{padding-bottom:96px}body.noTabs .wrap{padding-bottom:26px}
+ .none{padding:4px 2px 0;color:var(--muted)}
+ .owe .ot{font-size:clamp(2.3rem,11vw,3rem);font-weight:720;letter-spacing:-.035em;line-height:1}.owe .os{margin-top:6px;color:var(--ink2)}
+ .mbar{display:flex;gap:3px;height:16px;margin:18px 0 8px}.mbar i{display:block;min-width:4px;flex-basis:0}.mbar i:first-child{border-radius:8px 0 0 8px}.mbar i:last-child{border-radius:0 8px 8px 0}
+ .b0{background:var(--b0)}.b1{background:var(--b1)}.b2{background:var(--b2)}.b3{background:var(--b3)}
+ .mkey button{display:flex;align-items:center;gap:11px;width:100%;min-height:46px;padding:0 10px;margin:0 -10px;box-sizing:content-box;width:100%;border:0;border-radius:12px;background:none;color:inherit;font:inherit;text-align:left;cursor:pointer}
+ .mkey button[aria-pressed=true]{background:var(--wash)}.mkey i{width:13px;height:13px;border-radius:4px;flex:none}.mkey span{flex:1}.mkey b{font-weight:650}
+ .duo2{display:grid;grid-template-columns:1fr 1fr;margin-top:12px;background:var(--card);border-radius:var(--r2)}.duo2 div{padding:14px 16px}.duo2 div+div{border-left:1px solid var(--line)}
+ .duo2 span{display:block;font-size:.88rem;color:var(--muted)}.duo2 b{display:block;margin-top:3px;font-size:1.2rem;font-weight:700}
+ .two{display:grid;grid-template-columns:1fr 1fr;gap:12px}.two button{display:flex;flex-direction:column;align-items:flex-start;gap:4px;padding:18px 16px;border:0;border-radius:var(--r2);background:var(--card);color:var(--ink);font:inherit;text-align:left;cursor:pointer}
+ .two svg{width:30px;height:30px;margin-bottom:10px;color:var(--accent)}.two b{font-size:1.1rem;font-weight:680}.two span{font-size:.9rem;color:var(--muted);line-height:1.35}
+ .teamf{display:block;width:100%;border:0;height:calc(100dvh - 77px - env(safe-area-inset-top));margin-bottom:calc(-1*(var(--tabh) + 26px + env(safe-area-inset-bottom)));background:var(--page)}
+ .mic{position:fixed;right:18px;bottom:calc(var(--tabh) + 26px + env(safe-area-inset-bottom));z-index:41;width:60px;height:60px;border-radius:50%;border:0;background:var(--gold);color:var(--gold-ink);display:grid;place-items:center;cursor:pointer;box-shadow:0 3px 8px rgba(0,0,0,.28)}
+ .mic svg{width:27px;height:27px}.mic:active{transform:scale(.95)}
+ #vdl{width:min(94vw,520px);max-width:none;margin:auto auto calc(14px + env(safe-area-inset-bottom));padding:22px 18px 18px;border:0;border-radius:24px;background:var(--card);color:var(--ink)}
+ #vdl::backdrop{background:rgba(8,14,11,.55)}.vst{font-size:1.25rem;font-weight:680;line-height:1.25;margin-bottom:14px}
+ .vst.on::before{content:'';display:inline-block;width:12px;height:12px;border-radius:50%;background:var(--gold);margin-right:10px}
+ .vex{display:flex;flex-wrap:wrap;gap:6px 16px;margin:12px 2px 18px;color:var(--muted);font-size:.92rem}#vhit .rows{margin-top:12px;background:var(--fill)}
+ @media (prefers-reduced-motion:no-preference){.vst.on::before{animation:vp 1.1s ease-in-out infinite}@keyframes vp{50%{opacity:.25}}}
+"""
+
+APP_HTML = APP_HTML.replace("</style></head>", OWNER_SKIN + SCREENS + "</style>" + FONT + THEME_JS + "</head>", 1)

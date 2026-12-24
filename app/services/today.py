@@ -125,7 +125,8 @@ def build_today(db, business_id: str, business: dict, *,
     open_bills = _fetch_open_bills(db, business_id)
 
     # ── Outstanding + aging/DSO (one pass over the bills we already have) ──
-    ag = aging.compute(open_bills, today)
+    # Parties the owner took off the list are left out, as on the Parties page.
+    ag = aging.compute([b for b in open_bills if not (b.get("clients") or {}).get("excluded")], today)
 
     # ── Chase list: aggregate overdue by party, rank by amount x lateness ──
     per_party: dict = {}
@@ -139,12 +140,12 @@ def build_today(db, business_id: str, business: dict, *,
         cid = b.get("client_id")
         if not cid:
             continue
-        party_ids_with_outstanding.add(cid)
         cl = b.get("clients") or {}
         # Do-not-chase (excluded) parties never appear on the chase list or in the
         # "add a number" nudge - the owner has deliberately taken them off.
         if cl.get("excluded"):
             continue
+        party_ids_with_outstanding.add(cid)
         phone = cl.get("whatsapp_number")
         if not phone or reach.key(phone) in bad_phones:
             no_number_ids.add(cid)

@@ -181,3 +181,55 @@ def test_paid_with_no_active_checkpoint_is_normal(monkeypatch):
     monkeypatch.setattr(bot, "_handle_paid_owner", fake_paid)
     out = asyncio.run(bot.handle("919444294894", "PAID Ramesh", channel="bot"))
     assert out == "NORMAL-PAID"
+
+
+def test_a_held_party_can_be_put_back():
+    db = FakeDB([{"id": "b1"}])
+    checkpoint.set_today(db, "b1", ITEMS)
+    checkpoint.hold(db, "b1", "c1")
+    checkpoint.hold(db, "b1", "c2")
+    assert checkpoint.hold(db, "b1", "c1", on=False)
+    assert checkpoint.get_today(db, "b1")["held"] == ["c2"]
+
+
+def test_whatsapp_steps_aside_only_while_the_app_is_opened(monkeypatch, tmp_path):
+    import os
+    import time
+    from app.config import settings
+    monkeypatch.setenv("ASVA_APP_SEEN", str(tmp_path))
+    monkeypatch.setattr(settings, "owner_daily_in_app", False)
+    checkpoint.app_opened("b1")
+    assert not checkpoint.in_app("b1")                       # the switch is off
+    monkeypatch.setattr(settings, "owner_daily_in_app", True)
+    assert checkpoint.in_app("b1") and not checkpoint.in_app("b2")
+    old = time.time() - 3 * 86400
+    os.utime(tmp_path / "b1", (old, old))
+    assert not checkpoint.in_app("b1")                       # three days away: the WhatsApp message is back
+
+
+def test_the_morning_job_keeps_the_list_but_sends_nothing_when_the_app_is_used(monkeypatch):
+    from app.jobs import reminder_checkpoint as job
+    row = {"id": "b1", "business_name": "S", "whatsapp_number": "919800000000", "plan": "starter",
+           "reminders_enabled": True, "reminder_hour": 11}
+    db, sent = FakeDB([row]), []
+
+    async def due(*a):
+        return ITEMS
+
+    async def send(**k):
+        sent.append(k)
+        return {"sent": True}
+
+    class Ten(job.datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls.combine(__import__("datetime").datetime.now(tz).date(), __import__("datetime").time(10), tz)
+    monkeypatch.setattr(job, "datetime", Ten)
+    monkeypatch.setattr(job, "require_db", lambda: db)
+    monkeypatch.setattr(job, "_due_parties", due)
+    monkeypatch.setattr(job.whatsapp, "send_template", send)
+    monkeypatch.setattr(job.lic, "is_dormant", lambda b: False)
+    monkeypatch.setattr(job.subs, "effective_status", lambda d: "active")
+    monkeypatch.setattr(checkpoint, "in_app", lambda b: True)
+    asyncio.run(job.run())
+    assert not sent and len(checkpoint.get_today(db, "b1")["items"]) == 2

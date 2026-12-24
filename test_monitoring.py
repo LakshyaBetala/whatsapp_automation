@@ -294,3 +294,34 @@ def test_a_healthy_shop_is_quiet():
 def test_a_shop_with_no_billing_history_is_quiet():
     """None is 'nothing to divide by', which must never read as a failure."""
     assert _collapsed(_money_shop(collect_pct=None, collect_pct_base=None)) == []
+
+
+def test_one_issue_is_one_mail_and_recovery_none(monkeypatch):
+    sent = []
+    monkeypatch.setattr(alerts, "send_email", lambda s, b: sent.append(s) or True)
+    db = _AlertDB()
+    p = [{"kind": "wa_down", "business_id": "b", "severity": "critical", "title": "Beta", "body": "x"}]
+
+    def newest_first(d, limit=40):
+        now = _dt.datetime.now(_dt.timezone.utc).isoformat()
+        return [{**r, "created_at": r.get("created_at") or now} for r in reversed(d.rows)]
+    monkeypatch.setattr(alerts, "list_recent", newest_first)
+    for _ in range(5):
+        alerts.reconcile(db, p); alerts.reconcile(db, [])
+    assert sent == ["[ASVA CRITICAL] Beta"]
+    assert len(db.rows) == 5                     # every drop is still on record
+    alerts.reconcile(db, p + [dict(p[0], business_id="c", title="Gamma")])
+    assert sent[1:] == ["[ASVA CRITICAL] Gamma"]  # another shop's problem still gets through
+
+
+def test_an_issue_ends_only_after_a_quiet_day():
+    now = _dt.datetime(2026, 12, 25, tzinfo=_dt.timezone.utc)
+
+    def row(start, end, mailed):                  # hours ago
+        t = lambda h: None if h is None else (now - _dt.timedelta(hours=h)).isoformat()
+        return {"kind": "wa_down", "business_id": "b", "created_at": t(start), "resolved_at": t(end), "emailed": mailed}
+    key = {("wa_down", "b")}
+    assert alerts._already_mailed([row(2, 1, False), row(20, 19, False), row(40, 39, True)], now) == key   # days of dropping
+    assert alerts._already_mailed([row(80, 2, True)], now) == key                 # one long outage that just ended
+    assert alerts._already_mailed([row(30, 29, True)], now) == set()              # a quiet day: the next one is news
+    assert alerts._already_mailed([row(2, 1, False), row(60, 59, True)], now) == set()   # that mail was an older issue

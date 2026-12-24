@@ -155,7 +155,7 @@ def test_inr_digits_is_indian_grouped():
 
 
 def test_inr_keeps_its_prefix_once():
-    assert _inr(2829452) == "Rs 28,29,452"
+    assert _inr(2829452) == "₹28,29,452"
 
 
 def test_dashboard_has_no_western_grouped_rupees():

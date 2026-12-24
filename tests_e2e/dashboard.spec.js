@@ -51,7 +51,7 @@ ok('it posted the right party and flag',
      ? window.__E2E.posts[0].body.includes('c1') && window.__E2E.posts[0].body.includes('true')
      : true,
    (window.__E2E.posts[0] || {}).body);
-ok('the button now offers to bring it back', btn.textContent.trim() === 'Bring back', btn.textContent.trim());
+ok('the button now offers to bring it back', btn.textContent.trim() === 'Put back', btn.textContent.trim());
 ok('reminders were unticked for it', alpha.querySelector('input.cb').checked === false);
 
 const mid = counts();

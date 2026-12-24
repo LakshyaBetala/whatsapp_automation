@@ -183,6 +183,9 @@ class Settings(BaseSettings):
     # before each business's reminder_hour, giving the owner a window to reply.
     enable_reminder_checkpoint: bool = True
     checkpoint_lead_hours: int = 1
+    # The morning list and the evening summary live in the owner app; the two WhatsApp messages stop for a shop
+    # that opened the app in the last 2 days (and come back by themselves when it stops opening it).
+    owner_daily_in_app: bool = True
 
     # --- Promise-to-Pay + reply capture (v1: text-first) ---
     # When a customer replies to a reminder, ASVA reads it. A payment claim or a
