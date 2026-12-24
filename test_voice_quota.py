@@ -118,7 +118,7 @@ def test_the_owner_hears_it_once_at_80_percent(shop):
     shop.t["usage"] = [{"business_id": "b1", "period_month": voice_quota._month(), "voice_count": 1198}]
     for _ in range(4):
         assert speak(shop) == 200
-    assert len(shop.told) == 1 and "1,200 of this month's 1,500" in shop.told[0] and "Rs 129 + GST" in shop.told[0]
+    assert len(shop.told) == 1 and "1,200 of this month's 1,500" in shop.told[0] and "Rs 159 + GST" in shop.told[0]
 
 
 def test_an_old_refill_is_gone_and_a_live_one_counts(shop):
@@ -170,7 +170,7 @@ def test_your_plan_page_and_a_refill_order(shop, monkeypatch):
     r = shop.web.post("/admin/plan/refill", data={"token": "tok", "item": "voice"}, follow_redirects=False)
     assert r.status_code == 303 and "tok" not in r.headers["location"] and "b1" in noted[0][2]
     pay = shop.web.get(r.headers["location"]).text
-    assert "1,000 voice commands" in pay and "&#8377;129" in pay and "am=152" in pay and "we add it" in pay
+    assert "1,000 voice commands" in pay and "&#8377;159" in pay and "am=188" in pay and "we add it" in pay
     assert shop.web.post("/admin/plan/refill", data={"token": "tok", "item": "gold"}).status_code == 400
 
 
@@ -196,7 +196,7 @@ def test_the_price_list_says_what_is_included():
     body = TestClient(main.app).get("/api/prices").json()
     assert [p["voice"] for p in body["plans"]] == [1500, 1500] and [p["salesmen"] for p in body["plans"]] == [0, 0]
     assert {r["item"]: r["price"] for r in body["refills"]} == {k: r["price"] for k, r in REFILLS.items()} == {
-        "voice": 129, "messages": 199, "messages_2000": 749}
+        "voice": 159, "messages": 199, "messages_2000": 749}
 
 
 def test_the_owner_app_is_the_add_on_on_the_voice_list(monkeypatch):

@@ -39,7 +39,7 @@ def test_price_list_for_the_site(monkeypatch):
     assert [(p["total"], p["monthly"]["total"]) for p in body["plans"]] == [(2999, 299), (4998, 498)]
     assert [(p["messages"], p["voice"], p["salesmen"]) for p in body["plans"]] == [(0, 1500, 0), (0, 1500, 0)]      # salesmen bought one by one
     assert [(f["item"], f["count"], f["price"]) for f in body["refills"]] == [
-        ("voice", 1000, 129), ("messages", 500, 199), ("messages_2000", 2000, 749)]
+        ("voice", 1000, 159), ("messages", 500, 199), ("messages_2000", 2000, 749)]
     assert body["extra_salesman"] == 99 and "founder" not in body
     assert r.headers["access-control-allow-origin"] == "https://tryasva.com"
     assert "access-control-allow-origin" not in client.get(

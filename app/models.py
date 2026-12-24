@@ -171,7 +171,7 @@ def messages_included(price_version: str | None) -> bool:
 ADDON_MESSAGES = 500
 ADDON_PRICE = 199             # + GST; refills and credits keep 50%+ margin at worst-case cost (user, 23 Dec)
 # Bought once, used after the month's own number, good for a year (migration 075). 23 Dec 2026 sizes.
-REFILLS = {"voice": {"label": "1,000 voice commands", "count": 1000, "price": 129},
+REFILLS = {"voice": {"label": "1,000 voice commands", "count": 1000, "price": 159},
            "messages": {"label": "500 WhatsApp messages", "count": ADDON_MESSAGES, "price": ADDON_PRICE},
            "messages_2000": {"label": "2,000 WhatsApp messages", "count": 2000, "price": 749}}
 EXTRA_SALESMAN_PRICE = 99     # a month, + GST, each salesman (with the ASVA app add-on; none included on 2026-12v)
