@@ -11,10 +11,10 @@
      only surfaces the shell paints; the screens inside the tabs come from the
      backend and are recoloured by the sheet injected into each webview. */
   :root, body[data-theme="green"] {
-    --side: #17211b; --side-2: #1e2c23; --side-on: #294d38; --side-line: #263a2c;
-    --side-ink: #dfe8e2; --side-dim: #9fb7a6; --accent: #0a7d33;
-    --page: #F7F6F3; --bar: #fff; --bar-line: #EAEAEA; --ink: #2F3437; --ink-dim: #787774;
-    --ctl: #F7F6F3; --ctl-ink: #3a4a41; --panel: #fff; --link: #0a7d33;
+    --side: #14201B; --side-2: #1D2C25; --side-on: #294d38; --side-line: #2E3E36;
+    --side-ink: #EEF1EA; --side-dim: #A9B6AD; --accent: #1E6B43;
+    --page: #F4F5F0; --bar: #F4F5F0; --bar-line: #D3D9D0; --ink: #0E1A14; --ink-dim: #47554D;
+    --ctl: #F4F5F0; --ctl-ink: #0E1A14; --panel: #fff; --link: #0E1A14;
   }
   body[data-theme="blue"] {
     --side: #121b28; --side-2: #1d2430; --side-on: #2454b3; --side-line: #2c333e;
@@ -91,11 +91,14 @@
   #brand small { display: block; font-size: .5em; font-weight: 400; color: var(--side-dim); letter-spacing: .02em; margin-top: 3px; }
   .nav { border: 0; background: transparent; color: var(--side-ink); text-align: left; padding: 10px 18px; font-size: .98rem; cursor: pointer; width: 100%; letter-spacing: .01em; white-space: nowrap; }
   .nav:hover { background: var(--side-2); }
-  .nav.on { background: var(--side-on); color: #fff; font-weight: 600; }
+  /* The open page is the index tab of the book: same paper as the page, joined to it. */
+  .nav.on { background: var(--page); color: var(--ink); font-weight: 650; margin-left: 10px; width: calc(100% - 10px); padding-left: 8px; border-radius: 6px 0 0 6px; }
+  body.railed .nav.on { margin-left: 8px; width: calc(100% - 8px); padding-left: 0; }
   .nav small { display: block; font-size: .7rem; color: var(--side-dim); font-weight: 400; margin-top: 2px; letter-spacing: 0; }
-  .nav.on small { color: rgba(255,255,255,.85); }
+  .nav.on small { color: var(--ink-dim); }
   .side-foot { margin-top: auto; border-top: 1px solid var(--side-line); padding-top: 4px; }
   .nav.sub { font-size: .86rem; padding: 7px 18px; color: var(--side-dim); }
+  .nav.sub.on { color: var(--ink); padding-left: 8px; }
   #langsel { border: 1px solid var(--bar-line); background: var(--ctl); color: var(--ctl-ink); padding: 4px 8px; border-radius: 6px; font: inherit; font-size: .8rem; font-weight: 600; cursor: pointer; }
   #moremenu { position: relative; }
   #moremenu summary { list-style: none; border: 1px solid var(--bar-line); background: var(--ctl); color: var(--ctl-ink); padding: 4px 12px; border-radius: 6px; cursor: pointer; font-size: .78rem; font-weight: 600; }
@@ -120,7 +123,7 @@
   /* A half-screen window stays a usable app: the rail folds itself. */
   @media (max-width: 980px) { body:not(.rail-pinned) #side { width: 58px; } }
   #topbar .tstat { display: flex; align-items: center; gap: 8px; min-width: 0; }
-  #topbar .tstat b { color: #17211b; font-weight: 600; }
+  #topbar .tstat b { color: var(--ink); font-weight: 600; }
   button, select, input { font-family: inherit; }
   #brand img { border-radius: 8px; }
   #helpbtn { border: 1px solid var(--bar-line); background: var(--ctl); color: var(--ctl-ink); padding: 4px 12px; border-radius: 6px; cursor: pointer; font-size: .78rem; font-weight: 600; }
@@ -267,7 +270,7 @@
   #gnotice .gchk { display: inline-flex; gap: 5px; align-items: center; margin-right: 6px; font-size: .86rem; }
   #gnotice .gchk .m { font-weight: 700; }
   #gnotice .gchk.on { opacity: .6; }
-  .overlay { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; background: #F7F6F3; color: #787774; font-size: 1.05rem; text-align: center; padding: 24px; }
+  .overlay { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; background: var(--page); color: var(--ink-dim); font-size: 1.05rem; text-align: center; padding: 24px; }
   .overlay.hide { display: none; }
 
   /* WhatsApp Setup */
@@ -1550,8 +1553,8 @@ const TOUR = [
           do: 'UPI type karke Save dabaayein', wait: 'UPI ka intezaar…', ok: '✓ UPI save ho gaya!' } },
 
   { view: 'reminders', sel: '.nav[data-v="reminders"]',
-    en: { t: 'Set your reminders', b: 'Choose the send time and language. Groups (their own time, language and UPI) are under Advanced if you need them. Mark Sundays and holidays on the calendar: a reminder due on a holiday moves to the next working day. Set once, it runs daily on its own.' },
-    hi: { t: 'Reminder set karein', b: 'Send time aur bhasha chunein. Groups (apna time, bhasha, UPI) Advanced me hain, zaroorat ho to. Calendar me Sunday aur chhutti mark karein: chhutti wale din ka reminder agle working day chala jaata hai. Ek baar set, roz apne aap.' } },
+    en: { t: 'Set your reminders', b: 'Choose the send time and language. Batches (their own time, language and UPI) are just below if you need them. Mark Sundays and holidays on the calendar: a reminder due on a holiday moves to the next working day. Set once, it runs daily on its own.' },
+    hi: { t: 'Reminder set karein', b: 'Send time aur bhasha chunein. Batch (apna time, bhasha, UPI) thik neeche hain, zaroorat ho to. Calendar me Sunday aur chhutti mark karein: chhutti wale din ka reminder agle working day chala jaata hai. Ek baar set, roz apne aap.' } },
 
   // ── LEARN: the Dashboard and its features (the heart of the app) ──
   { view: 'dash', sel: '.nav[data-v="dash"]',

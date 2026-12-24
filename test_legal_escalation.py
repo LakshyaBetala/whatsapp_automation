@@ -320,17 +320,25 @@ def _html(resp):
     return text
 
 
-def test_the_party_list_has_no_group_column_the_party_page_does(_patch):
-    """The list was too busy: group, days to pay and next reminder moved to
-    the party page, where one party is changed in one place."""
+def test_batch_and_credit_days_are_changed_in_the_list_itself(_patch):
+    """The owner asked for these back on 24 Dec: set a party's batch and credit
+    days from the list, see its next reminder, without opening the party."""
     _patch(10, 5000)
     t = _html(maybe_await(admin.admin_page(token="tok", lang="english")))
-    for gone in ('class="bchip"', 'id="bpop"', 'class="termbtn"', 'id="termmodal"', "all shown",
-                 "Save list", "setAll("):
+    for there in ('class="bchip"', 'id="bpop"', 'class="cdays"', "set for all shown", "Next reminder: ",
+                  "/admin/assign-batch", "/admin/set-credit-days"):
+        assert there in t, there
+    for gone in ("Save list", "setAll("):           # ticks save by themselves
         assert gone not in t, gone
     p = _html(maybe_await(admin.admin_party(token="tok", client_id="c1", lang="english")))
-    assert 'id="pbatch"' in p and "Group:" in p
+    assert 'id="pbatch"' in p and ">Batch<" in p
     assert 'id="pdays"' in p and "/admin/set-credit-days" in p
+
+
+def test_changing_credit_days_sends_back_what_the_row_should_say(_patch):
+    _patch(40, 5000)
+    d = maybe_await(admin.admin_set_credit_days(admin.CreditDaysPayload(token="tok", client_id="c1", days=30)))
+    assert d["ok"] and d["next"] and d["kind"] in ("date", "hot", "") and d["overdue"] > 0
 
 
 def test_a_notice_worthy_party_gets_the_card_and_the_draft(_patch):
@@ -413,3 +421,20 @@ def test_the_popup_stays_short_enough_to_read(_patch):
     assert t.count('class="lstep"') == 4
     for h, body in legal.procedure(None):
         assert len(body) < 160, h       # one sentence, not a paragraph
+
+
+def test_the_pages_show_the_date_the_sweep_keeps():
+    """24 Dec: the list, the party page and the sweep each named another day. All follow the earliest due bill."""
+    old = {"id": "old", "invoice_date": "2025-11-19", "due_date": "2025-12-19", "outstanding": 83400}
+    new = {"id": "new", "invoice_date": "2026-11-29", "due_date": "2026-12-29", "outstanding": 18300}
+    today, biz = dt.date(2026, 12, 24), {}
+    # Counting never restarted: the old bill has had its last reminder and the new one never triggers its own.
+    label, _ = admin._next_reminder(biz, [new, old], 30, today, None, set())
+    assert "legal notice" in label.lower()
+    # Party added on 1 June: the count starts there and reminders go on.
+    args = (biz, [new, old], 30, today, dt.date(2026, 6, 1))
+    point = admin._reached(*args)
+    assert point[0] == "old"
+    assert admin._next_reminder(*args, set())[0] == "Today (overdue)"          # reached, never sent
+    after = admin._next_reminder(*args, {point})[0]
+    assert after.endswith("(overdue)") and not after.startswith("Today")

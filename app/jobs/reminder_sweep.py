@@ -467,6 +467,22 @@ def _mark_overdue(db, today: date) -> None:
         log.exception("Overdue flip failed - sweep continues")
 
 
+def driving_bill(bills: list) -> tuple[date, date, dict] | None:
+    """(due_date, invoice_date, bill) of the ONE bill a party's reminders follow: the earliest due.
+    The screens ask this too, so the date they show is the date the sweep keeps."""
+    driver = None
+    for bill in sorted(bills, key=lambda b: str(b.get("invoice_date"))):
+        try:
+            invoice_date = date.fromisoformat(str(bill["invoice_date"]))
+        except (TypeError, ValueError, KeyError):
+            continue
+        due_str = bill.get("due_date")
+        due_date = date.fromisoformat(str(due_str)) if due_str else invoice_date
+        if driver is None or due_date < driver[0]:
+            driver = (due_date, invoice_date, bill)
+    return driver
+
+
 async def party_due(biz: dict, client: dict, bills: list, today: date) -> dict | None:
     """The sweep's own decision for one party, before any hold or cap: its open bills, total, oldest age and the
     cadence points due today ({triggers, bills, total, oldest_days}); None under the reminder floor. The morning
@@ -499,19 +515,15 @@ async def party_due(biz: dict, client: dict, bills: list, today: date) -> dict |
     entry_bills: list[dict] = []
     total = Decimal(0)
     oldest_days = 0
-    driver: tuple | None = None       # (due_date, invoice_date, bill)
+    driver = driving_bill(bills)
     for bill in sorted(bills, key=lambda b: str(b.get("invoice_date"))):
         try:
             invoice_date = date.fromisoformat(str(bill["invoice_date"]))
         except (TypeError, ValueError):
             continue
-        due_str = bill.get("due_date")
-        due_date = date.fromisoformat(str(due_str)) if due_str else invoice_date
         entry_bills.append(bill)
         total += Decimal(str(bill["outstanding"]))
         oldest_days = max(oldest_days, (today - invoice_date).days)
-        if driver is None or due_date < driver[0]:
-            driver = (due_date, invoice_date, bill)
 
     # Rounding and TDS leftovers are not worth a message to the customer.
     if total < settings.min_reminder_amount:
