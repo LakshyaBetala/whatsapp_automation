@@ -15,6 +15,25 @@ import inspect
 import pytest
 
 
+OUTSIDE: list[str] = []        # hosts the tests tried to reach, for looking into
+
+
+@pytest.fixture(autouse=True)
+def _nothing_leaves_this_computer(monkeypatch):
+    """A developer's .env holds the live mail, database and WhatsApp logins. On 25 Dec 2026 every test run mailed the
+    owner about an invented shop and ate the day's mail allowance. No test may look up a host outside this computer."""
+    import socket
+    real = socket.getaddrinfo
+
+    def local_only(host, *a, **k):
+        name = host.decode() if isinstance(host, bytes) else host
+        if name in (None, "", "localhost", "127.0.0.1", "::1", "0.0.0.0", socket.gethostname()):
+            return real(host, *a, **k)
+        OUTSIDE.append(str(name))
+        raise socket.gaierror(f"tests may not reach {name}")
+    monkeypatch.setattr(socket, "getaddrinfo", local_only)
+
+
 @pytest.fixture(autouse=True)
 def _orders_never_call_a_real_ai(monkeypatch):
     """Order capture asks an AI about lines code could not read. A developer's
