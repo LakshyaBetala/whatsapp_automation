@@ -93,12 +93,24 @@ def test_a_confirmed_send_keeps_whatsapps_id(monkeypatch):
 
 
 def test_a_customer_who_ignores_every_reminder_is_a_call_for_the_owner():
-    from app.services.followup import is_silent
-    assert is_silent(["read", "delivered", "read"], paid=False, promised=False)
-    assert not is_silent(["read", "delivered"], paid=False, promised=False)              # too few yet
-    assert not is_silent(["sent", "sent", "delivered"], paid=False, promised=False)      # phone off: not ignoring
-    assert not is_silent(["read", "read", "read"], paid=True, promised=False)            # paid something
-    assert not is_silent(["read", "read", "read"], paid=False, promised=True)            # gave a date
+    """The strict rule follows the customer's own credit days."""
+    from datetime import date as D, timedelta
+    from app.services.followup import ignored
+    T = D(2026, 12, 25)
+    d = lambda n: (T - timedelta(days=n)).isoformat()                                    # noqa: E731
+    got = lambda sts, sign="", credit=30, late=20, days=(2, 8, 14): ignored(             # noqa: E731
+        [(d(n), s) for n, s in zip(days, sts)], sign, credit, late, T)
+    assert got(["read", "delivered", "read"]) == 3
+    assert not got(["read", "delivered"])                                  # too few yet
+    assert not got(["sent", "sent", "delivered"])                          # phone off: not ignoring
+    assert not got(["read", "failed", "read"])                             # one never went
+    assert not got(["read"] * 3, sign=d(5))                                # paid, promised or replied since
+    assert got(["read"] * 3, sign=d(15)) == 3                              # that was before these follow-ups
+    assert not got(["read"] * 3, late=14) and got(["read"] * 3, late=15)   # 30 days credit: 15 days late
+    assert not got(["read"] * 3, credit=0, late=6) and got(["read"] * 3, credit=0, late=7)
+    assert not got(["read"] * 3, credit=90, late=29) and got(["read"] * 3, credit=90, late=30)
+    assert not got(["read"] * 3, days=(2, 20, 40), late=60)                # 30 days credit: the last 30 days
+    assert got(["read"] * 3, days=(2, 20, 40), credit=60, late=60) == 3    # long credit, reminders further apart
 
 
 def test_only_money_within_a_week_of_a_reminder_is_called_asvas():

@@ -80,8 +80,12 @@ def test_calls_lists_silent_customers_who_still_owe_biggest_first(monkeypatch):
         {"client_id": "p", "promise_date": NOW.date().isoformat(), "kept": 0, "total": 3}])
     ms = [msg(client_id=c, days=d) for c in ("small", "big", "moved", "gone") for d in (2, 6, 10)]
     ms += [msg("failed", client_id="never", days=d) for d in (2, 6, 10)]
-    db = DB(messages=ms, tally_receipts=[{"business_id": "b", "client_id": "moved", "receipt_date": NOW.date().isoformat()}])
-    got = followup.calls(db, "b", NOW.date(), {"small": 10, "big": 900, "moved": 5, "never": 5, "p": 50})
+    ms += [msg(client_id="wrote", days=d) for d in (2, 6, 10)]
+    due = (NOW.date() - dt.timedelta(days=30)).isoformat()
+    db = DB(messages=ms, tally_receipts=[{"business_id": "b", "client_id": "moved", "receipt_date": NOW.date().isoformat()}],
+            inbound_messages=[{"business_id": "b", "client_id": "wrote", "created_at": NOW.isoformat()}],
+            bills=[{"business_id": "b", "client_id": c, "due_date": due, "status": "overdue"} for c in ("small", "big", "moved", "never", "wrote")])
+    got = followup.calls(db, "b", NOW.date(), {"small": 10, "big": 900, "moved": 5, "never": 5, "wrote": 5, "p": 50})
     assert [(r["client_id"], r["why"]) for r in got] == [("big", "silent"), ("p", "promise"), ("small", "silent")]
 
 
@@ -231,3 +235,125 @@ def test_failed_reminders_earn_nothing():
     rec = [{"business_id": "b", "client_id": "c", "amount": 700, "receipt_date": today.isoformat()}]
     assert proof.after_reminder(DB(messages=[msg("failed")], tally_receipts=rec), "b", today.replace(day=1), today + dt.timedelta(days=1))["amount"] == 0
     assert proof.after_reminder(DB(messages=[msg("read")], tally_receipts=rec), "b", today.replace(day=1), today + dt.timedelta(days=1))["amount"] == 700
+
+
+# ── one customer's story, and the owner's untick ───────────────────────────
+def test_the_story_counts_only_what_happened():
+    d = lambda n: (T - dt.timedelta(days=n)).isoformat()                                   # noqa: E731
+    sends = [{"day": d(n), "status": s} for n, s in ((2, "read"), (8, "read"), (14, "delivered"), (60, "read"), (70, "failed"))]
+    s = followup.tell(sends, [], [], T, True, 30, 40)
+    assert s["alert"].startswith("40 days late. 3 follow-ups, no reply") and s["facts"] == [
+        "4 follow-ups sent, 3 opened. Last on 23 Dec.", "No payment yet after a follow-up."]
+    assert s["events"][-1] == {"day": d(70), "what": "Follow-up", "note": "Did not go", "tone": "bad"}
+    assert followup.tell(sends, [], [], T, False, 30, 40)["alert"] == "" == followup.tell(sends, [], [], T, True, 30, 40, d(1))["alert"]                           # owes nothing: no alarm
+    said = [{"day": d(20), "kind": "promise", "by": d(10), "status": "broken"}, {"day": d(65), "kind": "promise", "by": d(59), "status": "kept"},
+            {"day": d(5), "kind": "dispute", "by": None, "status": "broken"}]
+    s = followup.tell(sends, [{"day": d(58), "amount": 5000}], said, T, True, 30, 40)
+    assert s["alert"] == "" and "Kept 1 of 2 promises to pay." in s["facts"]
+    assert "Paid 1 time after a follow-up, usually 2 days later." in s["facts"]
+    assert [e["note"] for e in s["events"] if e["what"] == "Questioned the bill"] == [""]
+    assert followup.tell([], [], [], T, True) == {"alert": "", "facts": [], "events": []}
+    assert followup.story(None, "b", "c", T, True)["events"] == []
+
+
+def test_two_quick_unticks_both_count_and_a_failed_read_never_means_nobody():
+    import threading
+    import time
+    from app.services import checkpoint
+    class Slow(DB):
+        def table(self, n): time.sleep(0.02); return super().table(n)
+    db = Slow(businesses=[{"id": "b", "checkpoint_date": checkpoint._today(), "checkpoint_items": [], "checkpoint_held": []}])
+    ts = [threading.Thread(target=checkpoint.hold, args=(db, "b", c)) for c in "xyz"]
+    [t.start() for t in ts]; [t.join() for t in ts]
+    assert checkpoint.held_sets(db, ["b"]) == {"b": {"x", "y", "z"}}
+    with pytest.raises(Exception):
+        checkpoint.held_sets(None, ["b"])
+
+
+def test_the_list_is_out_before_the_earliest_group_and_the_time_can_be_changed(monkeypatch):
+    from app.jobs.reminder_sweep import _biz_hour
+    from app.routers import mobile
+    b = {"id": "b", "reminder_hour": 11, "reminder_batches": [{"name": "A", "hour": 9}, {"name": "Late", "hour": 17}]}
+    assert _biz_hour(b) == 9 and _biz_hour({"reminder_hour": 10}) == 10 and _biz_hour({}) == 11
+    db = DB(businesses=[b])
+    monkeypatch.setattr(mobile, "_biz", lambda t: {"id": "b"})
+    monkeypatch.setattr(mobile, "require_db", lambda: db)
+    assert mobile.api_remind_time(mobile._MHour(token="t", hour=12))["hour"] == 12
+    assert [x["hour"] for x in db.t["businesses"][0]["reminder_batches"]] == [12, 17] and b["reminder_hour"] == 12
+    for h in (8, 20):
+        with pytest.raises(Exception):
+            mobile.api_remind_time(mobile._MHour(token="t", hour=h))
+
+
+def test_a_bill_shows_its_items_charges_and_what_is_paid(monkeypatch):
+    import json
+    from app.routers import mobile
+    db = DB(bills=[{"id": "1", "business_id": "b", "amount": 1180, "outstanding": 180, "status": "partial", "charges": {"CGST": 90, "SGST": 90, "Round": 0.2}}],
+            bill_lines=[{"bill_id": "1", "business_id": "b", "item_name": "Fan", "qty": 12, "billed_qty": 10, "unit": "Nos", "rate": 125, "discount_pct": 20, "amount": 1000}])
+    monkeypatch.setattr(mobile, "_biz", lambda t: {"id": t})
+    monkeypatch.setattr(mobile, "require_db", lambda: db)
+    got = json.loads(mobile.api_bill_items("b", "1").body)
+    assert got["items"] == [{"item": "Fan", "how": "10 Nos x 125, 20% off, 2 free", "amount": "1,000"}]
+    assert [c["name"] for c in got["charges"]] == ["CGST", "SGST"] and (got["total"], got["paid"]) == ("1,180", "1,000")
+    with pytest.raises(Exception):
+        mobile.api_bill_items("other shop", "1")
+
+
+def test_a_date_given_on_a_call_holds_reminders(monkeypatch):
+    from app.routers import mobile
+    got = []
+    monkeypatch.setattr(mobile, "_biz", lambda t: {"id": "b"})
+    monkeypatch.setattr(mobile, "require_db", lambda: DB(clients=[{"id": "c", "business_id": "b"}]))
+    monkeypatch.setattr(mobile.promises, "create", lambda db, b, c, **k: got.append((c, k)) or {"id": 1})
+    today = dt.datetime.now(mobile.IST).date()
+    call = lambda c, by: mobile.api_called(mobile._MCalled(token="t", client_id=c, by=by))          # noqa: E731
+    assert call("c", (today + dt.timedelta(days=3)).isoformat())["ok"]
+    assert got[0][1]["source"] == "call" and got[0][1]["hold_until"].date() >= today + dt.timedelta(days=3)
+    for c, by in (("c", "2020-01-01"), ("c", "soon"), ("other", today.isoformat())):
+        with pytest.raises(Exception):
+            call(c, by)
+    assert len(got) == 1
+
+
+@pytest.mark.parametrize("verdict,kind", [
+    ({"intent": "promise", "promise_date": (NOW.date() + dt.timedelta(days=5)).isoformat(), "confidence": 0.9}, "promise"),
+    ({"intent": "promise", "promise_date": (NOW.date() + dt.timedelta(days=5)).isoformat(), "confidence": 0.5}, "note"),
+    ({"intent": "paid_claim", "amount": 500, "confidence": 0.9}, "paid"), ({"intent": "chatter", "confidence": 1}, "note"), (None, "note")])
+def test_a_note_in_any_words_becomes_a_promise_only_when_it_has_a_day(monkeypatch, verdict, kind):
+    from app.routers import mobile
+    saved, told = [], []
+    db = DB(clients=[{"id": "c", "business_id": "b"}])
+    monkeypatch.setattr(Q, "insert", lambda s, row: saved.append(row) or s, raising=False)
+    monkeypatch.setattr(mobile, "_biz", lambda t: {"id": "b"})
+    monkeypatch.setattr(mobile, "require_db", lambda: db)
+    monkeypatch.setattr(mobile.promises, "told", lambda *a: told.append(a) or {"id": 1})
+    async def classify(t): return verdict
+    monkeypatch.setattr(intent, "classify", classify)
+    got = asyncio.run(mobile.api_note(mobile._MNote(token="t", client_id="c", text="ghar me shaadi hai isliye baad me dega", why="skip")))
+    assert got["kind"] == kind and len(told) == (kind == "promise") and saved[0]["why"] == "skip"
+
+
+def test_a_payment_for_a_tally_customer_is_really_sent_to_tally(monkeypatch):
+    """It used to say Saved and keep nothing."""
+    from app.routers import admin, mobile
+    monkeypatch.setattr(mobile, "_biz", lambda t: {"id": "b"})
+    async def none(p): return {"applied": 0}
+    monkeypatch.setattr(admin, "admin_record_payment", none)
+    got = []
+    monkeypatch.setattr(admin, "admin_promise_action", lambda p: got.append(p) or {"ok": True, "confirmed": True})
+    r = asyncio.run(mobile.api_record_payment(mobile._MPay(token="t", client_id="c", amount=500, payment_date="2026-12-25", account="HDFC")))
+    assert r["confirmed"] and (got[0].action, got[0].amount, got[0].deposit_ledger, got[0].receipt_date) == ("enqueue", 500, "HDFC", "2026-12-25")
+
+
+def test_someone_whose_payment_is_on_its_way_to_tally_is_not_reminded():
+    from app.services import receipts_queue
+    row = lambda c, s, d=0: {"business_id": "b", "client_id": c, "status": s, "created_at": (NOW - dt.timedelta(days=d)).isoformat()}    # noqa: E731
+    db = DB(pending_receipts=[row("paid", "confirmed"), row("typing", "posting"), row("asked", "pending"), row("old", "confirmed", 9)])
+    assert receipts_queue.on_the_way(db, ["b"]) == {"b": {"paid", "typing"}}
+
+
+def test_the_story_says_which_follow_up_the_money_came_after():
+    s = followup.tell([{"day": "2026-12-10", "status": "read"}], [{"day": "2026-12-13", "amount": 100}, {"day": "2026-12-01", "amount": 5}], [], T, True,
+                      notes=[{"day": "2026-12-12", "why": "call", "body": "busy"}], visits=[{"day": "2026-12-11", "note": "shop shut"}])
+    assert [(e["what"], e["note"]) for e in s["events"]] == [("Paid ₹100", "3 days after a follow-up"), ("On a call: busy", ""),
+        ("Salesman visited: shop shut", ""), ("Follow-up", "Opened"), ("Paid ₹5", "")]

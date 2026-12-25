@@ -170,7 +170,16 @@ def party(db, business_id: str, salesman_id: str, client_id: str) -> dict | None
     owed = sum((Decimal(str(b.get("outstanding") or 0)) for b in bills), Decimal(0))
     vpa = (db.table("businesses").select("upi_vpa").eq("id", business_id).limit(1).execute().data or [{}])[0].get("upi_vpa")
     link = upi.pay_page_url(business_id, owed, f"{len(bills)} bills", client_id=client_id) if vpa and owed > 0 else None
-    return {"bills": bills, "rates": rates, "pay_link": link}
+    return {"bills": bills, "rates": rates, "pay_link": link, "number_wanted": number_wanted(db, business_id, client_id)}
+
+
+def number_wanted(db, business_id: str, client_id: str) -> bool:
+    """No WhatsApp number, or one our messages do not get through to: the only time a salesman may set it. A number
+    that works stays the owner's, so nobody can quietly turn a customer's reminders to another phone."""
+    from app.services import reach
+    c = ((db.table("clients").select("whatsapp_number").eq("id", client_id).eq("business_id", business_id).limit(1)
+          .execute()).data or [{}])[0]
+    return not c.get("whatsapp_number") or reach.key(c["whatsapp_number"]) in reach.bad_phones(db, business_id, _today())
 
 
 def items(db, business_id: str) -> list[dict]:
@@ -306,11 +315,7 @@ def log_visit(db, salesman: dict, client_id: str, *, note: str = "", promised_on
             except Exception:
                 log.debug("pending_receipts.salesman_id missing", exc_info=True)
     if promise:
-        hold = _dt.datetime(promise.year, promise.month, promise.day, 23, 59, tzinfo=IST) \
-            + _dt.timedelta(days=max(0, settings.promise_grace_days))
-        hold = min(hold, _dt.datetime.now(_dt.timezone.utc) + _dt.timedelta(days=settings.promise_max_hold_days))
-        promises.create(db, biz, client_id, kind="promise", hold_until=hold, promise_date=promise,
-                        raw_text=f"told {salesman['name']}: {row['note'] or ''}".strip(), source="salesman")
+        promises.told(db, biz, client_id, promise, f"told {salesman['name']}: {row['note'] or ''}".strip(), "salesman")
     return {"ok": True}
 
 

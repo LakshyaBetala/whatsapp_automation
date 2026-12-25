@@ -29,7 +29,7 @@ CHASE_LIMIT = 8
 
 
 EXPECTED_MAX = 5
-CALLS_MAX = 5              # a list longer than this is not a day's work
+CALLS_MAX = 20              # a list longer than this is not a day's work
 
 
 def _dmy(iso: str) -> str:

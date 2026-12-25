@@ -32,6 +32,7 @@ class _Q:
     def select(self, *a, **k): return self
     def in_(self, *a): return self
     def eq(self, *a): return self
+    def gte(self, *a): return self
     def execute(self): return type("R", (), {"data": self.rows})()
 
 

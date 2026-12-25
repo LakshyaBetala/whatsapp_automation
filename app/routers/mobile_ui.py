@@ -574,33 +574,37 @@ function hourWord(h){ return (h % 12 || 12) + (h < 12 ? ' am' : ' pm'); }
 function lateWord(n){ return n > 0 ? n + ' day' + (n > 1 ? 's' : '') + ' late' : 'not late yet'; }
 function plural(n, one, many){ return n + ' ' + (n === 1 ? one : many); }
 function okToday(){ try { return localStorage.getItem('asva_ok_day') === new Date().toDateString(); } catch (e) { return false; } }
-function billLines(it){
-  var one = function(b){ return '<li><span>' + esc(b.no || 'Bill') + '<small>' + esc(dmy(b.date)) + ', ' + lateWord(b.late)
-    + '</small></span><b class="num">' + rupee(b.amount) + '</b></li>'; };
-  var b = it.bills || [], more = b.slice(2);
-  if (!b.length) return '';
-  return '<ul class="bl">' + b.slice(0, 2).map(one).join('') + '</ul>'
-    + (more.length ? '<details class="blm"><summary>' + plural(more.length, 'more bill', 'more bills') + '</summary><ul class="bl">'
-        + more.map(one).join('') + '</ul></details>' : '');
+// The time reminders go by themselves; changing it here is all it takes.
+function timePick(h){
+  var o = ''; for (var i = 9; i <= 19; i++) o += '<option value="' + i + '"' + (i === h ? ' selected' : '') + '>' + hourWord(i) + '</option>';
+  return '<select class="tm" aria-label="Time reminders go" onchange="remindTime(this)">' + (h < 9 || h > 19 ? '<option selected>' + hourWord(h) + '</option>' : '') + o + '</select>';
+}
+async function remindTime(el){
+  el.disabled = true;
+  try { var r = await post('remind-time', {hour: Number(el.value)}); toast('Reminders will go at ' + hourWord(Number(el.value)) + ' from now on'); if (S.today) S.today.remind_hour = r.hour; }
+  catch (e) { toast('Could not save: ' + e.message); }
+  if (TAB === 'today' || TAB === 'setup') go(TAB);
 }
 function planCard(cp){
-  var on = cp.items.filter(function(i){ return !i.held; }), sum = on.reduce(function(t, i){ return t + i.amt; }, 0), at = hourWord(cp.hour);
+  var due = cp.items.filter(function(i){ return i.hour > cp.now; }), on = due.filter(function(i){ return !i.held; }), sum = on.reduce(function(t, i){ return t + i.amt; }, 0), at = hourWord(cp.hour), mixed = on.some(function(i){ return i.hour !== cp.hour; });
   return '<div class="plan"><h2>' + (on.length ? 'Remind ' + plural(on.length, 'party', 'parties') + ' for <span class="num">' + rupee(inr(sum)) + '</span>'
       : 'Nobody will be reminded today') + '</h2>'
-    + '<p>' + (on.length ? 'Goes at ' + at + ' by itself. Untick anyone who has already paid.' : 'You unticked everyone. Tick a party to remind them.') + '</p></div>'
+    + '<p>' + (on.length ? 'Goes by itself at ' + timePick(cp.hour) + ', even if you do nothing. Untick anyone you do not want to remind.' : 'You unticked everyone. Tick a party to remind them.') + '</p></div>'
     + '<div class="rows">' + cp.items.map(function(it, n){
-        return '<div class="tk' + (it.held ? ' off' : '') + '"><label><input type="checkbox"' + (it.held ? '' : ' checked')
-          + ' onchange="tickParty(' + n + ',this)"><span class="nm"><b>' + esc(it.name) + '</b><small>'
-          + (it.held ? 'Not today' : lateWord(it.late)) + '</small></span><span class="amt num">' + rupee(it.amount) + '</span></label>'
-          + billLines(it) + '</div>'; }).join('') + '</div>'
+        if (it.hour <= cp.now) return '';
+        return '<div class="tk' + (it.held ? ' off' : '') + '"><label><input type="checkbox" aria-label="Remind ' + esc(it.name) + '"' + (it.held ? '' : ' checked')
+          + ' onchange="tickParty(' + n + ',this)"></label><button class="tkp" onclick="partyView(' + jq(it.client_id) + ')"><span class="nm"><b>' + esc(it.name) + '</b><small>'
+          + (it.held ? 'Not today' + (it.why ? ': ' + esc(it.why) : '') : it.missed ? 'Did not pay by ' + esc(dmy(it.missed)) : lateWord(it.late)) + (it.bills ? ', ' + plural(it.bills, 'bill', 'bills') : '') + (it.hour !== cp.hour ? ', goes at ' + hourWord(it.hour) : '') + '</small></span><span class="amt num">' + rupee(it.amount) + '</span></button>'
+          + (it.held && !it.why ? '<button class="qa" onclick="noteView(' + jq(it.client_id) + ',' + jq(it.name) + ',' + jq('skip') + ')">Reason</button>' : '') + '</div>'; }).join('') + '</div>'
     + (on.length ? '<div class="okbar">' + (okToday()
-        ? '<div class="okd">' + I.tick + ' Checked. Reminders go at ' + at + '.</div>'
-        : '<button class="btn btn-pri btn-full" onclick="okPlan()">OK, remind ' + (on.length === 1 ? 'this party' : 'these ' + on.length) + ' at ' + at + '</button>') + '</div>' : '');
+        ? '<div class="okd">' + I.tick + ' Checked. ' + (mixed ? 'They go by themselves' : 'Reminders go at ' + at) + '.</div>'
+        : '<button class="btn btn-pri btn-full" onclick="okPlan()">OK, remind ' + (on.length === 1 ? 'this party' : 'these ' + on.length) + (mixed ? '' : ' at ' + at) + '</button>') + '</div>' : '');
 }
+var HOLDS = Promise.resolve();      // one at a time, in the order tapped
 async function tickParty(n, box){
   var it = S.cp.items[n], y = window.scrollY;
   box.disabled = true;
-  try { await post('hold', {client_id: it.client_id, on: !box.checked}); it.held = !box.checked;
+  try { await (HOLDS = HOLDS.catch(function(){}).then(function(){ return post('hold', {client_id: it.client_id, on: !box.checked}); })); it.held = !box.checked;
         toast(it.held ? it.name + ' will not be reminded today' : it.name + ' is back on the list'); }
   catch (e) { toast('Could not save: ' + e.message); }
   if (TAB === 'today') { await renderToday(); window.scrollTo(0, y); }
@@ -620,7 +624,7 @@ function goneCard(d, cp){
 function dayRows(head, total, rows, none){
   return '<div class="sect">' + head + (total ? '<span class="cnt num">' + total + '</span>' : '') + '</div>'
     + (rows.length ? '<div class="rows">' + rows.map(function(r){
-        return '<button class="row"' + (r.client_id ? ' onclick="partyView(' + jq(r.client_id) + ')"' : ' disabled') + '><span class="nm"><b>' + esc(r.name) + '</b></span>'
+        return '<button class="row"' + (r.client_id ? ' onclick="partyView(' + jq(r.client_id) + ')"' : ' disabled') + '><span class="nm"><b>' + esc(r.name) + '</b>' + (r.after || r.after === 0 ? '<span>' + (r.after ? plural(r.after, 'day', 'days') + ' after a reminder' : 'Same day as a reminder') + '</span>' : '') + '</span>'
           + '<span class="amt num">' + (r.by !== undefined ? (r.by ? 'by ' + esc(dmy(r.by)) : 'no date') : rupee(r.amount)) + '</span></button>'; }).join('') + '</div>'
       : '<div class="none">' + none + '</div>');
 }
@@ -629,16 +633,65 @@ function eveningCard(d, day){
     + plural(d.sent_today || 0, 'reminder', 'reminders') + ' sent, ' + plural(day.promised.length, 'promise', 'promises') + ' to pay.</p></div>'
     + dayRows('Received', '', day.received, 'No payment entered in Tally today.')
     + (day.promised.length ? dayRows('Promised to pay', '', day.promised, '') : '')
+    + ((day.skipped || []).length ? '<div class="sect">Not reminded today<span class="cnt">' + day.skipped.length + '</span></div><div class="rows">' + day.skipped.map(function(x){
+        return '<button class="row" onclick="noteView(' + jq(x.client_id) + ',' + jq(x.name) + ',' + jq('skip') + ')"><span class="nm"><b>' + esc(x.name) + '</b><span>'
+          + (x.why ? esc(x.why) : 'Add a reason') + '</span></span><span class="chev">\u203a</span></button>'; }).join('') + '</div>' : '')
     + dayRows('Bills made', day.bills_n ? plural(day.bills_n, 'bill', 'bills') + ', ' + rupee(day.bills_total) : '', day.bills, 'No bill made in Tally today.');
 }
 // Messages are not working on these customers: a call is the next step, one tap away.
 function callCard(d){
-  var c = d.calls || {}, l = c.items || [];
+  var tried = calledList(), all = ((d.calls || {}).items || []).filter(function(x){ return !tried[x.client_id]; }), l = all.slice(0, 5);
   if (!l.length) return '';
-  return '<div class="sect">Call these customers<span class="cnt">' + c.count + '</span></div><div class="rows calls">' + l.map(function(x){
+  return '<div class="sect">Call these customers<span class="cnt">' + all.length + '</span></div><div class="rows calls">' + l.map(function(x){
     return '<div class="row"><button class="cw" onclick="partyView(' + jq(x.client_id) + ')"><b>' + esc(x.display) + '</b><span>' + rupee(inr(x.amount)) + '. ' + esc(x.text) + '</span></button>'
-      + (x.phone ? '<a class="qa qa-pri" href="tel:+91' + esc(x.phone) + '" aria-label="Call ' + esc(x.display) + '">Call</a>' : '<span class="amt">No number</span>') + '</div>'; }).join('') + '</div>'
-    + (c.count > l.length ? '<div class="none">' + plural(c.count - l.length, 'more', 'more') + ' tomorrow. Start with the biggest.</div>' : '');
+      + (x.phone ? '<a class="qa qa-pri" href="tel:+91' + esc(x.phone) + '" onclick="callView(' + jq(x.client_id) + ',' + jq(x.display) + ')" aria-label="Call ' + esc(x.display) + '">Call</a>' : '<span class="amt">No number</span>') + '</div>'; }).join('') + '</div>'
+    + (all.length > l.length ? '<div class="none">' + (all.length - l.length) + ' more after these.</div>' : '');
+}
+// Phoned and nothing agreed: off this phone's call list for three days. shortcut: kept on this phone only.
+function calledList(){
+  var m = {}, out = {}; try { m = JSON.parse(localStorage.getItem('asva_called') || '{}'); } catch (e) {}
+  for (var k in m) if (Date.now() - m[k] < 3 * 864e5) out[k] = m[k];
+  return out;
+}
+// What a customer said on a call (the phone's dialler opens over this page), or why they are not reminded today. One tap
+// for a day, or any words: ASVA finds the day in them, and keeps everything else as a note.
+function noteView(id, name, why){
+  if (!CUR || CUR.id !== id) CUR = {id: id, name: name};
+  var call = why === 'call', day = function(n){ var d = new Date(); d.setDate(d.getDate() + n); return d.toLocaleDateString('en-CA'); };
+  var pick = function(n, t){ return '<button class="btn" onclick="calledDate(' + jq(day(n)) + ',this)">' + t + '</button>'; };
+  app.innerHTML = header(call ? 'What did they say?' : 'Why not today?', esc(name), call ? 'partyView(' + jq(id) + ')' : 'go(TAB)') + '<div class="wrap">'
+    + '<div class="sect" style="margin-top:0">They will pay</div><div class="acts">' + pick(0, 'Today') + pick(1, 'Tomorrow') + pick(3, 'In 3 days') + pick(7, 'In a week') + '</div>'
+    + '<label class="fl" for="why" style="margin-top:20px">Or write it in your own words</label><textarea id="why" rows="3" maxlength="300" placeholder="'
+    + (call ? 'He will pay on the 5th after his own payment comes' : 'Wedding in the family, leave him this week') + '"></textarea>'
+    + '<button class="btn btn-pri btn-full" style="margin-top:10px" onclick="noteSave(' + jq(why) + ',this)">Save</button>'
+    + '<div class="none" style="margin-top:8px">If there is a day in it, reminders wait until that day. Anything else is kept as a note.</div>'
+    + '<div class="sect">Or</div><button class="btn btn-full" onclick="paidView(' + jq(id) + ')">' + I.tick + ' They have paid</button>'
+    + (call ? '<button class="btn btn-full" style="margin-top:9px" onclick="calledNo()">No answer</button>' : '') + '</div>' + tabs();
+  window.scrollTo(0, 0);
+}
+function callView(id, name){ noteView(id, name, 'call'); }
+async function paidView(id){ await partyView(id); payView(); }
+async function noteSave(why, btn){
+  var t = fval('why'), id = CUR.id, name = CUR.name;
+  if (!t) return toast('Write a few words first.');
+  var done = busy(btn, 'Saving...');
+  try {
+    var r = await post('note', {client_id: id, text: t, why: why});
+    if (r.kind === 'paid') { toast('Noted. Enter what they paid.'); return paidView(id); }
+    toast(r.kind === 'promise' ? name + ' will pay by ' + dmy(r.by) + '. Reminders wait until then.' : 'Note saved');
+    await refresh(); if (why === 'call') partyView(id); else go(TAB);
+  } catch (e) { toast('Could not save: ' + e.message); done(); }
+}
+async function calledDate(by, btn){
+  if (!by) return toast('Pick a date.');
+  var done = busy(btn, 'Saving...'), id = CUR.id, name = CUR.name;
+  try { await post('called', {client_id: id, by: by}); toast(name + ' will pay by ' + dmy(by)); await refresh(); go(TAB); }
+  catch (e) { toast('Could not save: ' + e.message); done(); }
+}
+function calledNo(){
+  var m = calledList(); m[CUR.id] = Date.now();
+  try { localStorage.setItem('asva_called', JSON.stringify(m)); } catch (e) {}
+  toast('Reminders carry on. ' + CUR.name + ' is back on the call list in 3 days.'); go(TAB);
 }
 /*ALERTS*/
 function alertsAsk(){
@@ -1327,6 +1380,24 @@ async function partyView(id){
   if (!S.orders) { try { S.orders = await api('orders'); } catch (e) { S.orders = {}; } }
   paintParty();
 }
+// One bill of a party: number, date and amount. Tapping it opens what was on it.
+function billRow(b, word){
+  return '<details class="bd" ontoggle="billItems(this,' + jq(b.id) + ')"><summary><span class="nm"><b>' + esc(b.invoice) + '</b><small>'
+    + (b.date ? esc(dmy(b.date)) + ', ' : '') + word + '</small></span><span class="amt num">' + rupee(b.amount) + '</span></summary><div class="bi">Loading items</div></details>';
+}
+async function billItems(el, id){
+  var box = el.querySelector('.bi');
+  if (!el.open || el.dataset.got) return;
+  el.dataset.got = '1';
+  try {
+    var d = await api('bill-items?id=' + encodeURIComponent(id));
+    var li = function(a, small, amt){ return '<li><span>' + esc(a) + (small ? '<small>' + esc(small) + '</small>' : '') + '</span>' + (amt ? '<b class="num">' + rupee(amt) + '</b>' : '') + '</li>'; };
+    box.innerHTML = d.items.length ? '<ul class="bl">' + d.items.map(function(x){ return li(x.item, x.how, x.amount); }).join('')
+        + d.charges.map(function(x){ return li(x.name, '', x.amount); }).join('') + '<li class="tot"><span>Bill total</span><b class="num">' + rupee(d.total) + '</b></li>'
+        + (d.paid ? li('Already paid', '', d.paid) : '') + '</ul>'
+      : 'The items of this bill have not come from Tally.' + (d.paid ? ' ' + rupee(d.paid) + ' of ' + rupee(d.total) + ' is already paid.' : '');
+  } catch (e) { delete el.dataset.got; box.textContent = 'Could not load the items. Close and open the bill to try again.'; }
+}
 function paintParty(){
   var d = CUR;
   var w = waNum(d.whatsapp), t = telNum(d.whatsapp);
@@ -1382,6 +1453,18 @@ function paintParty(){
       + '</div>'
     : '';
 
+  // Nobody answers messages for three weeks: say so first, with the one button that helps.
+  var st = d.story || {facts: [], events: []};
+  var alarm = st.alert ? '<div class="alarm fade" role="alert"><b>Not responding</b><p>' + esc(st.alert) + '</p>'
+    + (t ? '<a class="btn btn-full" href="tel:' + esc(t) + '" onclick="callView(' + jq(d.id) + ',' + jq(d.name) + ')">' + I.call + ' Call ' + esc(d.name) + '</a>'
+         : '<button class="btn btn-full" onclick="numberView()">Add their number</button>') + '</div>' : '';
+  var ev = function(e){ return '<li' + (e.tone ? ' class="' + e.tone + '"' : '') + '><span>' + esc(e.what) + '<small>' + esc(dmy(e.day)) + '</small></span>' + (e.note ? '<b>' + esc(e.note) + '</b>' : '') + '</li>'; };
+  var story = st.facts.length || st.events.length ? '<div class="sect">Follow-ups and promises</div><div class="card story fade d1">'
+    + st.facts.map(function(f){ return '<p>' + esc(f) + '</p>'; }).join('')
+    + '<ul class="bl">' + st.events.slice(0, 4).map(ev).join('') + '</ul>'
+    + (st.events.length > 4 ? '<details class="bd"><summary><span class="nm"><b>' + plural(st.events.length - 4, 'earlier step', 'earlier steps') + '</b></span></summary><ul class="bl">'
+        + st.events.slice(4).map(ev).join('') + '</ul></details>' : '') + '</div>' : '';
+
   var sched = (d.schedule && d.schedule.label)
     ? '<div class="card fade d1" style="margin-top:12px;display:flex;'
       + 'align-items:center;gap:12px"><div style="flex:1;min-width:0">'
@@ -1394,15 +1477,11 @@ function paintParty(){
   var settled = (d.settled_bills && d.settled_bills.length)
     ? '<div class="sect">Settled bills<span class="cnt">' + d.settled_count
       + '</span></div><div class="card fade d2">' + d.settled_bills.map(function(b){
-          return '<div class="bill"><div class="inv">' + esc(b.invoice)
-           + '</div><div class="amt num" style="color:var(--muted)">'
-           + rupee(b.amount) + '</div></div>'; }).join('') + '</div>'
+          return billRow(b, 'Paid'); }).join('') + '</div>'
     : '';
   var bills = d.open_bills.length
     ? '<div class="card fade d2">' + d.open_bills.map(function(b){
-        return '<div class="bill"><div class="inv">' + esc(b.invoice)
-         + (b.overdue_days > 0 ? '<span class="od num">' + b.overdue_days + ' days late</span>' : '')
-         + '</div><div class="amt num">' + rupee(b.amount) + '</div></div>'; }).join('')
+        return billRow(b, lateWord(b.overdue_days)); }).join('')
       + '</div>'
     : '';
   var replies = (d.recent && d.recent.length)
@@ -1442,10 +1521,9 @@ function paintParty(){
 
   app.innerHTML = header(d.name, d.whatsapp ? prettyPhone(d.whatsapp) : 'no number saved',
                          'go(\'' + TAB + '\')')
-   + '<div class="wrap">' + head + actions + promise
-   + replies + record + sched
+   + '<div class="wrap">' + alarm + head + actions + promise
    + (bills ? '<div class="sect">Unpaid bills</div>' + bills : '')
-   + settled + book + settings + '</div>' + tabs();
+   + story + sched + replies + record + settled + book + settings + '</div>' + tabs();
 }
 function srow(title, sub, control){
   return '<div class="srow"><div class="sl"><b>' + esc(title) + '</b><span>' + sub
@@ -1495,21 +1573,23 @@ function formPage(title, sub, fields, submitLabel, onsubmit){
 }
 function fval(id){ var e = document.getElementById(id); return e ? e.value.trim() : ''; }
 
-function payView(){
+async function payView(){
+  var acc = []; try { acc = (await api('deposit-to')).accounts || []; } catch (e) {}
   formPage('Payment received', CUR.name,
     '<div><label class="fl" for="amt">How much came in</label>'
-    + '<input id="amt" type="number" inputmode="decimal" min="1" placeholder="e.g. 25000"></div>'
+    + '<input id="amt" type="number" inputmode="decimal" min="1" placeholder="25000"></div>'
+    + (acc.length > 1 ? '<div><label class="fl" for="pacc">Where it came</label><select id="pacc">' + acc.map(function(a){ return '<option>' + esc(a) + '</option>'; }).join('') + '</select></div>' : '')
     + '<div><label class="fl" for="pdate">When</label>'
     + '<input id="pdate" type="date" value="' + today() + '"></div>',
-    'Book this payment', async function(btn){
+    'Save this payment', async function(btn){
       var amt = parseFloat(fval('amt'));
       if (!(amt > 0)) return toast('Enter the amount that came in.');
-      var done = busy(btn, 'Booking...');
-      try { await post('record-payment',
-              {client_id: CUR.id, amount: amt, payment_date: fval('pdate') || null});
-            toast('Saved. It posts when the shop computer is on.');
+      var done = busy(btn, 'Saving...');
+      try { var r = await post('record-payment',
+              {client_id: CUR.id, amount: amt, payment_date: fval('pdate') || null, account: fval('pacc') || acc[0] || null});
+            toast(r.applied ? 'Payment saved' : r.confirmed ? 'Saved. Your shop computer will enter it in Tally.' : 'Saved in Bills. Confirm it there to send it to Tally.');
             await refresh(); partyView(CUR.id); }
-      catch (e) { toast('Could not book: ' + e.message); done(); }
+      catch (e) { toast('Could not save: ' + e.message); done(); }
     });
 }
 function billView(){
@@ -1916,7 +1996,7 @@ async function renderSetup(){
   shell(shopName(), shopSub(),
     '<div class="lede">Settings</div>'
     + '<div class="leded">Whether ASVA is working, and everything to set it up. '
-    + 'To change batches, timings, UPI or letters, message the ASVA team below.</div>'
+    + 'To change batches, UPI or letters, message the ASVA team below.</div>'
     + '<div class="sect">Is it working</div><div class="rows fade">' + pickRow
     + srow('Tally', d.tally_synced === 'never' ? 'has not synced yet'
             : 'last synced ' + d.tally_synced,
@@ -1934,6 +2014,7 @@ async function renderSetup(){
              ? 'On. ASVA thanks them, notes the date, asks for a missing date, and tells them their balance. Fixed words, at most 2 a day, and it never agrees to a discount or more time.'
              : 'Off. ASVA reads every reply and tells you, but says nothing back to the customer.',
            '<button class="btn" style="min-height:40px;padding:9px 13px" onclick="repliesToggle(' + !d.payment_replies + ',this)">' + (d.payment_replies ? 'Turn off' : 'Turn on') + '</button>') : '')
+    + srow('Reminder time', 'Reminders go by themselves at this time, also when you do not open the app', timePick(d.remind_hour || 11))
     + srow('Alerts on this phone', 'One in the morning with who will be reminded, one at 8 pm with what came in',
            localStorage.getItem('asva_alerts') === 'on' ? '<button class="btn" style="min-height:40px;padding:9px 13px" onclick="alertsOff(this)">Turn off</button>'
              : '<button class="btn" style="min-height:40px;padding:9px 13px" onclick="alertsOn(this)">Turn on</button>')
@@ -2326,15 +2407,24 @@ SCREENS = """
  :root[data-theme]{--b0:#8fb79c;--b1:#e8b93c;--b2:#e08a3c;--b3:#c2453c}
  .plan h2{margin:0;font-size:1.62rem;line-height:1.16;font-weight:700;letter-spacing:-.025em;text-wrap:balance}
  .plan p{margin:8px 0 18px;color:var(--ink2);font-size:1rem;line-height:1.45}.plan .sent{margin:-8px 0 18px}
- .tk{border-top:1px solid var(--line);padding:14px 16px}.tk:first-child{border-top:0}
- .tk label{display:flex;align-items:center;gap:14px;cursor:pointer;min-height:44px}
+ .tk{display:flex;align-items:stretch;border-top:1px solid var(--line)}.tk:first-child{border-top:0}
+ .tk label{flex:none;display:flex;align-items:center;padding:14px 10px 14px 16px;cursor:pointer}
+ .alarm{margin-bottom:18px;padding:16px;border-radius:var(--r2);background:var(--late-bg);color:var(--late)}.alarm b{font-size:1.14rem;font-weight:700}.alarm p{margin:4px 0 14px;color:var(--ink);line-height:1.45}
+ .alarm .btn{background:var(--late);border-color:var(--late);color:var(--card);text-decoration:none}
+ .story p{margin:0 0 6px;line-height:1.45}.story .bl{margin-top:8px}.story li b{flex:none;color:var(--muted)}.story li.good b,.story li.good>span{color:var(--paid)}.story li.bad b{color:var(--late)}
+ .tm{display:inline-block;width:auto;min-height:40px;padding:4px 30px 4px 12px;margin:0 2px;font-weight:650}
+ .tk .qa{align-self:center;flex:none;margin-right:12px}.tkp{flex:1;min-width:0;display:flex;align-items:center;gap:12px;padding:14px 16px 14px 4px;background:none;border:0;text-align:left;font:inherit;color:inherit;cursor:pointer}
+ .bd{border-top:1px solid var(--line)}.bd:first-child{border-top:0}.bd summary{display:flex;align-items:center;gap:12px;min-height:44px;padding:10px 0;cursor:pointer;list-style:none}
+ .bd summary::-webkit-details-marker{display:none}.bd summary::after{content:'';flex:none;width:8px;height:8px;margin:-4px 3px 0 0;border:solid var(--muted);border-width:0 2px 2px 0;transform:rotate(45deg)}.bd[open] summary::after{margin-top:4px;transform:rotate(225deg)}
+ .bd .nm{flex:1;min-width:0}.bd .nm b{display:block;font-weight:640;overflow-wrap:anywhere}.bd .nm small{display:block;font-size:.88rem;color:var(--muted);margin-top:2px}.bd .amt{flex:none;font-weight:700}
+ .bi{padding:0 0 12px;font-size:.92rem;color:var(--muted)}
  .tk input{flex:none;width:28px;height:28px;min-height:0;margin:0;accent-color:var(--accent)}
  .tk .nm{flex:1;min-width:0}.tk .nm b{display:block;font-size:1.06rem;font-weight:640;line-height:1.25;overflow-wrap:anywhere}
  .tk .nm small,.bl small{display:block;font-size:.88rem;color:var(--muted);margin-top:2px}
  .tk .amt{flex:none;font-weight:700;font-size:1.1rem}
- .tk.off .nm b,.tk.off .amt{color:var(--muted);text-decoration:line-through;text-decoration-thickness:1px}.tk.off .bl,.tk.off .blm{display:none}
- .bl{list-style:none;margin:6px 0 0 42px;padding:0}.bl li{display:flex;justify-content:space-between;gap:12px;padding:7px 0;font-size:.95rem;color:var(--ink2);border-top:1px solid var(--line)}
- .bl b{font-weight:600}.blm summary{margin-left:42px;padding:10px 0 4px;font-size:.92rem;font-weight:600;color:var(--accent);cursor:pointer}
+ .tk.off .nm b,.tk.off .amt{color:var(--muted);text-decoration:line-through;text-decoration-thickness:1px}
+ .bl{list-style:none;margin:0;padding:0}.bl li{display:flex;justify-content:space-between;gap:12px;padding:7px 0;font-size:.95rem;color:var(--ink2);border-top:1px solid var(--line)}
+ .bl li span{min-width:0;overflow-wrap:anywhere}.bl b{font-weight:600}.bl .tot{color:var(--ink)}.bl .tot span{font-weight:600}
  .okbar{position:sticky;bottom:calc(var(--tabh) + 26px + env(safe-area-inset-bottom));margin-top:14px;padding-right:74px;z-index:20}
  .okbar .btn{min-height:58px;border-radius:18px}.okd{display:flex;align-items:center;gap:10px;min-height:58px;padding:0 18px;border-radius:18px;background:var(--paid-bg);color:var(--paid);font-weight:620}.okd svg{width:22px;height:22px;flex:none}
  .line{display:flex;justify-content:space-between;align-items:center;width:100%;margin-top:18px;padding:17px 16px;border:0;border-radius:var(--r2);background:var(--card);color:var(--ink);font:inherit;cursor:pointer}.line b{font-size:1.14rem;font-weight:700}

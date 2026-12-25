@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import datetime as _dt
 import logging
+import threading
 import os
 import re
 import time
@@ -57,17 +58,22 @@ def get_today(db, business_id: str) -> dict | None:
             "held": list(r[0].get("checkpoint_held") or [])}
 
 
+# shortcut: a lock inside this one server process; make it a database function if ASVA ever runs on two.
+_HOLDING = threading.Lock()
+
+
 def hold(db, business_id: str, client_id: str, on: bool = True) -> bool:
     """Add one party to today's hold list (skip its reminder today), or take it off again (on=False)."""
-    cur = get_today(db, business_id)
-    if cur is None:
-        return False
-    held = sorted(set(cur["held"]) | {client_id} if on else set(cur["held"]) - {client_id})
-    try:
-        db.table("businesses").update({"checkpoint_held": held}).eq("id", business_id).execute()
-        return True
-    except Exception:
-        return False
+    with _HOLDING:                                  # two quick unticks must both count
+        cur = get_today(db, business_id)
+        if cur is None:
+            return False
+        held = sorted(set(cur["held"]) | {client_id} if on else set(cur["held"]) - {client_id})
+        try:
+            db.table("businesses").update({"checkpoint_held": held}).eq("id", business_id).execute()
+            return True
+        except Exception:
+            return False
 
 
 def hold_all(db, business_id: str) -> int:
@@ -85,17 +91,14 @@ def hold_all(db, business_id: str) -> int:
 
 def held_sets(db, business_ids: list[str]) -> dict[str, set]:
     """{business_id: set(held client_ids)} for businesses whose checkpoint is for
-    TODAY. One query, tolerant of missing columns (returns {} then). The sweep
-    calls this once and skips any party the owner held this morning."""
+    TODAY. The sweep calls this once and skips any party the owner held. The owner's untick always wins, so a
+    failed read is an error, never "nobody is held": the sweep stops and tries again the next hour."""
     if not business_ids:
         return {}
     today = _today()
-    try:
-        rows = (db.table("businesses")
-                .select("id, checkpoint_date, checkpoint_held")
-                .in_("id", business_ids).execute()).data or []
-    except Exception:
-        return {}
+    rows = (db.table("businesses")
+            .select("id, checkpoint_date, checkpoint_held")
+            .in_("id", business_ids).execute()).data or []
     out: dict[str, set] = {}
     for r in rows:
         if str(r.get("checkpoint_date") or "")[:10] == today:

@@ -13,3 +13,14 @@ CREATE TABLE IF NOT EXISTS push_subs (
 );
 CREATE INDEX IF NOT EXISTS push_subs_business_idx ON push_subs (business_id);
 ALTER TABLE push_subs ENABLE ROW LEVEL SECURITY;   -- server only, like every other table
+-- party_notes: what the owner wrote about a customer: why they were not reminded today, or what they said on a call.
+CREATE TABLE IF NOT EXISTS party_notes (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  business_id uuid NOT NULL REFERENCES businesses(id) ON DELETE CASCADE,
+  client_id uuid NOT NULL REFERENCES clients(id) ON DELETE CASCADE,
+  why text NOT NULL DEFAULT 'call' CHECK (why IN ('call', 'skip')),
+  body text NOT NULL,
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS party_notes_client_idx ON party_notes (business_id, client_id, created_at DESC);
+ALTER TABLE party_notes ENABLE ROW LEVEL SECURITY;

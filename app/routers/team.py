@@ -652,6 +652,26 @@ def salesman_log(token: str, p: LogPayload):
     return r
 
 
+@router.post("/s/{token}/api/number")
+def salesman_number(token: str, tasks: BackgroundTasks, p: dict = Body(...)):
+    """The salesman is with the customer: he can give the right WhatsApp number when ours is missing or not working."""
+    from app.routers.tally import _normalize_phone
+    db, s, biz = _salesman(token, work=True)
+    client = team.owns(db, biz["id"], s["id"], str(p.get("client_id") or ""))
+    if not client:
+        raise HTTPException(status_code=403, detail="This party is not yours.")
+    phone = _normalize_phone(str(p.get("number") or ""))
+    if not phone:
+        raise HTTPException(status_code=400, detail="Enter the 10 digit mobile number.")
+    if not team.number_wanted(db, biz["id"], client["id"]):
+        raise HTTPException(status_code=403, detail="This number is working. Ask the shop to change it.")
+    db.table("clients").update({"whatsapp_number": phone}).eq("id", client["id"]).eq("business_id", biz["id"]).execute()
+    tasks.add_task(whatsapp.notify_owner, biz["id"],
+                   f"{s['name']} set the WhatsApp number of {client['name']} to {phone[-10:]}. "
+                   "Reminders will go there. Change it in ASVA if it is wrong.", template_name="team_number")
+    return {"ok": True, "number": phone}
+
+
 @router.post("/s/{token}/api/bill")
 def salesman_bill(token: str, p: NewBillPayload, tasks: BackgroundTasks):
     db, s, biz = _salesman(token, work=True)

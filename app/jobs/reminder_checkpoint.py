@@ -18,7 +18,7 @@ from decimal import Decimal
 from app.config import settings
 from app.db import require_db
 from app.models import Lang, MessageType, Plan, debtor_cap
-from app.services import checkpoint, followup, promises, reach, whatsapp
+from app.services import checkpoint, followup, promises, reach, receipts_queue, whatsapp
 from app.services import subscription as subs
 from app.services import license as lic
 from app.services.templates import inr
@@ -66,6 +66,7 @@ async def _due_parties(db, biz: dict, today: date) -> list[dict]:
     dcap = debtor_cap(biz)
     covered = _covered_parties([((bid, cid), p) for cid, p in ordered], {bid: dcap})
     promised = (promises.held_now(db, [bid]).get(bid, set()) if settings.enable_promise_capture else set())
+    promised = promised | receipts_queue.on_the_way(db, [bid]).get(bid, set())
     pay_days = (rhythm.for_businesses(db, [bid], today) if settings.pay_day_timing else {})
     last_send = _last_real_send(db, [bid], today)
     cap = _daily_cap(biz, today)
@@ -186,7 +187,7 @@ def _message(items: list[dict], risky: list[str] | None = None) -> str:
 
 
 BIZ_COLS = ("id, business_name, whatsapp_number, plan, price_version, reminders_enabled, "
-            "reminder_cadence, reminder_hour, overdue_repeat_days, "
+            "reminder_cadence, reminder_hour, reminder_batches, overdue_repeat_days, "
             "overdue_max_repeats, plan_expires_on, checkpoint_date, last_seen, "
             "weekly_off_day, send_on_holidays, blackout_dates, created_at")
 

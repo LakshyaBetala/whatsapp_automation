@@ -314,6 +314,17 @@ def set_deposit_ledgers(db, business_id: str, ledgers: list[str]) -> bool:
         return False
 
 
+def on_the_way(db, business_ids: list) -> dict:
+    """{business_id: {client_id}}: payments the owner entered here that Tally does not have yet. Those customers have
+    paid, so no reminder goes to them. A week old and still not in Tally = something is wrong, stop waiting."""
+    since = (_dt.datetime.now(_dt.timezone.utc) - _dt.timedelta(days=7)).isoformat()
+    out: dict = {}
+    for r in (db.table("pending_receipts").select("business_id, client_id").in_("business_id", list(business_ids))
+              .in_("status", ["confirmed", "posting"]).gte("created_at", since).execute()).data or []:
+        out.setdefault(r["business_id"], set()).add(r.get("client_id"))
+    return out
+
+
 def get_deposit_ledgers(db, business_id: str) -> list[str]:
     """The shop's cached deposit accounts; always includes 'Cash' as a fallback."""
     out: list[str] = []

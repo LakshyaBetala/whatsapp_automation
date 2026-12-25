@@ -414,3 +414,37 @@ def test_rates_switched_off_hide_the_rates_the_owner_typed_on_approval(db):
     team.set_perms(db, "b1", db.t["salesmen"][0], {"rates": False})
     b = team_router.salesman_data(s["token"])["bills"][0]
     assert b["total"] is None and b["lines"][0]["rate"] is None and b["lines"][0]["qty"] == 2
+
+
+def test_a_salesman_can_only_set_a_missing_or_failing_number(db, monkeypatch):
+    from fastapi import BackgroundTasks
+    from app.services import reach
+    monkeypatch.setattr(reach, "bad_phones", lambda d, b, t: set())
+    s = _ravi(db)
+    team_router.salesman_duty(s["token"], team_router.DutyPayload(on=True))
+    tasks = BackgroundTasks()
+    put = lambda cid, n: team_router.salesman_number(s["token"], tasks, {"client_id": cid, "number": n})  # noqa: E731
+    phone = lambda: next(c for c in db.t["clients"] if c["id"] == "c1")["whatsapp_number"]                # noqa: E731
+    with pytest.raises(HTTPException) as e:                       # it works: only the shop may change it
+        put("c1", "9812345678")
+    assert e.value.status_code == 403 and phone() == "919840000000"
+    monkeypatch.setattr(reach, "bad_phones", lambda d, b, t: {"9840000000"})
+    for cid, n, code in (("c2", "9812345678", 403), ("x1", "9812345678", 403), ("c1", "12345", 400)):
+        with pytest.raises(HTTPException) as e:
+            put(cid, n)
+        assert e.value.status_code == code
+    assert team_router.salesman_party(s["token"], id="c1")["number_wanted"] is True and not tasks.tasks
+    assert put("c1", "98123 45678")["number"] == "919812345678" == phone()
+    assert len(tasks.tasks) == 1                                  # the owner is told
+
+
+def test_customers_who_ignore_reminders_are_on_the_salesmans_route_until_visited(db, monkeypatch):
+    s = _ravi(db)
+    monkeypatch.setattr(team.followup, "silent", lambda d, b, t: [{"client_id": c, "sent": 4, "opened": 2} for c in ("c1", "c2")])
+    got = lambda: [(a["client_id"], a["why"]) for a in team_router.salesman_data(s["token"])["agenda"]]   # noqa: E731
+    assert got() == [("c1", "silent")]                            # c2 is not Ravi's
+    db.t["salesmen"][0]["perms"] = {"dues": False}
+    assert got() == []                                            # he may not know who owes
+    db.t["salesmen"][0]["perms"] = {}
+    team.log_visit(db, {"id": s["id"], "business_id": "b1", "name": "Ravi"}, "c1")
+    assert got() == []

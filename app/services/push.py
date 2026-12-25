@@ -116,7 +116,7 @@ WORKER_JS = """
 self.addEventListener('push', function(e){
   e.waitUntil(self.registration.pushManager.getSubscription().then(function(s){
     return fetch('/m/api/push/next', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({endpoint: s ? s.endpoint : ''})});
-  }).then(function(r){ return r.json(); }).catch(function(){ return {title: 'ASVA', body: 'Open ASVA to see today.', url: ''}; })
+  }).then(function(r){ return r.json(); }).then(function(n){ if (!n.title) throw 0; return n; }).catch(function(){ return {title: 'ASVA', body: 'Open ASVA to see today.', url: ''}; })
   .then(function(n){ return self.registration.showNotification(n.title, {body: n.body, icon: '/logo.png', badge: '/logo.png', tag: 'asva-day', data: n.url || self.registration.scope}); }));
 });
 self.addEventListener('notificationclick', function(e){

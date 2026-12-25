@@ -165,6 +165,7 @@ def _build_summary(db, biz: dict) -> dict:
         parties.append({
             "id": cid,
             "name": names.clean_display(c.get("name") or "") or "(unnamed)",
+            "ledger": c.get("name") or "",     # as in Tally: Tally Voice finds the party by it
             "outstanding": _inr(amt),
             "amt": float(amt),                 # numeric -> phone sorts by amount
             "overdue_days": worst_due.get(cid, 0),
@@ -236,7 +237,7 @@ def _build_party(db, biz: dict, client_id: str) -> dict:
         raise HTTPException(status_code=404, detail="Party not found")
     c = cr.data[0]
     bills = (db.table("bills")
-             .select("invoice_number, outstanding, amount, due_date, invoice_date, status")
+             .select("id, invoice_number, outstanding, amount, due_date, invoice_date, status")
              .eq("business_id", bid).eq("client_id", client_id)
              .order("invoice_date", desc=True).limit(200).execute()).data or []
     open_bills = [b for b in bills if b.get("status") in ("pending", "partial", "overdue")]
@@ -244,6 +245,7 @@ def _build_party(db, biz: dict, client_id: str) -> dict:
                ("pending", "partial", "overdue")]
     total = sum(Decimal(str(b.get("outstanding") or 0)) for b in open_bills)
 
+    from app.services import followup
     promise = None
     pr = promises.find_open(db, bid, client_id)
     if pr:
@@ -268,6 +270,8 @@ def _build_party(db, biz: dict, client_id: str) -> dict:
         "credit_days": int(c.get("credit_days") or 30),
         "outstanding": _inr(total),
         "open_bills": [{
+            "id": b.get("id") or "",
+            "date": str(b.get("invoice_date") or "")[:10],
             "invoice": b.get("invoice_number") or "-",
             "amount": _inr(b.get("outstanding") or 0),
             "overdue_days": _overdue_days(b.get("due_date"), today),
@@ -278,12 +282,16 @@ def _build_party(db, biz: dict, client_id: str) -> dict:
         "schedule": _schedule(db, biz, c, open_bills, today),
         # "Did bill 2291 ever get paid?" had no answer on the phone.
         "settled_bills": [{
+            "id": b.get("id") or "",
             "invoice": b.get("invoice_number") or "-",
             "amount": _inr(b.get("amount") or 0),
             "date": str(b.get("invoice_date") or "")[:10],
         } for b in settled[:40]],
         "settled_count": len(settled),
         "record": _record(db, bid, c, today),
+        "story": followup.story(
+            db, bid, client_id, today, total > 0, int(c.get("credit_days") or 30),
+            max([_overdue_days(b.get("due_date"), today) for b in open_bills] or [0])),
     }
 
 
@@ -350,6 +358,35 @@ def api_party(token: str = Query(""), id: str = Query("")):
     return JSONResponse(_build_party(require_db(), _biz(token), id))
 
 
+@router.get("/api/bill-items")
+def api_bill_items(token: str = Query(""), id: str = Query("")):
+    """What one bill contained: its items as Tally has them, then tax and other charges, the total and what is paid."""
+    biz, db = _biz(token), require_db()
+    b = (db.table("bills").select("*").eq("id", id).eq("business_id", biz["id"]).limit(1).execute()).data
+    if not b:
+        raise HTTPException(status_code=404, detail="Bill not found")
+    b = b[0]
+    try:
+        lines = (db.table("bill_lines").select("*").eq("bill_id", id).eq("business_id", biz["id"])
+                 .order("created_at").limit(500).execute()).data or []
+    except Exception:                              # before migration 069
+        lines = []
+    num = lambda v: f"{float(v):,.2f}".rstrip("0").rstrip(".") if v not in (None, "") else ""
+
+    def how(x):
+        qty, billed, disc = x.get("qty"), x.get("billed_qty"), float(x.get("discount_pct") or 0)
+        free = float(qty or 0) - float(billed if billed is not None else qty or 0)
+        return ((f"{num(billed if free > 0 else qty)} {x.get('unit') or ''}".strip() if qty else "")
+                + (f" x {num(x['rate'])}" if x.get("rate") else "") + (f", {num(disc)}% off" if disc else "")
+                + (f", {num(free)} free" if free > 0 else "")).strip()
+    total, left = Decimal(str(b.get("amount") or 0)), Decimal(str(b.get("outstanding") or 0))
+    paid = total - left if b.get("status") in ("pending", "partial", "overdue") else Decimal(0)
+    return JSONResponse({
+        "items": [{"item": x.get("item_name") or "", "how": how(x), "amount": _inr(x.get("amount") or 0)} for x in lines],
+        "charges": [{"name": k, "amount": _inr(v)} for k, v in (b.get("charges") or {}).items() if abs(float(v or 0)) >= 1],
+        "total": _inr(total), "paid": _inr(paid) if paid >= 1 else ""})
+
+
 # ── Owner actions from the phone (reuse the desktop endpoints, same token/auth,
 # so behaviour never diverges). The shop's WhatsApp sends still leave the shop
 # laptop via the outbox - the phone only triggers them. ─────────────────────
@@ -363,6 +400,7 @@ class _MPay(BaseModel):
     client_id: str
     amount: float
     payment_date: str | None = None
+    account: str | None = None
 
 
 class _MFlag(BaseModel):
@@ -411,10 +449,24 @@ async def api_remind(p: _MRemind):
 @router.post("/api/record-payment")
 async def api_record_payment(p: _MPay):
     _biz(p.token)                                  # 401 on a bad token
-    from app.routers.admin import admin_record_payment, RecordPaymentPayload
-    return await admin_record_payment(RecordPaymentPayload(
+    from app.routers.admin import (PromiseActionPayload, RecordPaymentPayload, admin_promise_action,
+                                   admin_record_payment)
+    r = await admin_record_payment(RecordPaymentPayload(
         token=p.token, client_id=p.client_id, amount=p.amount,
         payment_date=p.payment_date))
+    if r.get("applied"):
+        return r
+    # Their bills live in Tally, so the receipt has to go there: the shop's computer enters it.
+    return {**admin_promise_action(PromiseActionPayload(
+        token=p.token, client_id=p.client_id, action="enqueue", amount=p.amount,
+        deposit_ledger=p.account, receipt_date=p.payment_date)), "applied": 0}
+
+
+@router.get("/api/deposit-to")
+def api_deposit_to(token: str = Query("")):
+    """Where money can be received: the shop's cash and bank accounts in Tally."""
+    from app.services import receipts_queue
+    return {"accounts": receipts_queue.get_deposit_ledgers(require_db(), _biz(token)["id"])}
 
 
 @router.post("/api/reminders")
@@ -1634,10 +1686,19 @@ def api_checkpoint(token: str = Query("")):
     ids = [it.get("client_id") or it.get("id") for it in cp.get("items") or []]
     bills: dict = {}
     for i in range(0, len(ids), 40):
-        for b in (db.table("bills").select("client_id, invoice_number, outstanding, invoice_date, due_date")
+        for b in (db.table("bills").select("client_id, due_date")
                   .eq("business_id", bid).in_("client_id", ids[i:i + 40])
-                  .in_("status", ["pending", "partial", "overdue"]).order("invoice_date").execute()).data or []:
+                  .in_("status", ["pending", "partial", "overdue"]).execute()).data or []:
             bills.setdefault(b.get("client_id"), []).append(b)
+    from app.services.batches import batch_hour, resolve_batch
+    group: dict = {}
+    for i in range(0, len(ids), 40):
+        for c in (db.table("clients").select("id, reminder_batch").eq("business_id", bid)
+                  .in_("id", ids[i:i + 40]).execute()).data or []:
+            group[c["id"]] = c.get("reminder_batch")
+    why = _notes_today(db, bid, list(held))
+    missed = {r["client_id"]: str(r.get("promise_date") or "")[:10] for r in promises.recently_broken(db, 7)
+              if r.get("business_id") == bid and r.get("promise_date")}
     items = []
     for cid, it in zip(ids, cp.get("items") or []):
         mine = bills.get(cid) or []
@@ -1646,13 +1707,15 @@ def api_checkpoint(token: str = Query("")):
             "name": names.clean_display(it.get("name") or "") or "(unnamed)",
             "amount": _inr(it.get("amount") or 0), "amt": float(it.get("amount") or 0),
             "late": max([_overdue_days(b.get("due_date"), now.date()) for b in mine] or [0]),
-            "bills": [{"no": b.get("invoice_number") or "", "date": str(b.get("invoice_date") or "")[:10],
-                       "amount": _inr(b.get("outstanding") or 0),
-                       "late": _overdue_days(b.get("due_date"), now.date())} for b in mine],
-            "held": cid in held,
+            "bills": len(mine),                       # the bills themselves are on the party's page
+            "why": why.get(cid) or "", "missed": missed.get(cid) or "",
+            "held": cid in held, "hour": batch_hour(full, resolve_batch(full, group.get(cid))),
         })
+    hour = min([i["hour"] for i in items if i["hour"] > now.hour] or [i["hour"] for i in items] or [hour])
+    items.sort(key=lambda i: not i["missed"])     # a promise just broken comes first; the rest stay biggest x oldest
+    # the time of the next reminders
     return JSONResponse({"open": bool(cp), "items": items, "held": sum(1 for i in items if i["held"]),
-                         "hour": hour, "gone": now.hour >= hour, "evening": now.hour >= EVENING_HOUR,
+                         "now": now.hour, "hour": hour, "gone": now.hour >= hour, "evening": now.hour >= EVENING_HOUR,
                          "list_hour": max(0, hour - 1), "reminders_on": bool(full.get("reminders_enabled"))})
 
 
@@ -1703,8 +1766,24 @@ def api_day(token: str = Query("")):
             by[r.get("client_id")] = by.get(r.get("client_id"), 0) + float(r.get(amount) or 0)
         return [{"client_id": c, "name": who.get(c) or "Cash", "amount": _inr(a)}
                 for c, a in sorted(by.items(), key=lambda kv: -kv[1])]
+    since = (_dt.datetime.now(_dt.timezone.utc) - _dt.timedelta(days=30)).isoformat()
+    last: dict = {}                                # the follow-up each payment of today came after
+    payers = sorted({r["client_id"] for r in got if r.get("client_id")})
+    if payers:
+        from app.services.followup import WENT
+        for m in (db.table("messages").select("client_id, created_at").eq("business_id", bid).eq("type", "reminder")
+                  .neq("template_name", "cadence_marker").in_("delivery_status", WENT).in_("client_id", payers[:100])
+                  .gte("created_at", since).order("created_at", desc=True).limit(1000).execute()).data or []:
+            last.setdefault(m["client_id"], (day - _dt.datetime.fromisoformat(
+                str(m["created_at"]).replace("Z", "+00:00")).astimezone(IST).date()).days)
+    from app.services import checkpoint
+    cp = checkpoint.get_today(db, bid) or {}
+    skipped = [i for i in cp.get("items") or [] if i.get("id") in set(cp.get("held") or [])]
+    why = _notes_today(db, bid, skipped)
     return JSONResponse({
-        "received": rows(got, "amount"), "received_total": _inr(sum(float(r.get("amount") or 0) for r in got)),
+        "skipped": [{"client_id": i["id"], "name": names.clean_display(i.get("name") or "") or "(unnamed)",
+                     "why": why.get(i["id"]) or ""} for i in skipped],
+        "received": [{**r, "after": last.get(r["client_id"])} for r in rows(got, "amount")], "received_total": _inr(sum(float(r.get("amount") or 0) for r in got)),
         "bills": rows(made, "amount"), "bills_n": len(made),
         "bills_total": _inr(sum(float(r.get("amount") or 0) for r in made)),
         "promised": [{"client_id": r["client_id"], "name": who.get(r["client_id"]) or "A customer",
@@ -1820,8 +1899,9 @@ def api_today(token: str = Query("")):
     snap["tally_synced"] = _tally_ago(db, biz["id"])
     snap["sent_today"], snap["sent_names"] = _sent_today(db, biz["id"])
     snap["wa"] = _wa_health(full)
-    snap["payment_replies"] = (db.table("businesses").select("*").eq("id", biz["id"]).limit(1)
-                               .execute().data or [{}])[0].get("payment_replies")      # None before migration 079
+    from app.jobs.reminder_sweep import _biz_hour
+    row = (db.table("businesses").select("*").eq("id", biz["id"]).limit(1).execute().data or [{}])[0]
+    snap["payment_replies"], snap["remind_hour"] = row.get("payment_replies"), _biz_hour(row)  # None before migration 079
     return JSONResponse(snap)
 
 
@@ -1870,6 +1950,102 @@ def api_payment_replies(p: _MOn):
     biz = _biz(p.token)
     require_db().table("businesses").update({"payment_replies": bool(p.on)}).eq("id", biz["id"]).execute()
     return {"ok": True, "on": bool(p.on)}
+
+
+class _MCalled(BaseModel):
+    token: str
+    client_id: str
+    by: str
+
+
+@router.post("/api/called")
+def api_called(p: _MCalled):
+    """The owner phoned them and they gave a date: reminders wait until then, like a promise made on WhatsApp."""
+    biz, db = _biz(p.token), require_db()
+    today = _dt.datetime.now(IST).date()
+    try:
+        day = _dt.date.fromisoformat(p.by[:10])
+    except ValueError:
+        day = None
+    if not day or not today <= day <= today + _dt.timedelta(days=90):
+        raise HTTPException(status_code=400, detail="Pick a date in the next 90 days.")
+    if not (db.table("clients").select("id").eq("id", p.client_id).eq("business_id", biz["id"]).limit(1).execute()).data:
+        raise HTTPException(status_code=404, detail="Party not found")
+    if not promises.told(db, biz["id"], p.client_id, day, "told you on a call", "call"):
+        raise HTTPException(status_code=500, detail="Could not save the date.")
+    return {"ok": True}
+
+
+class _MNote(BaseModel):
+    token: str
+    client_id: str
+    text: str
+    why: str = "call"
+
+
+@router.post("/api/note")
+async def api_note(p: _MNote):
+    """The owner writes, in any words, what a customer said or why they are not reminded today. A day in it becomes a
+    promise and reminders wait for it; "they paid" asks for the amount; anything else is kept as a note."""
+    from app.services import ai_budget, intent, reply_rules
+    biz, db, text = _biz(p.token), require_db(), " ".join((p.text or "").split())[:300]
+    if not text:
+        raise HTTPException(status_code=400, detail="Write a few words first.")
+    if not (db.table("clients").select("id").eq("id", p.client_id).eq("business_id", biz["id"]).limit(1).execute()).data:
+        raise HTTPException(status_code=404, detail="Party not found")
+    db.table("party_notes").insert({"business_id": biz["id"], "client_id": p.client_id, "body": text,
+                                    "why": "skip" if p.why == "skip" else "call"}).execute()
+    try:
+        with ai_budget.scope(biz["id"], p.client_id):
+            v = reply_rules.match(text) or await intent.classify(text) or {}
+    except Exception:
+        v = {}                                    # the note is saved; only the reading of it failed
+    if float(v.get("confidence") or 0) >= 0.7:
+        if v.get("intent") == "promise" and v.get("promise_date"):
+            day = _dt.date.fromisoformat(v["promise_date"])
+            if day <= _dt.datetime.now(IST).date() + _dt.timedelta(days=90) and promises.told(
+                    db, biz["id"], p.client_id, day, text, "call"):
+                return {"ok": True, "kind": "promise", "by": day.isoformat()}
+        if v.get("intent") == "paid_claim":
+            return {"ok": True, "kind": "paid", "amount": v.get("amount")}
+    return {"ok": True, "kind": "note"}
+
+
+def _notes_today(db, bid: str, ids: list) -> dict:
+    """{client_id: why the owner skipped them today}. Empty before migration 079."""
+    midnight = _dt.datetime.now(IST).replace(hour=0, minute=0, second=0, microsecond=0).astimezone(_dt.timezone.utc)
+    try:
+        rows = (db.table("party_notes").select("client_id, body, created_at").eq("business_id", bid).eq("why", "skip")
+                .gte("created_at", midnight.isoformat()).order("created_at").execute()).data or [] if ids else []
+        return {r["client_id"]: r["body"] for r in rows}
+    except Exception:
+        return {}
+
+
+class _MHour(BaseModel):
+    token: str
+    hour: int
+
+
+@router.post("/api/remind-time")
+def api_remind_time(p: _MHour):
+    """When reminders go by themselves. Groups that went at the shop's main time move with it; a group with its own
+    different time keeps it (set on the computer)."""
+    from app.config import settings
+    from app.jobs.reminder_sweep import _biz_hour
+    from app.services.batches import batch_hour, get_batches
+    first, last = settings.send_window_start_hour, settings.send_window_end_hour - 1
+    if not first <= p.hour <= last:
+        raise HTTPException(status_code=400, detail="Pick a time between 9 am and 7 pm.")
+    biz, db = _biz(p.token), require_db()
+    full = ((db.table("businesses").select("id, reminder_hour, reminder_batches").eq("id", biz["id"]).limit(1)
+             .execute()).data or [{}])[0]
+    old, groups = _biz_hour(full), get_batches(full)
+    row: dict = {"reminder_hour": p.hour}
+    if full.get("reminder_batches"):
+        row["reminder_batches"] = [{**b, "hour": p.hour} if batch_hour(full, b) == old else b for b in groups]
+    db.table("businesses").update(row).eq("id", biz["id"]).execute()
+    return {"ok": True, "hour": _biz_hour({**full, **row})}
 
 
 @router.get("/api/push/key")

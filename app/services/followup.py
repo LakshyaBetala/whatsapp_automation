@@ -31,36 +31,62 @@ def paged(make) -> list[dict]:
             return out
 
 
-def is_silent(sends: list, paid: bool, promised: bool) -> bool:
-    """Messages are not working on this customer: 3+ reminders in the window, 2+ of them reached the phone
-    (delivered or read), and no payment and no promise since. A call from the owner is the next step: the one
-    escalation reminders alone can't do. sends: delivery statuses in the window. Pure; unit tested."""
-    reached = sum(1 for s in sends if s in ("delivered", "read"))
-    return len(sends) >= 3 and reached >= 2 and not paid and not promised
+def ignored(sends: list, sign: str, credit: int, late: int, today: _dt.date) -> int:
+    """The strict rule for "not responding": how many follow-ups they ignored, or 0. Pure. All of it must hold:
+
+      - late: their oldest bill is past due by half their own credit days (never under 7 days, never over 30);
+      - 3 or more follow-ups went out since their last sign of life, 2 or more of them reached the phone, inside a
+        window as long as their credit (21 to 60 days), because reminders are spaced by credit days too;
+      - no payment, no promise and no reply of any kind after those follow-ups began.
+
+    sends: [(day, delivery status)]; sign: the day they last paid, promised or replied, or ""."""
+    if late < max(7, min(30, credit // 2)):
+        return 0
+    since = (today - _dt.timedelta(days=max(SILENT_DAYS, min(60, credit)))).isoformat()
+    live = [s for d, s in sends if d >= since and d > sign and s in WENT]
+    return len(live) if len(live) >= 3 and sum(s in ("delivered", "read") for s in live) >= 2 else 0
+
+
+def _days_late(due, today: _dt.date) -> int:
+    try:
+        return (today - _dt.date.fromisoformat(str(due)[:10])).days
+    except ValueError:
+        return 0
 
 
 def silent(db, business_id: str, today: _dt.date) -> list[dict]:
-    """Customers who ignore every reminder, most reminded first: [{client_id, sent, opened}]. [] on any error."""
-    since = (today - _dt.timedelta(days=SILENT_DAYS)).isoformat()
+    """Customers who ignore us by the strict rule, most reminded first: [{client_id, sent, opened, late}]. [] on error."""
+    since = (today - _dt.timedelta(days=60)).isoformat()
     try:
         sends: dict = {}
         for r in paged(lambda: db.table("messages").select("client_id, created_at, delivery_status")
                        .eq("business_id", business_id).eq("type", "reminder").neq("template_name", "cadence_marker")
                        .in_("delivery_status", WENT).gte("created_at", since).order("created_at")):
             if r.get("client_id"):
-                sends.setdefault(r["client_id"], []).append(r.get("delivery_status") or "")
+                sends.setdefault(r["client_id"], []).append((_ist(r["created_at"]), r.get("delivery_status") or ""))
         cands = [c for c, ss in sends.items() if len(ss) >= 3]
-        moved: set = set()
+        sign, credit, late = {}, {}, {}
         for i in range(0, len(cands), 100):
             some = cands[i:i + 100]
-            for table, col in (("tally_receipts", "receipt_date"), ("payment_promises", "created_at")):
-                moved |= {r["client_id"] for r in paged(lambda: db.table(table).select("client_id")
-                          .eq("business_id", business_id).in_("client_id", some).gte(col, since).order("client_id"))}
+            for table, col in (("tally_receipts", "receipt_date"), ("payment_promises", "created_at"), ("inbound_messages", "created_at")):
+                for r in paged(lambda: db.table(table).select(f"client_id, {col}").eq("business_id", business_id)
+                               .in_("client_id", some).gte(col, since).order(col)):
+                    d = str(r[col])[:10] if col == "receipt_date" else _ist(r[col])
+                    sign[r["client_id"]] = max(sign.get(r["client_id"], ""), d)
+            for r in db.table("clients").select("id, credit_days").eq("business_id", business_id).in_("id", some).execute().data or []:
+                credit[r["id"]] = int(r.get("credit_days") or 30)
+            for r in paged(lambda: db.table("bills").select("client_id, due_date").eq("business_id", business_id)
+                           .in_("client_id", some).in_("status", ["pending", "partial", "overdue"]).order("id")):
+                late[r["client_id"]] = max(late.get(r["client_id"], 0), _days_late(r.get("due_date"), today))
     except Exception:
         log.debug("silent customers failed for %s", business_id, exc_info=True)
         return []
-    out = [{"client_id": c, "sent": len(sends[c]), "opened": sends[c].count("read")}
-           for c in cands if is_silent(sends[c], False, c in moved)]
+    out = []
+    for c in cands:
+        n = ignored(sends[c], sign.get(c, ""), credit.get(c, 30), late.get(c, 0), today)
+        if n:
+            out.append({"client_id": c, "sent": n, "late": late[c],
+                        "opened": sum(s == "read" for d, s in sends[c] if d > sign.get(c, ""))})
     return sorted(out, key=lambda r: -r["sent"])
 
 
@@ -75,8 +101,8 @@ def calls(db, business_id: str, today: _dt.date, owed: dict) -> list[dict]:
                                                          "promises before. Call to confirm."}
     for s in silent(db, business_id, today):
         seen = f", opened {s['opened']}" if s["opened"] else ""
-        out.setdefault(s["client_id"], {"why": "silent", "text": f"{s['sent']} reminders{seen}, no reply and no payment. "
-                                                                 "A call works better now."})
+        out.setdefault(s["client_id"], {"why": "silent", "text": f"{s['late']} days late. {s['sent']} follow-ups{seen}, "
+                                                                 "no reply and no payment."})
     rows = [{"client_id": c, **v} for c, v in out.items() if owed.get(c, 0) > 0]
     return sorted(rows, key=lambda r: -float(owed[r["client_id"]]))
 
@@ -135,3 +161,87 @@ def opening(db, business_id: str, client_id: str | None, today: _dt.date, en: bo
     except Exception:
         log.debug("reminder opening failed for %s", client_id, exc_info=True)
         return ""
+
+
+STORY_DAYS = 180
+_SAW = {"read": "Opened", "delivered": "Reached their phone", "sent": "Sent", "failed": "Did not go"}
+
+
+def _ist(ts) -> str:
+    """The Indian day of a stored time."""
+    t = _dt.datetime.fromisoformat(str(ts).replace("Z", "+00:00"))
+    return (t.astimezone(_dt.timezone(_dt.timedelta(hours=5, minutes=30))) if t.tzinfo else t).date().isoformat()
+
+
+def tell(sends: list, receipts: list, said: list, today: _dt.date, owes: bool, credit: int = 30, late: int = 0,
+         replied: str = "", notes: list = (), visits: list = ()) -> dict:
+    """How one customer has behaved: what we sent, what they said, what they paid. Pure.
+
+    sends: [{day, status}]; receipts: [{day, amount}]; said: promises [{day, kind, by, status}].
+    -> {alert, facts: [text], events: [{day, what, note, tone}] newest first}. Facts are counts, never guesses."""
+    out = [s for s in sends if s["status"] in WENT]
+    days = sorted({s["day"] for s in out})
+    sign = max([replied] + [x["day"] for x in receipts + said])
+    quiet = ignored([(s["day"], s["status"]) for s in out], sign, credit, late, today) if owes else 0
+    many = lambda n, one, more: f"{n} {one if n == 1 else more}"
+    facts = []
+    if out:
+        opened = sum(s["status"] == "read" for s in out)
+        facts.append(f"{many(len(out), 'follow-up', 'follow-ups')} sent" + (f", {opened} opened" if opened else "")
+                     + f". Last on {_day(days[-1])}.")
+    kept, broken = (sum(p["kind"] == "promise" and p["status"] == w for p in said) for w in ("kept", "broken"))
+    if kept + broken:
+        facts.append(f"Kept {kept} of {many(kept + broken, 'promise', 'promises')} to pay.")
+    gaps = sorted((_dt.date.fromisoformat(r["day"]) - _dt.date.fromisoformat(max(d for d in days if d <= r["day"]))).days
+                  for r in receipts if any(d <= r["day"] for d in days))
+    if gaps:
+        mid = gaps[len(gaps) // 2]
+        facts.append(f"Paid {many(len(gaps), 'time', 'times')} after a follow-up, usually "
+                     + ("the same day." if mid == 0 else f"{many(mid, 'day', 'days')} later."))
+    elif out and owes:
+        facts.append("No payment yet after a follow-up.")
+    ev = [{"day": s["day"], "what": "Follow-up", "note": _SAW.get(s["status"], "Waiting to go"),
+           "tone": "bad" if s["status"] == "failed" else ""} for s in sends]
+    def after(day):                                                   # which follow-up this money came after
+        before = [d for d in days if d <= day]
+        n = (_dt.date.fromisoformat(day) - _dt.date.fromisoformat(before[-1])).days if before else 99
+        return "" if n > 30 else "Same day as a follow-up" if n == 0 else f"{many(n, 'day', 'days')} after a follow-up"
+    ev += [{"day": r["day"], "what": f"Paid {inr(r['amount'])}", "note": after(r["day"]), "tone": "good"} for r in receipts]
+    ev += [{"day": n["day"], "what": ("Not reminded: " if n["why"] == "skip" else "On a call: ") + n["body"], "note": "", "tone": ""} for n in notes]
+    ev += [{"day": v["day"], "what": "Salesman visited" + (f": {v['note']}" if v.get("note") else ""), "note": "", "tone": ""} for v in visits]
+    what = {"promise": "Promised to pay", "paid_claim": "Said they have paid", "dispute": "Questioned the bill"}
+    how = {"kept": ("Kept", "good"), "broken": ("Not kept", "bad"), "open": ("Waiting", "")}
+    for p in said:
+        note, tone = how.get(p["status"], ("", "")) if p["kind"] != "dispute" else ("", "")
+        ev.append({"day": p["day"], "note": note, "tone": tone,
+                   "what": what.get(p["kind"], "Replied") + (f" by {_day(p['by'])}" if p.get("by") else "")})
+    return {"alert": f"{late} days late. {quiet} follow-ups, no reply and no payment. Please call them." if quiet else "",
+            "facts": facts, "events": sorted(ev, key=lambda e: e["day"], reverse=True)[:40]}
+
+
+def story(db, business_id: str, client_id: str, today: _dt.date, owes: bool, credit: int = 30, late: int = 0) -> dict:
+    """tell() for one customer from the last six months. Empty on any error: the page still opens."""
+    since = (today - _dt.timedelta(days=STORY_DAYS)).isoformat()
+    try:
+        mine = lambda table, cols: db.table(table).select(cols).eq("business_id", business_id).eq("client_id", client_id)
+        sends = (mine("messages", "created_at, delivery_status").eq("type", "reminder").neq("template_name", "cadence_marker")
+                 .gte("created_at", since).order("created_at", desc=True).limit(200).execute()).data or []
+        rec = (mine("tally_receipts", "receipt_date, amount").gte("receipt_date", since)
+               .order("receipt_date", desc=True).limit(200).execute()).data or []
+        said = (mine("payment_promises", "kind, promise_date, status, created_at").gte("created_at", since)
+                .in_("status", ["open", "kept", "broken"]).order("created_at", desc=True).limit(100).execute()).data or []
+        inb = (mine("inbound_messages", "created_at").order("created_at", desc=True).limit(1).execute()).data or []
+        def extra(table, cols):                                       # a newer table: without it the rest still shows
+            try:
+                return (mine(table, cols).gte("created_at", since).order("created_at", desc=True).limit(50).execute()).data or []
+            except Exception:
+                return []
+        return tell([{"day": _ist(s["created_at"]), "status": s.get("delivery_status") or ""} for s in sends],
+                    [{"day": str(r["receipt_date"])[:10], "amount": r.get("amount") or 0} for r in rec],
+                    [{"day": _ist(p["created_at"]), "kind": p.get("kind"), "by": p.get("promise_date"), "status": p.get("status")}
+                     for p in said], today, owes, credit, late, _ist(inb[0]["created_at"]) if inb else "",
+                    [{**n, "day": _ist(n["created_at"])} for n in extra("party_notes", "why, body, created_at")],
+                    [{**v, "day": _ist(v["created_at"])} for v in extra("salesman_visits", "note, created_at")])
+    except Exception:
+        log.debug("story failed for %s", client_id, exc_info=True)
+        return {"alert": "", "facts": [], "events": []}

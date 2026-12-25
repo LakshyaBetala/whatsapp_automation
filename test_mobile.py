@@ -115,7 +115,7 @@ _MOBILE_WRITE_ALLOWED = {
     "/m/api/login",
     # Recovery (25 Dec): the owner's switch for fixed answers to payment replies, and alerts on this phone.
     # push/next only reads: the phone's worker sends its own push address and gets the text to show.
-    "/m/api/payment-replies", "/m/api/push/on", "/m/api/push/off", "/m/api/push/next",
+    "/m/api/payment-replies", "/m/api/remind-time", "/m/api/called", "/m/api/note", "/m/api/push/on", "/m/api/push/off", "/m/api/push/next",
 }
 
 

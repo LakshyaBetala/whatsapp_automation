@@ -333,7 +333,7 @@ const push = v => history.pushState({v, d: ((history.state || {}).d || 0) + 1}, 
 const finish = () => history.go(-((history.state || {}).d || 1));
 async function details(id) {
   const d = await call('/party?id=' + encodeURIComponent(id));
-  if (P && P.id === id) Object.assign(P, {bills: d.bills, rates: d.rates, pay: d.pay_link});
+  if (P && P.id === id) Object.assign(P, {bills: d.bills, rates: d.rates, pay: d.pay_link, fix: d.number_wanted});
 }
 async function openP(id) {
   P = {...party1(id)}; VIEW = 'party'; push('party'); scrollTo(0, 0); party();
@@ -343,6 +343,11 @@ function picked(id) {
   P = {...party1(id)}; const got = details(id).catch(() => {});
   if (PICK === 'bill') return newBill();
   logV(PICK); got.then(() => VIEW === 'log' && presets());
+}
+async function saveNum(b) {
+  b.disabled = true;
+  try { const r = await call('/number', {client_id: P.id, number: $('wn').value}); P.phone = party1(P.id).phone = r.number; P.fix = false; toast('Saved. Reminders will go here.'); party(); }
+  catch (e) { b.disabled = false; if (e.message) toast(e.message); }
 }
 const lateBy = b => b.due_date ? Math.round((new Date(D.day) - new Date(b.due_date.slice(0, 10))) / 864e5) : 0;
 function ageing() {
@@ -356,7 +361,8 @@ function party() {
     (ok || P.pay ? '<div class="reach">' + (ok ? a('tel:+91' + ph, 'call', 'Call') + a('https://wa.me/91' + ph, 'wa', 'WhatsApp') : '') +
       (P.pay ? a('https://wa.me/' + (ok ? '91' + ph : '') + '?text=' + encodeURIComponent(inr(P.due) + ' is due to ' + D.shop + '. Pay here by UPI: ' + P.pay), 'link', 'Pay link') : '') + '</div>' : ''),
     (D.on ? (can('collect') && can('bills') ? '<div class="two">' : '<div>') + (can('collect') ? '<button class="btn go" onclick="logV(\'collect\')">' + I.cash + 'Got payment</button>' : '') + (can('bills') ? '<button class="btn gold" onclick="newBill()">' + I.plus + 'New bill</button>' : '') + '</div><button class="btn" style="margin-top:10px" onclick="logV(\'visit\')">' + I.visit + 'Visited, no payment</button>'
-      : needDuty('You are off duty. You can look, but not record anything.')) + (!can('dues') ? '' : hd('Open bills', P.bills && P.bills.length ? '<span class="tag n">' + P.bills.length + '</span>' : '') +
+      : needDuty('You are off duty. You can look, but not record anything.')) + (P.fix && D.on ? hd(ok ? 'This number is not working' : 'No WhatsApp number') +
+      '<div class="panel" style="padding:16px"><label for="wn" style="margin-top:0">Ask them for their WhatsApp number</label><input class="in1" id="wn" inputmode="numeric" maxlength="14" autocomplete="off" placeholder="10 digits"><button class="btn go" style="margin-top:12px" onclick="saveNum(this)">Save number</button></div>' : '') + (!can('dues') ? '' : hd('Open bills', P.bills && P.bills.length ? '<span class="tag n">' + P.bills.length + '</span>' : '') +
     (P.bills ? P.bills.length ? '<div class="panel">' + P.bills.map(b => { const l = lateBy(b); return '<div class="row"><div class="l"><b>' + esc(b.invoice_number || 'Bill') + '</b><small>' + (b.invoice_date ? day(b.invoice_date) : '') + '</small></div><div class="r num">' + inr(b.outstanding) + '<br><span class="tag ' + (l > 30 ? 'late' : l > 0 ? 'due' : 'paid') + '" style="margin-top:4px">' + (l > 0 ? l + ' days late' : 'Not due') + '</span></div></div>'; }).join('') + '</div>'
       : none('bills', 'No open bills') : '<div class="panel"><div class="none">Loading bills</div></div>')), true);
 }

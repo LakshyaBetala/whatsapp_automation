@@ -28,7 +28,7 @@ from decimal import Decimal
 from app.config import settings
 from app.db import require_db
 from app.models import PLAN_LIMITS, Lang, MessageType, Plan, debtor_cap
-from app.services import checkpoint, promises, reach, rhythm, whatsapp
+from app.services import checkpoint, promises, reach, receipts_queue, rhythm, whatsapp
 from app.services.templates import inr
 
 log = logging.getLogger(__name__)
@@ -159,9 +159,10 @@ def _today_ist() -> date:
 
 
 def _biz_hour(b: dict) -> int:
-    """The hour (0-23) this business wants reminders sent. Default 11."""
-    h = b.get("reminder_hour")
-    return 11 if h is None else int(h)
+    """The hour (0-23) this business's first reminders go: its earliest batch, as the sweep sends them. The morning
+    list must be out before that, or the owner could not untick anyone. Default 11."""
+    from app.services.batches import batch_hour, get_batches
+    return min(batch_hour(b, x) for x in get_batches(b))
 
 
 CADENCE_BASE_DAYS = 30  # the cadence numbers are authored for a 30-day term
@@ -622,6 +623,8 @@ async def run() -> None:
     # job resumes the single latest reminder if it goes unpaid.
     promised = (promises.held_now(db, list(businesses.keys()))
                 if settings.enable_promise_capture else {})
+    for bid, paid in receipts_queue.on_the_way(db, list(businesses.keys())).items():
+        promised[bid] = promised.get(bid, set()) | paid      # paid, Tally just does not have it yet
     # Each customer's usual pay days, read from their Tally receipts. One paged
     # query; {} on any error, so a failed read only means nobody waits.
     pay_days = (rhythm.for_businesses(db, list(businesses.keys()), today)

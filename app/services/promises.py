@@ -14,6 +14,8 @@ from __future__ import annotations
 import datetime as _dt
 import logging
 
+from app.config import settings
+
 log = logging.getLogger(__name__)
 
 
@@ -54,6 +56,14 @@ def create(db, business_id: str, client_id: str, *, kind: str,
     except Exception:
         log.warning("promises.create failed (apply migration 028?) - continuing")
         return None
+
+
+def told(db, business_id: str, client_id: str, day: _dt.date, words: str, source: str) -> dict | None:
+    """A date the customer gave in person or on a call: reminders wait for it, never longer than the shop's limit."""
+    hold = _dt.datetime(day.year, day.month, day.day, 23, 59, tzinfo=_dt.timezone(_dt.timedelta(hours=5, minutes=30))) \
+        + _dt.timedelta(days=max(0, settings.promise_grace_days))
+    return create(db, business_id, client_id, kind="promise", promise_date=day, raw_text=words, source=source,
+                  hold_until=min(hold, _now() + _dt.timedelta(days=settings.promise_max_hold_days)))
 
 
 def held_now(db, business_ids: list[str]) -> dict[str, set]:

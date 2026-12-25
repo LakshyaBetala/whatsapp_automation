@@ -6,6 +6,8 @@ party falls through to the normal PAID.
 """
 import asyncio
 import sys
+
+import pytest
 from unittest.mock import MagicMock
 
 sys.modules.setdefault("weasyprint", MagicMock())
@@ -105,7 +107,8 @@ def test_missing_columns_degrade_gracefully(monkeypatch):
     class _Boom:
         def table(self, *a, **k): raise RuntimeError("column checkpoint_date does not exist")
     assert checkpoint.get_today(_Boom(), "b1") is None
-    assert checkpoint.held_sets(_Boom(), ["b1"]) == {}
+    with pytest.raises(RuntimeError):        # never "nobody is held": the sweep must not remind someone unticked
+        checkpoint.held_sets(_Boom(), ["b1"])
 
 
 # ── Owner bot replies ─────────────────────────────────────────────────────
