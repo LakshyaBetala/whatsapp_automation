@@ -357,3 +357,13 @@ def test_the_story_says_which_follow_up_the_money_came_after():
                       notes=[{"day": "2026-12-12", "why": "call", "body": "busy"}], visits=[{"day": "2026-12-11", "note": "shop shut"}])
     assert [(e["what"], e["note"]) for e in s["events"]] == [("Paid ₹100", "3 days after a follow-up"), ("On a call: busy", ""),
         ("Salesman visited: shop shut", ""), ("Follow-up", "Opened"), ("Paid ₹5", "")]
+
+
+def test_hourly_jobs_run_on_the_indian_hour(monkeypatch):
+    """The server's clock is UTC: without a time zone of its own each job ran at half past in India."""
+    from app import scheduler
+    monkeypatch.setattr(scheduler, "_scheduler", None)
+    monkeypatch.setattr(scheduler.AsyncIOScheduler, "start", lambda self: None)       # look at the plan, run nothing
+    got = {j.id: str(j.trigger.timezone) for j in scheduler.start().get_jobs() if hasattr(j.trigger, "fields")}
+    monkeypatch.setattr(scheduler, "_scheduler", None)
+    assert "phone_alerts" in got and set(got.values()) == {scheduler.settings.timezone}

@@ -1900,7 +1900,7 @@ def api_today(token: str = Query("")):
     snap["tally_synced"], snap["sent_today"], snap["sent_names"] = synced, sent_n, sent_names
     snap["wa"] = _wa_health(full)
     from app.jobs.reminder_sweep import _biz_hour
-    snap["payment_replies"], snap["remind_hour"] = row.get("payment_replies"), _biz_hour(row)  # None before migration 079
+    snap["remind_hour"] = _biz_hour(row)
     return JSONResponse(snap)
 
 
@@ -1941,14 +1941,6 @@ def _sent_today(db, bid: str) -> tuple[int, list[str]]:
     except Exception:
         return 0, []
     return sum(delivered.values()), [names.clean_display(n) or n for n in sorted(delivered)]
-
-
-@router.post("/api/payment-replies")
-def api_payment_replies(p: _MOn):
-    """The owner's switch: ASVA answers replies to reminders with fixed words, or stays silent (services/pay_answers.py)."""
-    biz = _biz(p.token)
-    require_db().table("businesses").update({"payment_replies": bool(p.on)}).eq("id", biz["id"]).execute()
-    return {"ok": True, "on": bool(p.on)}
 
 
 class _MCalled(BaseModel):

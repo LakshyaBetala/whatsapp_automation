@@ -57,13 +57,14 @@ def start() -> AsyncIOScheduler:
         return _scheduler
 
     sched = AsyncIOScheduler(timezone=settings.timezone)
+    # A CronTrigger made by hand ignores the line above and uses the server's own clock (UTC): "10 am" went at 10:30.
 
     # Runs hourly: each business sends once its own digest_hour is reached
     # (owner sets it from the bot with "DIGEST 9PM"); per-day dedup inside.
     if settings.enable_eod_digest:
         sched.add_job(
             _tracked("eod_digest", eod_digest.run),
-            CronTrigger(minute=settings.eod_digest_minute),
+            CronTrigger(minute=settings.eod_digest_minute, timezone=settings.timezone),
             id="eod_digest",
             replace_existing=True,
             misfire_grace_time=3600,
@@ -78,7 +79,7 @@ def start() -> AsyncIOScheduler:
     if settings.enable_reminder_sweep:
         sched.add_job(
             _tracked("reminder_sweep", reminder_sweep.run),
-            CronTrigger(minute=settings.reminder_sweep_minute),
+            CronTrigger(minute=settings.reminder_sweep_minute, timezone=settings.timezone),
             id="reminder_sweep",
             replace_existing=True,
             misfire_grace_time=3600,
@@ -93,7 +94,7 @@ def start() -> AsyncIOScheduler:
     if settings.enable_reminder_checkpoint and settings.enable_reminder_sweep:
         sched.add_job(
             _tracked("reminder_checkpoint", reminder_checkpoint.run),
-            CronTrigger(minute=settings.reminder_sweep_minute),
+            CronTrigger(minute=settings.reminder_sweep_minute, timezone=settings.timezone),
             id="reminder_checkpoint",
             replace_existing=True,
             misfire_grace_time=3600,
@@ -104,7 +105,7 @@ def start() -> AsyncIOScheduler:
     from app.jobs import phone_alerts
     sched.add_job(
         _tracked("phone_alerts", phone_alerts.run),
-        CronTrigger(minute=(settings.reminder_sweep_minute + 3) % 60),
+        CronTrigger(minute=(settings.reminder_sweep_minute + 3) % 60, timezone=settings.timezone),
         id="phone_alerts",
         replace_existing=True,
         misfire_grace_time=1800,
@@ -116,7 +117,7 @@ def start() -> AsyncIOScheduler:
     if settings.enable_promise_capture and settings.enable_reminder_sweep:
         sched.add_job(
             _tracked("promise_followup", promise_followup.run),
-            CronTrigger(minute=settings.reminder_sweep_minute),
+            CronTrigger(minute=settings.reminder_sweep_minute, timezone=settings.timezone),
             id="promise_followup",
             replace_existing=True,
             misfire_grace_time=3600,
@@ -126,7 +127,7 @@ def start() -> AsyncIOScheduler:
     if settings.enable_subscription_check:
         sched.add_job(
             _tracked("subscription_check", subscription_check.run),
-            CronTrigger(hour=9, minute=0),
+            CronTrigger(hour=9, minute=0, timezone=settings.timezone),
             id="subscription_check",
             replace_existing=True,
             misfire_grace_time=3600,
@@ -212,7 +213,7 @@ def start() -> AsyncIOScheduler:
     if settings.enable_eod_digest:
         sched.add_job(
             _tracked("onboarding_nudge", onboarding_nudge.run),
-            CronTrigger(minute=20),
+            CronTrigger(minute=20, timezone=settings.timezone),
             id="onboarding_nudge",
             replace_existing=True,
             misfire_grace_time=1800,
@@ -239,7 +240,7 @@ def start() -> AsyncIOScheduler:
     # ("nothing seen in 3 days") so the Expected list never goes stale.
     sched.add_job(
         _tracked("pay_signal_expiry", _pay_signal_expiry),
-        CronTrigger(hour=3, minute=20),
+        CronTrigger(hour=3, minute=20, timezone=settings.timezone),
         id="pay_signal_expiry",
         replace_existing=True,
         misfire_grace_time=3600,
@@ -247,7 +248,7 @@ def start() -> AsyncIOScheduler:
 
     sched.add_job(
         keepalive.ping,
-        CronTrigger(hour="*/6"),  # every 6 hours
+        CronTrigger(hour="*/6", timezone=settings.timezone),  # every 6 hours
         id="keepalive",
         replace_existing=True,
     )

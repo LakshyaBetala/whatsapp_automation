@@ -713,11 +713,6 @@ async function alertsOff(btn){
         localStorage.setItem('asva_alerts', 'no'); toast('Alerts are off for this phone'); go(TAB); }
   catch (e) { toast('Could not turn off: ' + e.message); done(); }
 }
-async function repliesToggle(on, btn){
-  var done = busy(btn, 'Saving...');
-  try { await post('payment-replies', {on: on}); S.today.payment_replies = on; toast(on ? 'ASVA will answer payment replies' : 'ASVA will stay silent'); go('setup'); }
-  catch (e) { toast('Could not save: ' + e.message); done(); }
-}
 // What only the owner can settle. One list, each line opens the place to settle it.
 function needsYou(d){
   var od = S.orders || {}, team = (S.team || {}).waiting || 0, claims = ((S.inbox || {}).pending || []).length;
@@ -2010,10 +2005,6 @@ async function renderSetup(){
            '<button class="btn" style="min-height:40px;padding:9px 13px" onclick="pcView()">Set up</button>')
     + '</div>'
     + '<div class="sect">Follow-ups</div><div class="rows fade d1">'
-    + (d.payment_replies === true || d.payment_replies === false ? srow('Answer payment replies', d.payment_replies
-             ? 'On. ASVA thanks them, notes the date, asks for a missing date, and tells them their balance. Fixed words, at most 2 a day, and it never agrees to a discount or more time.'
-             : 'Off. ASVA reads every reply and tells you, but says nothing back to the customer.',
-           '<button class="btn" style="min-height:40px;padding:9px 13px" onclick="repliesToggle(' + !d.payment_replies + ',this)">' + (d.payment_replies ? 'Turn off' : 'Turn on') + '</button>') : '')
     + srow('Reminder time', 'Reminders go by themselves at this time, also when you do not open the app', timePick(d.remind_hour || 11))
     + srow('Alerts on this phone', 'One in the morning with who will be reminded, one at 8 pm with what came in',
            localStorage.getItem('asva_alerts') === 'on' ? '<button class="btn" style="min-height:40px;padding:9px 13px" onclick="alertsOff(this)">Turn off</button>'

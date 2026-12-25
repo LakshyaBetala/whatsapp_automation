@@ -1,6 +1,7 @@
 """What ASVA may say back when a customer answers a reminder.
 
-Off until the owner turns it on (businesses.payment_replies). The rules, all in code:
+Off for every shop, with no switch (owner, 25 Dec 2026): customers say or tap "paid" and do not pay, and ASVA cannot
+see the bank. Give it a switch only when a bank feed can confirm money. The rules, all in code:
 
   1. Fixed words only. No AI ever writes to a customer; it only reads what they said.
   2. Only facts from Tally and from their own message: the exact balance, the shop's own pay link, the date they gave.
