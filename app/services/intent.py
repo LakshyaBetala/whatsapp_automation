@@ -151,11 +151,13 @@ def _parse(data: dict, today: _dt.date | None = None) -> dict | None:
 
     # A promise with no readable future date cannot be held to a day - treat it
     # as unclear so the owner is looped in rather than a silent open-ended hold.
-    if intent == "promise" and not promise_date:
+    # nodate = how sure it was a promise, so the date can be asked for (pay_answers).
+    nodate = conf if intent == "promise" and not promise_date else 0.0
+    if nodate:
         intent, conf = "unclear", min(conf, 0.5)
 
-    return {"intent": intent, "amount": amount,
-            "promise_date": promise_date, "confidence": conf}
+    return {"intent": intent, "amount": amount, "promise_date": promise_date, "confidence": conf,
+            **({"nodate": nodate} if nodate else {})}
 
 
 VOICE_SCHEMA = {**RESPONSE_SCHEMA,

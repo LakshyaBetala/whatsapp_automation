@@ -14,8 +14,8 @@ from html import escape
 from typing import Optional
 from urllib.parse import quote
 
-from fastapi import APIRouter, BackgroundTasks, HTTPException, Query
-from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi import APIRouter, BackgroundTasks, Body, HTTPException, Query
+from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse
 from pydantic import BaseModel
 
 from app.config import settings
@@ -600,7 +600,7 @@ def salesman_data(token: str):
     parties, can = team.parties_for(db, biz["id"], s["id"]), team.can(s)
     agenda = team.agenda(db, biz["id"], s["id"], parties)
     if not can["dues"]:                     # the owner keeps what each party owes to themselves
-        agenda = [a for a in agenda if a.get("why") != "late"]
+        agenda = [a for a in agenda if a.get("why") not in ("late", "silent")]
         parties = [{**p, "due": 0, "late_days": 0} for p in parties]
     if not can["rates"]:                    # the rates the owner typed on approval stay the owner's (22 Dec)
         bills = [{**b, "total": None, "lines": [{**ln, "rate": None} if isinstance(ln, dict) else ln
@@ -701,6 +701,22 @@ def salesman_launch():
     return HTMLResponse(_LAUNCH_HTML)
 
 
+@router.get("/s/sw.js")
+def salesman_worker():
+    from app.services import push
+    return PlainTextResponse(push.WORKER_JS, media_type="application/javascript", headers={"Cache-Control": "no-store"})
+
+
+@router.post("/s/{token}/api/alerts")
+def salesman_alerts(token: str, p: dict = Body(...)):
+    """This phone wants the morning note about today's stops."""
+    from app.services import push
+    db, s, biz = _salesman(token)
+    if not push.add(db, biz["id"], str(p.get("endpoint") or ""), s["id"]):
+        raise HTTPException(status_code=400, detail="This phone cannot get alerts.")
+    return {"ok": True}
+
+
 @router.get("/s/{token}/app.webmanifest")
 def salesman_manifest(token: str):
     home = f"/s/{quote(token, safe='')}"
@@ -720,6 +736,7 @@ def salesman_page(token: str):
                             '<h2 style="margin:0 0 8px">This app is switched off</h2>'
                             '<p style="color:#63746a">Ask the shop if you still need it.</p>'
                             "<script>try{localStorage.removeItem('asva_sales')}catch(e){}</script>", status_code=e.status_code)
+    from app.services import push
     home = f"/s/{quote(token, safe='')}"
     return HTMLResponse(SALESMAN_HTML.replace("__API__", _js(home + "/api")).replace("__BASE__", home)
-                        .replace("__TICK__", _js(TICK)))
+                        .replace("__TICK__", _js(TICK)).replace("__ALERTS__", push.CLIENT_JS))

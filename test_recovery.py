@@ -1,0 +1,233 @@
+"""Recovery, 25 Dec 2026: the follow-up line, who to call, fixed answers to replies, phone alerts, money after a reminder."""
+import asyncio
+import datetime as dt
+from decimal import Decimal
+from types import SimpleNamespace as NS
+
+import pytest
+
+from app.jobs import phone_alerts
+from app.services import desk, followup, intent, pay_answers, proof, push, replies
+
+T = dt.date(2026, 12, 25)
+NOW = dt.datetime.now(dt.timezone.utc)
+
+
+class Q:
+    def __init__(self, db, name):
+        self.db, self.name, self.f, self.do, self.span = db, name, [], None, None
+    def select(self, *a, **k): return self
+    def order(self, k, desc=False): self.f.append(("order", k, desc)); return self
+    def limit(self, n): self.span = (0, n - 1); return self
+    def range(self, a, b): self.span = (a, b); return self
+    def eq(self, k, v): self.f.append(("eq", k, v)); return self
+    def neq(self, k, v): self.f.append(("neq", k, v)); return self
+    def in_(self, k, v): self.f.append(("in", k, v)); return self
+    def gte(self, k, v): self.f.append(("gte", k, v)); return self
+    def lt(self, k, v): self.f.append(("lt", k, v)); return self
+    def update(self, row): self.do = ("update", row); return self
+    def delete(self): self.do = ("delete", None); return self
+    def upsert(self, row, **k): self.do = ("upsert", row); return self
+    def execute(self):
+        t = self.db.t.setdefault(self.name, [])
+        ok = lambda r: all({"eq": lambda: r.get(k) == v, "neq": lambda: r.get(k) != v, "in": lambda: r.get(k) in v,
+                            "gte": lambda: str(r.get(k) or "") >= v, "lt": lambda: str(r.get(k) or "") < v}[op]() for op, k, v in self.f if op != "order")
+        if self.do and self.do[0] == "upsert":
+            t[:] = [r for r in t if r["endpoint"] != self.do[1]["endpoint"]] + [dict(self.do[1])]
+            return NS(data=[self.do[1]])
+        rows = [r for r in t if ok(r)]
+        if self.do and self.do[0] == "delete":
+            t[:] = [r for r in t if not ok(r)]
+        elif self.do:
+            for r in rows:
+                r.update(self.do[1])
+        for op, k, d in [x for x in self.f if x[0] == "order"][:1]:
+            rows = sorted(rows, key=lambda r: str(r.get(k) or ""), reverse=d)
+        return NS(data=[dict(r) for r in (rows[self.span[0]:self.span[1] + 1] if self.span else rows)])
+
+
+class DB:
+    def __init__(self, **t): self.t = t
+    def table(self, name): return Q(self, name)
+
+
+def msg(status="read", days=1, **k):
+    return {"id": "m", "business_id": "b", "client_id": "c", "type": "reminder", "template_name": "r", "delivery_status": status,
+            "created_at": (NOW - dt.timedelta(days=days)).isoformat(), **k}
+
+
+# ── the extra line in a reminder ───────────────────────────────────────────
+def test_the_line_answers_the_customers_last_move():
+    paid = {"amount": 5000, "receipt_date": "2026-12-20"}
+    missed = {"kind": "promise", "promise_date": "2026-12-22", "created_at": "2026-12-16T05:00:00"}
+    assert "₹5,000" in followup.line("2026-12-15", ["read"], paid, None, True)
+    assert followup.line("2026-12-21", ["sent"], paid, None, True) == ""            # already thanked last time
+    assert "22 Dec" in followup.line("2026-12-15", ["read"], None, missed, True)
+    assert followup.line("2026-12-15", ["read"], paid, missed, True).startswith("Thank you")      # money beats a missed date
+    assert "just reply here" in followup.line("2026-12-15", ["read", "read"], None, None, True)
+    assert followup.line("2026-12-15", ["read", "sent"], None, None, True) == ""
+    assert followup.line("", [], None, None, True) == ""
+
+
+def test_a_first_reminder_and_a_broken_database_both_give_the_plain_reminder():
+    assert followup.opening(DB(), "b", "c", T, True) == ""
+    assert followup.opening(None, "b", "c", T, True) == ""
+
+
+# ── who to call ────────────────────────────────────────────────────────────
+def test_calls_lists_silent_customers_who_still_owe_biggest_first(monkeypatch):
+    monkeypatch.setattr(followup.promises, "at_risk", lambda db, b, t: [
+        {"client_id": "p", "promise_date": NOW.date().isoformat(), "kept": 0, "total": 3}])
+    ms = [msg(client_id=c, days=d) for c in ("small", "big", "moved", "gone") for d in (2, 6, 10)]
+    ms += [msg("failed", client_id="never", days=d) for d in (2, 6, 10)]
+    db = DB(messages=ms, tally_receipts=[{"business_id": "b", "client_id": "moved", "receipt_date": NOW.date().isoformat()}])
+    got = followup.calls(db, "b", NOW.date(), {"small": 10, "big": 900, "moved": 5, "never": 5, "p": 50})
+    assert [(r["client_id"], r["why"]) for r in got] == [("big", "silent"), ("p", "promise"), ("small", "silent")]
+
+
+def test_paged_reads_past_a_thousand_rows():
+    db = DB(messages=[msg() for _ in range(2300)])
+    assert len(followup.paged(lambda: db.table("messages").select("id"))) == 2300
+
+
+# ── fixed answers ──────────────────────────────────────────────────────────
+@pytest.fixture
+def shop(monkeypatch):
+    sent = []
+    async def say(db, bid, cid, text, template, **k):
+        sent.append(text)
+        db.t["messages"].append(msg("sent", 0, type="bot_reply", template_name=template))
+        return {"sent": True}
+    monkeypatch.setattr(desk, "say", say)
+    monkeypatch.setattr(pay_answers.upi, "pay_page_url", lambda *a, **k: "https://pay/x")
+    from app.services import batches
+    monkeypatch.setattr(batches, "resolve_batch", lambda b, i: {"lang": "english"})
+    monkeypatch.setattr(batches, "batch_payment", lambda b, x: {"primary": "upi", "vpa": "shop@upi"})
+    db = DB(businesses=[{"id": "b", "business_name": "Demo Shop", "payment_replies": True, "last_seen": NOW.isoformat(),
+                         "plan_expires_on": (NOW.date() + dt.timedelta(days=90)).isoformat()}],
+            clients=[{"id": "c", "business_id": "b", "excluded": False}], messages=[msg()],
+            bills=[{"business_id": "b", "client_id": "c", "outstanding": o, "status": "overdue"} for o in (1000, 250)])
+    return NS(db=db, sent=sent, ask=lambda kind, **k: asyncio.run(
+        pay_answers.answer(db, {"id": "c", "business_id": "b"}, kind, **k)))
+
+
+def test_every_kind_of_reply_has_one_fixed_answer(shop):
+    en = lambda k, **f: pay_answers.words(k, True, **f)
+    assert en("promise", day="2027-01-05") == "Thank you. We have noted your payment for 5 Jan."
+    assert "which date" in en("promise_nodate")
+    assert "₹1,250" in en("balance_query", total=Decimal(1250), pay="https://pay/x") and "https://pay/x" in en("balance_query", total=Decimal(1250), pay="https://pay/x")
+    assert en("payment_info") == "" == en("other") == en("unclear") == en("balance_query")
+    for k in ("promise_nodate", "paid_claim", "dispute"):
+        for lang in (True, False):
+            said = pay_answers.words(k, lang).lower()
+            assert said and not any(w in said for w in ("discount", "extra time", "wrong", "sorry", "galat", "maaf"))
+
+
+def test_it_answers_with_the_exact_balance_from_tally(shop):
+    assert "₹1,250" in shop.ask("balance_query") and shop.sent[0].endswith("Demo Shop")
+
+
+def test_never_more_than_two_a_day(shop):
+    assert shop.ask("dispute") and shop.ask("promise", day="2027-01-05")
+    assert shop.ask("balance_query") == "" and len(shop.sent) == 2
+
+
+@pytest.mark.parametrize("change", ["off", "unsure", "excluded", "not reminded", "failed reminder", "expired", "asleep", "db down"])
+def test_silence_whenever_a_rule_says_so(shop, change):
+    t, sure = shop.db.t, 1.0
+    if change == "off": t["businesses"][0]["payment_replies"] = False
+    if change == "unsure": sure = 0.79
+    if change == "excluded": t["clients"][0]["excluded"] = True
+    if change == "not reminded": t["messages"][:] = [msg(days=40)]
+    if change == "failed reminder": t["messages"][:] = [msg("failed")]
+    if change == "expired": t["businesses"][0]["plan_expires_on"] = "2026-01-01"
+    if change == "asleep": t["businesses"][0]["last_seen"] = "2026-01-01T00:00:00Z"
+    if change == "db down": t["businesses"] = None
+    assert shop.ask("balance_query", sure=sure) == "" and shop.sent == []
+
+
+def _reply(monkeypatch, verdict, answered="ok"):
+    seen, owner = [], []
+    async def answer(db, client, kind, **k): seen.append((kind, k)); return answered
+    async def notify(bid, text, **k): owner.append(text)
+    async def classify(text): return verdict
+    monkeypatch.setattr(replies, "require_db", lambda: DB())
+    monkeypatch.setattr(replies.pay_answers, "answer", answer)
+    monkeypatch.setattr(replies.whatsapp, "notify_owner", notify)
+    monkeypatch.setattr(replies.intent, "classify", classify)
+    monkeypatch.setattr(replies.promises, "create", lambda *a, **k: {"id": "p"})
+    out = asyncio.run(replies.capture_reply({"id": "c", "name": "Ramesh", "business_id": "b"}, "kuch bhi likha hai yahan"))
+    return seen, owner, out
+
+
+def test_a_promise_without_a_date_is_asked_for_the_date(monkeypatch):
+    import json
+    v = intent._parse({"candidates": [{"content": {"parts": [{"text": json.dumps({"intent": "promise", "confidence": 0.9})}]}}]})
+    seen, owner, out = _reply(monkeypatch, v)
+    assert seen == [("promise_nodate", {"sure": 0.9})] and "Reminders are unchanged" in owner[0] and out is True
+
+
+def test_the_owner_is_told_exactly_what_was_said_or_that_nothing_was(monkeypatch):
+    v = {"intent": "promise", "amount": None, "promise_date": (NOW.date() + dt.timedelta(days=4)).isoformat(), "confidence": 0.95}
+    assert 'ASVA answered: "ok"' in _reply(monkeypatch, v)[1][0]
+    assert "nothing was replied to Ramesh" in _reply(monkeypatch, v, answered="")[1][0]
+
+
+# ── phone alerts ───────────────────────────────────────────────────────────
+def test_alert_words():
+    m = phone_alerts.morning([{"amount": 1000}, {"amount": 500}], 1, 11)
+    assert m[0] == "Remind 2 parties for ₹1,500" and "11 am" in m[1] and "1 customer needs a call" in m[1]
+    assert phone_alerts.morning([], 0, 11) is None and phone_alerts.evening(0, 0, 0) is None
+    assert phone_alerts.morning([], 2, 11)[0] == "2 customers need a call from you"
+    assert phone_alerts.evening(1000, 1, 2) == ("₹1,000 received today", "1 reminder sent, 2 promises to pay.")
+
+
+def test_only_real_push_services_are_rung():
+    assert push.ok_endpoint("https://fcm.googleapis.com/fcm/send/abc") and push.ok_endpoint("https://web.push.apple.com/x")
+    for bad in ("http://fcm.googleapis.com/x", "https://localhost/x", "https://fcm.googleapis.com.evil.com/x",
+                "https://u:p@fcm.googleapis.com/x", "https://fcm.googleapis.com:8080/x", "https://169.254.169.254/x", "", None):
+        assert not push.ok_endpoint(bad)
+
+
+def test_the_signature_is_one_a_push_service_accepts():
+    import base64, json
+    from cryptography.hazmat.primitives import hashes
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from cryptography.hazmat.primitives.asymmetric.utils import encode_dss_signature
+    d = lambda s: base64.urlsafe_b64decode(s + "=" * (-len(s) % 4))
+    jwt, k = push._auth("https://fcm.googleapis.com/fcm/send/abc")[len("vapid t="):].split(", k=")
+    h, b, s = jwt.split(".")
+    pub = ec.EllipticCurvePublicKey.from_encoded_point(ec.SECP256R1(), d(k))
+    pub.verify(encode_dss_signature(int.from_bytes(d(s)[:32], "big"), int.from_bytes(d(s)[32:], "big")), f"{h}.{b}".encode(), ec.ECDSA(hashes.SHA256()))
+    assert json.loads(d(b))["aud"] == "https://fcm.googleapis.com"
+
+
+@pytest.mark.parametrize("code,kept,again", [(201, True, False), (410, False, False), (503, True, True)])
+def test_a_ring_happens_once_a_day_and_dead_phones_are_forgotten(monkeypatch, code, kept, again):
+    rung = []
+    class C:
+        def __init__(self, **k): pass
+        async def __aenter__(self): return self
+        async def __aexit__(self, *a): pass
+        async def post(self, url, headers): rung.append(headers); return NS(status_code=code)
+    monkeypatch.setattr(push.httpx, "AsyncClient", C)
+    e = "https://fcm.googleapis.com/fcm/send/abc"
+    db = DB()
+    push.add(db, "b", e)
+    go = lambda: asyncio.run(push.ring(db, db.t["push_subs"][0], "morning", T, "Title", "Body", "/m"))
+    go()
+    assert bool(db.t["push_subs"]) is kept
+    if kept:
+        assert push.next_note(db, e)["title"] == "Title"
+        go()
+        assert len(rung) == (2 if again else 1)
+    assert push.next_note(db, "https://unknown")["body"] == "Open ASVA to see today."
+    assert "Title" not in str(rung)                                       # nothing about the shop leaves the server
+
+
+# ── money after a reminder ─────────────────────────────────────────────────
+def test_failed_reminders_earn_nothing():
+    today = dt.date.today()
+    rec = [{"business_id": "b", "client_id": "c", "amount": 700, "receipt_date": today.isoformat()}]
+    assert proof.after_reminder(DB(messages=[msg("failed")], tally_receipts=rec), "b", today.replace(day=1), today + dt.timedelta(days=1))["amount"] == 0
+    assert proof.after_reminder(DB(messages=[msg("read")], tally_receipts=rec), "b", today.replace(day=1), today + dt.timedelta(days=1))["amount"] == 700

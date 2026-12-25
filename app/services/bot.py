@@ -1841,6 +1841,11 @@ async def _send_consolidated_reminder(business: dict, entry: dict, *, priority: 
             if len(bills) > 4:
                 lines.append(f"- aur {len(bills) - 4} bills")
             lines.append(f"Kul baaki: {inr(total)}")
+    # What they did after the last reminder: a part payment is thanked, a missed date is asked for again.
+    from app.services import followup
+    said = followup.opening(require_db(), business["id"], client.get("id"), today, en)
+    if said:
+        lines.insert(2, said)
 
     # Early-payment discount from the batch: QR + line reflect the discount
     # (line appears only when the batch actually sets one).

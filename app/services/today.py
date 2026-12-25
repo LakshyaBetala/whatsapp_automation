@@ -19,7 +19,7 @@ import datetime as _dt
 import logging
 from decimal import Decimal
 
-from app.services import aging, forecast, names, promises, proof, reach, scorecard
+from app.services import aging, followup, forecast, names, promises, proof, reach, scorecard
 from app.services.templates import inr as _inr
 
 log = logging.getLogger(__name__)
@@ -29,6 +29,7 @@ CHASE_LIMIT = 8
 
 
 EXPECTED_MAX = 5
+CALLS_MAX = 5              # a list longer than this is not a day's work
 
 
 def _dmy(iso: str) -> str:
@@ -268,6 +269,15 @@ def build_today(db, business_id: str, business: dict, *,
     except Exception:
         pass
 
+    # ── Worth a phone call: messages are not working on these customers ──
+    try:
+        calls = [{**c, "display": names.clean_display(per_party[c["client_id"]]["name"] or "") or "Customer",
+                  "amount": float(per_party[c["client_id"]]["total"]),
+                  "phone": _dial_number(per_party[c["client_id"]]["phone"])}
+                 for c in followup.calls(db, business_id, today, {k: e["total"] for k, e in per_party.items()})]
+    except Exception:
+        calls = []
+
     # ── Needs a decision: the few things only the owner can settle ───────
     decisions = []
     if business.get("setup_problem"):
@@ -305,6 +315,7 @@ def build_today(db, business_id: str, business: dict, *,
         "date_label": today.strftime("%A, %d %B"),
         "expected": {"items": expected, "more": expected_more, "opened_only": opened_only},
         "decisions": decisions,
+        "calls": {"count": len(calls), "items": calls[:CALLS_MAX]},
         "business": business.get("business_name") or "Your shop",
         "money_in": {
             "yesterday": {"amount": y_amt, "count": y_cnt},

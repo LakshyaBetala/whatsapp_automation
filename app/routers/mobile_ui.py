@@ -631,6 +631,40 @@ function eveningCard(d, day){
     + (day.promised.length ? dayRows('Promised to pay', '', day.promised, '') : '')
     + dayRows('Bills made', day.bills_n ? plural(day.bills_n, 'bill', 'bills') + ', ' + rupee(day.bills_total) : '', day.bills, 'No bill made in Tally today.');
 }
+// Messages are not working on these customers: a call is the next step, one tap away.
+function callCard(d){
+  var c = d.calls || {}, l = c.items || [];
+  if (!l.length) return '';
+  return '<div class="sect">Call these customers<span class="cnt">' + c.count + '</span></div><div class="rows calls">' + l.map(function(x){
+    return '<div class="row"><button class="cw" onclick="partyView(' + jq(x.client_id) + ')"><b>' + esc(x.display) + '</b><span>' + rupee(inr(x.amount)) + '. ' + esc(x.text) + '</span></button>'
+      + (x.phone ? '<a class="qa qa-pri" href="tel:+91' + esc(x.phone) + '" aria-label="Call ' + esc(x.display) + '">Call</a>' : '<span class="amt">No number</span>') + '</div>'; }).join('') + '</div>'
+    + (c.count > l.length ? '<div class="none">' + plural(c.count - l.length, 'more', 'more') + ' tomorrow. Start with the biggest.</div>' : '');
+}
+/*ALERTS*/
+function alertsAsk(){
+  if (!('PushManager' in window) || !('Notification' in window) || localStorage.getItem('asva_alerts')) return '';
+  return '<div class="act fade" style="margin-bottom:16px"><h3>Know without opening the app</h3><p>One alert in the morning with who will be reminded, one at 8 pm with what came in.</p>'
+    + '<div style="margin-top:12px;display:flex;gap:9px"><button class="btn btn-pri" onclick="alertsOn(this)">Turn on alerts</button><button class="btn" onclick="alertsNo()">Not now</button></div></div>';
+}
+async function alertsOn(btn){
+  var done = busy(btn, 'Turning on...'), why;
+  try { why = await asvaAlerts('/m/sw.js', function(e){ return post('push/on', {endpoint: e}); }); } catch (e) { why = 'Could not turn on: ' + e.message; }
+  if (why) { toast(why); return done(); }
+  localStorage.setItem('asva_alerts', 'on'); toast('Alerts are on for this phone'); go(TAB);
+}
+function alertsNo(){ localStorage.setItem('asva_alerts', 'no'); go(TAB); }
+async function alertsOff(btn){
+  var done = busy(btn, 'Turning off...');
+  try { var r = await navigator.serviceWorker.getRegistration('/m/'), s = r && await r.pushManager.getSubscription();
+        if (s) { await post('push/off', {endpoint: s.endpoint}); await s.unsubscribe(); }
+        localStorage.setItem('asva_alerts', 'no'); toast('Alerts are off for this phone'); go(TAB); }
+  catch (e) { toast('Could not turn off: ' + e.message); done(); }
+}
+async function repliesToggle(on, btn){
+  var done = busy(btn, 'Saving...');
+  try { await post('payment-replies', {on: on}); S.today.payment_replies = on; toast(on ? 'ASVA will answer payment replies' : 'ASVA will stay silent'); go('setup'); }
+  catch (e) { toast('Could not save: ' + e.message); done(); }
+}
 // What only the owner can settle. One list, each line opens the place to settle it.
 function needsYou(d){
   var od = S.orders || {}, team = (S.team || {}).waiting || 0, claims = ((S.inbox || {}).pending || []).length;
@@ -669,9 +703,9 @@ async function renderToday(){
     + (wst === 'new' ? 'Bills and reminders go from your own number. It takes a minute, right here on this phone.'
        : 'Nothing is going out to any customer right now. Link it again from this phone. What is waiting goes out after that.')
     + '</p><div style="margin-top:12px"><button class="btn btn-pri" onclick="waLinkView()">Link WhatsApp</button></div></div>';
-  shell(shopName(), shopSub(), installBar() + link + (act ? act + '<div style="height:16px"></div>' : '') + main
+  shell(shopName(), shopSub(), installBar() + link + (link || act ? '' : alertsAsk()) + (act ? act + '<div style="height:16px"></div>' : '') + main
     + (cp.evening ? '' : '<button class="line" onclick="go(\'parties\')"><span>Received today</span><b class="num">' + rupee(inr(mi.amount)) + '</b></button>')
-    + needsYou(d));
+    + callCard(d) + needsYou(d));
 }
 // ── orders (Order Desk) ─────────────────────────────────────────────────
 // A customer's typed order becomes one card: their own words, the matched
@@ -1168,6 +1202,9 @@ async function renderParties(){
     '<div class="owe fade"><div class="ot num">' + rupee(inr(total)) + '</div><div class="os">to collect from ' + plural(out.party_count || 0, 'party', 'parties') + '</div>' + bar
     + '<div class="duo2"><div><span>Received in ' + esc(m.recovered_month || 'this month') + '</span><b class="num">' + rupee(m.recovered_this_month) + '</b></div>'
     + '<div><span>Expected in ' + m.coming_days + ' days</span><b class="num">' + rupee(m.coming_total) + '</b></div></div></div>'
+    + (m.after_reminder_n ? '<div class="won fade"><b class="num">' + rupee(m.after_reminder) + '</b><span>came within a week of a reminder in ' + esc(m.recovered_month || 'this month') + ', from '
+        + plural(m.after_reminder_n, 'customer', 'customers') + '.' + (m.after_followup && m.after_followup !== '0' ? ' <b class="num">' + rupee(m.after_followup) + '</b> of it only after a second reminder.' : '')
+        + (m.after_days || m.after_days === 0 ? ' They usually pay ' + (m.after_days ? 'about ' + plural(m.after_days, 'day', 'days') + ' after it.' : 'the same day.') : '') + '</span></div>' : '')
     + said + tapped
     + '<div class="sect" id="plh">' + (PF.slice(0, 4) === 'late' ? LATE[+PF.slice(4)][0] : 'Parties') + '</div>'
     + '<div class="find"><input id="q" placeholder="Search a party" aria-label="Search a party" autocomplete="off" value="' + esc(PQ) + '">'
@@ -1892,6 +1929,15 @@ async function renderSetup(){
     + srow('Your Tally computer', 'Tally Voice: talk to Tally, and it keeps ASVA up to date',
            '<button class="btn" style="min-height:40px;padding:9px 13px" onclick="pcView()">Set up</button>')
     + '</div>'
+    + '<div class="sect">Follow-ups</div><div class="rows fade d1">'
+    + (d.payment_replies === true || d.payment_replies === false ? srow('Answer payment replies', d.payment_replies
+             ? 'On. ASVA thanks them, notes the date, asks for a missing date, and tells them their balance. Fixed words, at most 2 a day, and it never agrees to a discount or more time.'
+             : 'Off. ASVA reads every reply and tells you, but says nothing back to the customer.',
+           '<button class="btn" style="min-height:40px;padding:9px 13px" onclick="repliesToggle(' + !d.payment_replies + ',this)">' + (d.payment_replies ? 'Turn off' : 'Turn on') + '</button>') : '')
+    + srow('Alerts on this phone', 'One in the morning with who will be reminded, one at 8 pm with what came in',
+           localStorage.getItem('asva_alerts') === 'on' ? '<button class="btn" style="min-height:40px;padding:9px 13px" onclick="alertsOff(this)">Turn off</button>'
+             : '<button class="btn" style="min-height:40px;padding:9px 13px" onclick="alertsOn(this)">Turn on</button>')
+    + '</div>'
     + orderRows
     + '<div class="sect">Help</div><div class="rows fade d1">'
     + srow('Quick setup', 'Everything ASVA needs to run, and what is still left',
@@ -2270,6 +2316,10 @@ if ('serviceWorker' in navigator) {
 from app.routers.skin import FONT, OWNER_SKIN, THEME_JS  # noqa: E402
 
 SCREENS = """
+ .calls .row{cursor:default;align-items:center;gap:12px}.calls .cw{flex:1;min-width:0;background:none;border:0;padding:0;text-align:left;font:inherit;color:inherit;cursor:pointer}
+ .calls .cw b{display:block;font-weight:600}.calls .cw span{display:block;margin-top:2px;color:var(--muted);font-size:.86rem;line-height:1.4;white-space:normal}
+ .calls a.qa{flex:none;text-decoration:none;min-height:44px;display:inline-flex;align-items:center}
+ .won{margin:12px 2px 0;font-size:.92rem;line-height:1.5;color:var(--muted)}.won>b{display:block;font-size:1.3rem;color:var(--ink)}.won span b{color:var(--ink)}
  /* ── the four screens (25 Dec 2026) ─────────────────────────────────── */
  header .gear{flex:none;width:44px;height:44px;border-radius:14px;border:1px solid var(--hline);background:var(--head2);color:var(--hink);display:grid;place-items:center;cursor:pointer}
  header .gear svg{width:22px;height:22px}

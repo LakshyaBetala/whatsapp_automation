@@ -154,6 +154,7 @@ __THEMES__
 <nav id="dock" aria-label="Screens" hidden></nav><div id="toast" role="status"></div>
 <div class="splash" id="splash"><img src="/logo.png" alt="ASVA"></div>
 <script>
+__ALERTS__
 const API = __API__, TICK = __TICK__;
 let D = null, TAB = 'home', P = null, ITEMS = null, B = null, VIEW = 'home', Q = '', LOG = null, INSTALL = null, MOVING = false, DAY = null, FILT = 'all', BF = 'all', PICK = 'bill';
 const $ = id => document.getElementById(id), app = $('app'), topEl = $('top');
@@ -252,7 +253,7 @@ const needDuty = t => '<div class="lock"><div>' + t + '</div><button class="btn 
 /* a stop on the route: to do (numbered) or done (ticked) */
 function stop(a, i) {
   const p = party1(a.client_id); if (!p) return '';
-  const t = a.why === 'plan' ? esc(a.note || 'Planned by the shop') + (a.day < D.day ? ', from ' + day(a.day) : '') : a.why === 'promise' ? 'Said they will pay ' + (a.day === D.day ? 'today' : 'on ' + day(a.day)) : p.late_days + ' days late';
+  const t = a.why === 'plan' ? esc(a.note || 'Planned by the shop') + (a.day < D.day ? ', from ' + day(a.day) : '') : a.why === 'promise' ? 'Said they will pay ' + (a.day === D.day ? 'today' : 'on ' + day(a.day)) : a.why === 'silent' ? 'Not answering reminders, please meet them' : p.late_days + ' days late';
   return '<button class="stop ' + a.why + '" data-id="' + esc(p.id) + '" onclick="openP(this.dataset.id)"><span class="pin"><em>' + (i + 1) + '</em></span><span class="box"><span class="l"><b>' + esc(p.name) + '</b><small>' + t + '</small></span><span class="r num">' + (p.due > 0 ? inr(p.due) : '') + '</span></span></button>';
 }
 const doneStop = a => '<div class="stop done"><span class="pin"><em>' + TICK + '</em></span><div class="box"><span class="l"><b>' + esc(a.party) + '</b><small>' + clock(a.created_at) + (a.promised_on ? ', will pay ' + day(a.promised_on) : '') + (a.note ? ', ' + esc(a.note) : '') + '</small></span>' +
@@ -282,7 +283,7 @@ function hAgenda() {
   const sum = l.reduce((s, a) => s + ((party1(a.client_id) || {}).due || 0), 0);
   put(title('Agenda') + '<div class="strip">' + days.map(d => { const k = iso(d); return '<button class="' + (k === DAY ? 'on' : '') + '" aria-pressed="' + (k === DAY) + '" onclick="DAY=\'' + k + '\';hAgenda()">' + d.toLocaleDateString('en-IN', {weekday: 'short'}) + '<b class="num">' + d.getDate() + '</b>' + (on(k).length ? '<i></i>' : '') + '</button>'; }).join('') + '</div>',
     (l.length ? '<div class="chips" style="margin-bottom:0"><span class="tag n" style="padding:8px 12px">' + l.length + (l.length > 1 ? ' stops' : ' stop') + '</span>' + (can('dues') ? '<span class="tag n num" style="padding:8px 12px">' + inr(sum) + ' to collect</span>' : '') + '</div>' : '') +
-    (g('plan', 'Planned by the shop') + g('promise', 'Promised to pay') + g('late', 'Oldest dues') || none('agenda', 'Nothing on this day', 'The shop can plan visits for you, and promises show here too.')) +
+    (g('plan', 'Planned by the shop') + g('promise', 'Promised to pay') + g('silent', 'Not answering reminders') + g('late', 'Oldest dues') || none('agenda', 'Nothing on this day', 'The shop can plan visits for you, and promises show here too.')) +
     (DAY === D.day && D.today.length ? hd('Done') + '<div class="route">' + D.today.map(doneStop).join('') + '</div>' : ''));
 }
 function hPick() {
@@ -317,8 +318,14 @@ function openYou() { push('you'); you(); }
 function you() {
   VIEW = 'you'; const cur = document.documentElement.dataset.theme;
   put(title(esc(D.name), true) + '<div class="key" style="margin-top:14px">' + D.parties.length + ' parties with ' + esc(D.shop) + '</div>', hd('Theme') + '<div class="pick">' + Object.entries(THEMES).map(([k, t]) => '<button class="' + (k === cur ? 'on' : '') + '" aria-pressed="' + (k === cur) + '" onclick="setTheme(\'' + k + '\')"><i data-theme="' + k + '"></i>' + t + '</button>').join('') + '</div>' +
+    (localStorage.getItem('asva_alerts') ? '' : hd('Morning alert') + '<div class="panel"><div class="none" style="text-align:left;padding:18px">One note a day with your stops.<button class="btn go" style="margin-top:14px" onclick="alertsOn()">Turn on</button></div></div>') +
     hd('Your location') + '<div class="panel"><div class="none" style="text-align:left;padding:18px">' + (D.location ? 'Shared with the shop only while duty is on and this app is open. Turn duty off and sharing stops; the shop then sees the place where you turned it off.' : 'This app does not share your location.') + '</div></div>' +
     (INSTALL ? '<button class="btn go" style="margin-top:20px" onclick="INSTALL.prompt()">Add to your home screen</button>' : ''), true);
+}
+
+async function alertsOn() {
+  try { const e = await asvaAlerts('/s/sw.js', p => call('/alerts', {endpoint: p})); if (e) return toast(e); localStorage.setItem('asva_alerts', '1'); toast('Done. You get one note each morning.'); you(); }
+  catch (e) { toast(e.message || 'Could not turn on. Try again.'); }
 }
 
 /* depth in the back stack, so finishing always lands on a tab */

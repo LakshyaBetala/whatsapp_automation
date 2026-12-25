@@ -93,7 +93,7 @@ def test_a_confirmed_send_keeps_whatsapps_id(monkeypatch):
 
 
 def test_a_customer_who_ignores_every_reminder_is_a_call_for_the_owner():
-    from app.jobs.reminder_checkpoint import is_silent
+    from app.services.followup import is_silent
     assert is_silent(["read", "delivered", "read"], paid=False, promised=False)
     assert not is_silent(["read", "delivered"], paid=False, promised=False)              # too few yet
     assert not is_silent(["sent", "sent", "delivered"], paid=False, promised=False)      # phone off: not ignoring
@@ -110,7 +110,9 @@ def test_only_money_within_a_week_of_a_reminder_is_called_asvas():
            ("b", D(2026, 12, 3), 700), ("c", D(2026, 12, 3), 900),        # a month after; never reminded
            ("a", D(2026, 11, 30), 50)]                                    # paid BEFORE the reminder: not ours
     got = attribute(rec, sends)
-    assert got == {"amount": Decimal(1000), "customers": 1, "payments": 1}
+    assert got == {"amount": Decimal(1000), "customers": 1, "payments": 1, "followup": Decimal(0), "days": 5}
+    twice = attribute([("a", D(2026, 12, 12), 400)], sends + [("a", D(2026, 12, 10)), ("a", D(2026, 12, 10))])
+    assert twice["followup"] == 400 and twice["days"] == 2                 # the second reminder brought it; same-day sends are one
 
 
 def test_report_card_claims_only_attributed_money(monkeypatch):

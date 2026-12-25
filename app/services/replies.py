@@ -2,7 +2,8 @@
 
 One entry point, capture_reply(), called from the customer branch of the bot.
 
-DESIGN (owner-in-the-loop): ASVA NEVER replies to the customer on the owner's
+DESIGN (owner-in-the-loop): unless the owner switched on payment answers
+(pay_answers.py: fixed words, strict limits), ASVA NEVER replies to the customer on the owner's
 behalf. A shop's customer relationship is the owner's - an auto-reply in the
 owner's voice can backfire (wrong tone, wrong facts, "why is a bot answering
 me?"). So capture_reply always returns None (nothing is sent to the customer)
@@ -30,7 +31,7 @@ import re
 from app.config import settings
 from app.db import require_db
 from app.models import Lang, MessageType, Plan
-from app.services import ai_budget, conversations, intent, names, promises, reply_rules, whatsapp
+from app.services import ai_budget, conversations, intent, names, pay_answers, promises, reply_rules, whatsapp
 from app.services import receipts_queue as rq
 from app.services.templates import inr
 
@@ -121,6 +122,15 @@ def pause_for(business_id: str, client_id: str | None, base: _dt.datetime,
     if total >= PAUSE_RECORD_MIN and kept * 2 < total and short < base:
         return short, f"for {SHORT_PAUSE_DAYS} days only (they kept {kept} of {total} before)"
     return base, usual
+
+
+async def _answered(client: dict, kind: str, **facts) -> str:
+    """Answer the customer where the owner allows it; -> how to say so to the owner."""
+    try:
+        said = await pay_answers.answer(require_db(), client, kind, **facts)
+    except Exception:
+        said = ""
+    return f'ASVA answered: "{said.splitlines()[0]}"' if said else f"nothing was replied to {client.get('name') or 'Customer'}"
 
 
 async def _notify_owner(business_id: str, text: str) -> None:
@@ -330,16 +340,17 @@ async def capture_reply(client: dict, text: str, *, media_b64: str | None = None
                         hold_until=until, amount=amount, raw_text=text,
                         source="keyword")
         queued = _queue_payment(business_id, client, amount)
+        said = await _answered(client, "paid_claim", amount=amount)
         if queued:
             await _notify_owner(business_id,
                 f'{name} says they paid {inr(amount)}. It is in your Payments tab - '
                 f"check the account and post it into Tally. Reminders paused "
-                f"{how}. Reply CHASE {name} to resume.")
+                f"{how} ({said}). Reply CHASE {name} to resume.")
             return True
         await _notify_owner(business_id,
             f'{name} replied: "{text[:200]}". ASVA read this as "already paid"'
             f'{_amt_phrase(amount)} and PAUSED their reminders {how} '
-            f"(nothing was replied to {name}). When it lands, reply PAID {name} to record "
+            f"({said}). When it lands, reply PAID {name} to record "
             f"it (confirm the amount + account in the app, then it posts to Tally). "
             f"Reply CHASE {name} to resume reminders now.")
         return True
@@ -384,9 +395,10 @@ async def capture_reply(client: dict, text: str, *, media_b64: str | None = None
     asks = {"balance_query": "their balance", "statement_request": "a statement",
             "bill_request": "a bill copy", "payment_info": "your payment details"}
     if kind in asks and conf >= settings.promise_confidence_threshold:
+        said = await _answered(client, kind, sure=conf)
         await _notify_owner(business_id,
-            f'{name} is asking for {asks[kind]}: "{text[:200]}". Reply to them, or send '
-            f"REMIND {name} to send their full balance with the pay link.")
+            f'{name} is asking for {asks[kind]}: "{text[:200]}". ' + (said + "." if said.startswith("ASVA") else
+            f"Reply to them, or send REMIND {name} to send their full balance with the pay link."))
         return True
 
     # 4a. A clear dispute ("bill galat hai", "maal wapas kiya") pauses that
@@ -400,11 +412,20 @@ async def capture_reply(client: dict, text: str, *, media_b64: str | None = None
         promises.create(require_db(), business_id, client_id, kind="dispute",
                         hold_until=_cap(_now() + _dt.timedelta(days=settings.dispute_hold_days)),
                         raw_text=text, source="text", confidence=conf)
+        said = await _answered(client, "dispute", sure=conf)
         await _notify_owner(business_id,
             f'{name} disputes the bill: "{text[:300]}". ASVA PAUSED their reminders for '
-            f"{settings.dispute_hold_days} days (nothing was replied to {name}). Sort it out "
+            f"{settings.dispute_hold_days} days ({said}). Sort it out "
             f"with them, then reply CHASE {name} to resume, or STOP {name}.")
         return True
+
+    # "I will pay" with no date: nothing to hold on to yet, so ask for the date (once; the owner hears either way).
+    if verdict.get("nodate"):
+        said = await _answered(client, "promise_nodate", sure=verdict["nodate"])
+        if said.startswith("ASVA"):
+            await _fyi_owner(business_id, client_id,
+                f'{name} replied: "{text[:200]}". No date in it, so {said}. Reminders are unchanged.')
+            return True
 
     # 4b. Confidence gate: unclear / low confidence -> owner decides, no pause.
     if kind in ("dispute", "unclear") or conf < settings.promise_confidence_threshold:
@@ -423,16 +444,17 @@ async def capture_reply(client: dict, text: str, *, media_b64: str | None = None
         promises.create(require_db(), business_id, client_id, kind="paid_claim",
                         hold_until=until, amount=amount, raw_text=text,
                         source="text", confidence=conf)
+        said = await _answered(client, "paid_claim", sure=conf, amount=amount)
         if _queue_payment(business_id, client, amount):
             await _notify_owner(business_id,
                 f'{name} says they paid {inr(amount)} ("{text[:120]}"). It is in your '
                 f"Payments tab - check the account and post it into Tally. Reminders "
-                f"paused {how}. Reply CHASE {name} to resume.")
+                f"paused {how} ({said}). Reply CHASE {name} to resume.")
             return True
         await _notify_owner(business_id,
             f'{name} replied: "{text[:200]}". ASVA read this as "already paid"'
             f'{_amt_phrase(amount)} and PAUSED their reminders {how} '
-            f"(nothing was replied to {name}). When it lands, reply PAID {name} to record "
+            f"({said}). When it lands, reply PAID {name} to record "
             f"it (confirm the amount + account in the app, then it posts to Tally). "
             f"Reply CHASE {name} to resume reminders now.")
         return True
@@ -444,10 +466,11 @@ async def capture_reply(client: dict, text: str, *, media_b64: str | None = None
         promises.create(require_db(), business_id, client_id, kind="promise",
                         hold_until=until, amount=amount,
                         promise_date=pdate, raw_text=text, source="text", confidence=conf)
+        said = await _answered(client, "promise", sure=conf, day=pdate)
         await _notify_owner(business_id,
             f'{name} replied: "{text[:200]}". ASVA read this as a promise to pay by '
-            f"{pdate}{_amt_phrase(amount)} and PAUSED their reminders {how} (nothing was "
-            f"replied to {name}). Enter it in Tally when it lands. Reply CHASE {name} to "
+            f"{pdate}{_amt_phrase(amount)} and PAUSED their reminders {how} ({said}). "
+            f"Enter it in Tally when it lands. Reply CHASE {name} to "
             f"resume reminders now.")
         return True
 

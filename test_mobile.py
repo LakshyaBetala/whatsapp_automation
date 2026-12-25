@@ -113,6 +113,9 @@ _MOBILE_WRITE_ALLOWED = {
     "/m/api/setup-code",
     # Trading the one-time code from the WhatsApp link (or typed) for this phone's session.
     "/m/api/login",
+    # Recovery (25 Dec): the owner's switch for fixed answers to payment replies, and alerts on this phone.
+    # push/next only reads: the phone's worker sends its own push address and gets the text to show.
+    "/m/api/payment-replies", "/m/api/push/on", "/m/api/push/off", "/m/api/push/next",
 }
 
 
@@ -341,7 +344,7 @@ def test_every_write_action_has_a_screen_that_calls_it():
     """A POST route nobody can reach from the UI is dead weight, and a button
     that calls a route that does not exist is a dead button. Keep them paired."""
     from app.routers.mobile_ui import APP_HTML
-    for path in _MOBILE_WRITE_ALLOWED - _CALLED_BY_VOICE_AGENT:
+    for path in _MOBILE_WRITE_ALLOWED - _CALLED_BY_VOICE_AGENT - {"/m/api/push/next"}:      # that one is the service worker's
         # the full path after the prefix: "letter" and "letter/send" are two
         # different screens and the last segment alone would conflate them
         name = path.split("/m/api/", 1)[1]

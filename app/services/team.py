@@ -12,7 +12,7 @@ import secrets
 from decimal import Decimal
 
 from app.config import settings
-from app.services import promises, receipts_queue as rq, upi
+from app.services import followup, promises, receipts_queue as rq, upi
 
 log = logging.getLogger(__name__)
 IST = _dt.timezone(_dt.timedelta(hours=5, minutes=30))
@@ -220,9 +220,10 @@ AGENDA_LATE = 10                                 # the oldest dues worth a visit
 
 
 def agenda(db, business_id: str, salesman_id: str, parties: list[dict]) -> list[dict]:
-    """What to do, most useful first: visits the owner planned, money promised, then the oldest dues.
+    """What to do, most useful first: visits the owner planned, money promised, customers who ignore every
+    reminder, then the oldest dues.
 
-    [{client_id, why: plan|promise|late, day, note}], one line per party; day is when it is for."""
+    [{client_id, why: plan|promise|silent|late, day, note}], one line per party; day is when it is for."""
     today = _today().isoformat()
     by_id = {p["id"]: p for p in parties}
     out: dict[str, dict] = {}
@@ -244,6 +245,9 @@ def agenda(db, business_id: str, salesman_id: str, parties: list[dict]) -> list[
         cid, d = pr.get("client_id"), str(pr.get("promise_date") or "")[:10]
         if d and d <= soon and cid in by_id and cid not in out and by_id[cid]["due"] > 0 and visited.get(cid, "") < max(d, today):
             out[cid] = {"client_id": cid, "why": "promise", "day": d, "note": None}
+    for x in followup.silent(db, business_id, _today()):          # messages are not working: somebody has to go
+        if x["client_id"] in by_id and x["client_id"] not in out and by_id[x["client_id"]]["due"] > 0 and x["client_id"] not in visited:
+            out[x["client_id"]] = {"client_id": x["client_id"], "why": "silent", "day": today, "note": None}
     late = sorted((p for p in parties if p["due"] > 0 and p["late_days"] > 0 and p["id"] not in out
                    and p["id"] not in visited), key=lambda p: -p["late_days"])
     for p in late[:AGENDA_LATE]:

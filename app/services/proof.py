@@ -85,38 +85,43 @@ AFTER_DAYS = 7      # a payment this soon after a delivered reminder is counted 
 
 def attribute(receipts: list, sends: list, days: int = AFTER_DAYS) -> dict:
     """Receipts paid within `days` after a reminder to the same customer: the money ASVA can honestly claim.
-    receipts: [(client_id, date, amount)]; sends: [(client_id, date)]. Pure, so it is tested on its own."""
+    receipts: [(client_id, date, amount)]; sends: [(client_id, date)]. Pure, so it is tested on its own.
+
+    followup: the part paid only after a second or later reminder (within 30 days), which one message alone did not bring.
+    days: the middle number of days between the last reminder and the money (None without any)."""
     by: dict = {}
     for cid, d in sends:
-        by.setdefault(cid, []).append(d)
-    amt, who, n = Decimal(0), set(), 0
+        by.setdefault(cid, set()).add(d)
+    amt, again, who, waits = Decimal(0), Decimal(0), set(), []
     for cid, d, a in receipts:
-        if cid and any(0 <= (d - s).days <= days for s in by.get(cid, ())):
+        before = [(d - s).days for s in by.get(cid, ()) if 0 <= (d - s).days <= 30] if cid else []
+        if before and min(before) <= days:
             amt += Decimal(str(a or 0))
+            again += Decimal(str(a or 0)) if len(before) > 1 else 0
             who.add(cid)
-            n += 1
-    return {"amount": amt, "customers": len(who), "payments": n}
+            waits.append(min(before))
+    return {"amount": amt, "customers": len(who), "payments": len(waits), "followup": again,
+            "days": sorted(waits)[len(waits) // 2] if waits else None}
 
 
 def after_reminder(db, business_id: str, start: _dt.date, end: _dt.date) -> dict:
-    """attribute() over [start, end). Best-effort: any failure claims nothing."""
+    """attribute() over [start, end), counting only reminders that went out (a failed one brought nothing).
+    Best-effort: any failure claims nothing."""
+    from app.services.followup import WENT, paged
     try:
-        rec = (db.table("tally_receipts").select("client_id, receipt_date, amount")
-               .eq("business_id", business_id).gte("receipt_date", start.isoformat())
-               .lt("receipt_date", end.isoformat()).execute()).data or []
         rec = [(r.get("client_id"), _dt.date.fromisoformat(str(r["receipt_date"])[:10]), r.get("amount"))
-               for r in rec if r.get("client_id")]
-        if not rec:
-            return {"amount": Decimal(0), "customers": 0, "payments": 0}
-        since = (start - _dt.timedelta(days=AFTER_DAYS)).isoformat()
-        msgs = (db.table("messages").select("client_id, created_at, template_name")
-                .eq("business_id", business_id).eq("type", "reminder")
-                .in_("client_id", list({c for c, _, _ in rec})).gte("created_at", since).execute()).data or []
-        sends = [(m["client_id"], _dt.date.fromisoformat(str(m["created_at"])[:10])) for m in msgs
-                 if m.get("client_id") and m.get("template_name") != "cadence_marker"]
+               for r in paged(lambda: db.table("tally_receipts").select("client_id, receipt_date, amount")
+                              .eq("business_id", business_id).gte("receipt_date", start.isoformat())
+                              .lt("receipt_date", end.isoformat()).order("receipt_date")) if r.get("client_id")]
+        since = (start - _dt.timedelta(days=30)).isoformat()
+        sends = [(m["client_id"], _dt.date.fromisoformat(str(m["created_at"])[:10]))
+                 for m in (paged(lambda: db.table("messages").select("client_id, created_at")
+                                 .eq("business_id", business_id).eq("type", "reminder")
+                                 .neq("template_name", "cadence_marker").in_("delivery_status", WENT)
+                                 .gte("created_at", since).order("created_at")) if rec else []) if m.get("client_id")]
         return attribute(rec, sends)
     except Exception:
-        return {"amount": Decimal(0), "customers": 0, "payments": 0}
+        return attribute([], [])
 
 
 def build_proof(db, business_id: str, today: _dt.date | None = None) -> dict:

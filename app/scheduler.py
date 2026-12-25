@@ -99,6 +99,17 @@ def start() -> AsyncIOScheduler:
             misfire_grace_time=3600,
         )
 
+    # Phone alerts: the morning list, the evening result, the salesman's stops. Three minutes after the checkpoint,
+    # which makes the list. Only phones that asked for them (push_subs).
+    from app.jobs import phone_alerts
+    sched.add_job(
+        _tracked("phone_alerts", phone_alerts.run),
+        CronTrigger(minute=(settings.reminder_sweep_minute + 3) % 60),
+        id="phone_alerts",
+        replace_existing=True,
+        misfire_grace_time=1800,
+    )
+
     # Promise-to-Pay follow-up: hourly, resume reminders for a promise whose day
     # arrived unpaid (or mark it kept if the receipt cleared the bills). Rides on
     # the same deployment as the reminder sweep.

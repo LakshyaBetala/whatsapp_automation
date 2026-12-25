@@ -619,6 +619,14 @@ class _MDone(BaseModel):
     billed: bool = True
 
 
+class _MEndpoint(BaseModel):
+    endpoint: str
+
+
+class _MPush(_MEndpoint):
+    token: str
+
+
 class _MOn(BaseModel):
     token: str
     on: bool
@@ -1812,6 +1820,8 @@ def api_today(token: str = Query("")):
     snap["tally_synced"] = _tally_ago(db, biz["id"])
     snap["sent_today"], snap["sent_names"] = _sent_today(db, biz["id"])
     snap["wa"] = _wa_health(full)
+    snap["payment_replies"] = (db.table("businesses").select("*").eq("id", biz["id"]).limit(1)
+                               .execute().data or [{}])[0].get("payment_replies")      # None before migration 079
     return JSONResponse(snap)
 
 
@@ -1854,6 +1864,45 @@ def _sent_today(db, bid: str) -> tuple[int, list[str]]:
     return sum(delivered.values()), [names.clean_display(n) or n for n in sorted(delivered)]
 
 
+@router.post("/api/payment-replies")
+def api_payment_replies(p: _MOn):
+    """The owner's switch: ASVA answers replies to reminders with fixed words, or stays silent (services/pay_answers.py)."""
+    biz = _biz(p.token)
+    require_db().table("businesses").update({"payment_replies": bool(p.on)}).eq("id", biz["id"]).execute()
+    return {"ok": True, "on": bool(p.on)}
+
+
+@router.get("/api/push/key")
+def api_push_key():
+    from app.services import push
+    return {"key": push.public_key()}
+
+
+@router.post("/api/push/on")
+def api_push_on(p: _MPush):
+    """This phone wants the morning list and the evening result."""
+    from app.services import push
+    biz = _biz(p.token)
+    if not push.add(require_db(), biz["id"], p.endpoint):
+        raise HTTPException(status_code=400, detail="This phone cannot get alerts.")
+    return {"ok": True}
+
+
+@router.post("/api/push/off")
+def api_push_off(p: _MPush):
+    from app.services import push
+    _biz(p.token)
+    push.remove(require_db(), p.endpoint)
+    return {"ok": True}
+
+
+@router.post("/api/push/next")
+def api_push_next(p: _MEndpoint):
+    """The phone's worker was rung and asks what to show. Its own address is the only key; nothing else is returned."""
+    from app.services import push
+    return JSONResponse(push.next_note(require_db(), p.endpoint), headers={"Cache-Control": "no-store"})
+
+
 @router.get("/api/money")
 def api_money(token: str = Query("")):
     """Recovered, coming in, and every promise still open. The three money
@@ -1882,6 +1931,8 @@ def api_money(token: str = Query("")):
         "recovered_last_month": _inr(pf.get("recovered_last_month") or 0),
         "billed_this_month": _inr(pf.get("billed_this_month") or 0),
         "collected_pct": pf.get("collected_pct"),
+        "after_followup": _inr((pf.get("after_reminder") or {}).get("followup") or 0),
+        "after_days": (pf.get("after_reminder") or {}).get("days"),
         "coming_total": _inr(f["total"]),
         "coming_promised": _inr(f["promised"]),
         "coming_due": _inr(f["due_soon"]),
@@ -2003,7 +2054,8 @@ def service_worker():
         "const c=r.clone();caches.open(C).then(x=>x.put(e.request,c));return r;"
         "}).catch(()=>caches.match(e.request)))});"
     )
-    return PlainTextResponse(js, media_type="application/javascript",
+    from app.services import push
+    return PlainTextResponse(js + push.WORKER_JS, media_type="application/javascript",
                              headers={"Cache-Control": "no-store"})
 
 
@@ -2015,7 +2067,8 @@ def app_shell(token: str = Query("")):
     the shop is rendered server-side, so this response is safe to be identical
     for everyone - and must not be cached with a token in the URL."""
     from app.routers.mobile_ui import APP_HTML
-    return HTMLResponse(APP_HTML, headers={
+    from app.services import push
+    return HTMLResponse(APP_HTML.replace("/*ALERTS*/", push.CLIENT_JS), headers={
         "Cache-Control": "no-store",
         "Referrer-Policy": "no-referrer",
         "X-Content-Type-Options": "nosniff",
