@@ -22,6 +22,8 @@ import datetime as _dt
 import logging
 from decimal import Decimal
 
+from app.db import together
+
 log = logging.getLogger(__name__)
 
 IST = _dt.timezone(_dt.timedelta(hours=5, minutes=30))
@@ -243,14 +245,15 @@ def build_scorecards(db, business_id: str, clients: list, *,
     ids = [c.get("id") for c in clients if c.get("id")]
     if not ids:
         return {}
-    bills = _rows(lambda: (db.table("bills").select("client_id, outstanding, invoice_date, due_date")
-                           .eq("business_id", business_id).in_("client_id", ids)
-                           .in_("status", _OPEN).execute()).data)
-    prs = _rows(lambda: (db.table("payment_promises").select("client_id, status")
-                         .eq("business_id", business_id).in_("client_id", ids).execute()).data)
-    recs = _rows(lambda: (db.table("tally_receipts").select("client_id, party_name, amount, receipt_date")
-                          .eq("business_id", business_id).in_("client_id", ids)
-                          .order("receipt_date", desc=True).execute()).data)
+    bills, prs, recs = together(
+        lambda: _rows(lambda: (db.table("bills").select("client_id, outstanding, invoice_date, due_date")
+                               .eq("business_id", business_id).in_("client_id", ids)
+                               .in_("status", _OPEN).execute()).data),
+        lambda: _rows(lambda: (db.table("payment_promises").select("client_id, status")
+                               .eq("business_id", business_id).in_("client_id", ids).execute()).data),
+        lambda: _rows(lambda: (db.table("tally_receipts").select("client_id, party_name, amount, receipt_date")
+                               .eq("business_id", business_id).in_("client_id", ids)
+                               .order("receipt_date", desc=True).execute()).data))
     by = lambda rows, key: {k: [r for r in rows if r.get(key) == k] for k in {r.get(key) for r in rows}}
     bills_by, prs_by, recs_by = by(bills, "client_id"), by(prs, "client_id"), by(recs, "client_id")
     ledger_of = {c["id"]: (c.get("tally_ledger_name") or c.get("name")) for c in clients if c.get("id")}

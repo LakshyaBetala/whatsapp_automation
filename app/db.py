@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import logging
 import time
+from concurrent.futures import ThreadPoolExecutor
 from functools import lru_cache
 from typing import Optional
 
@@ -140,3 +141,9 @@ def require_db() -> Client:
             "SUPABASE_SERVICE_KEY in your environment."
         )
     return client
+
+
+def together(*reads) -> list:
+    """Run these reads side by side, answers in order: each one is a 0.15 second trip to the database."""
+    with ThreadPoolExecutor(max_workers=len(reads)) as pool:
+        return [f.result() for f in [pool.submit(r) for r in reads]]

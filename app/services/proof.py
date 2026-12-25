@@ -11,6 +11,8 @@ from __future__ import annotations
 import datetime as _dt
 from decimal import Decimal
 
+from app.db import together
+
 IST = _dt.timezone(_dt.timedelta(hours=5, minutes=30))
 
 
@@ -131,10 +133,13 @@ def build_proof(db, business_id: str, today: _dt.date | None = None) -> dict:
     m_start = _month_start(today)
     m_end = _next_month(m_start)
     l_start = _prev_month(m_start)
-    rec_now = recovered_between(db, business_id, m_start, m_end)
-    rec_prev = recovered_between(db, business_id, l_start, m_start)
-    billed_now = billed_between(db, business_id, m_start, m_end)
-    billed_prev = billed_between(db, business_id, l_start, m_start)
+    rec_now, rec_prev, billed_now, billed_prev, owed, after = together(
+        lambda: recovered_between(db, business_id, m_start, m_end),
+        lambda: recovered_between(db, business_id, l_start, m_start),
+        lambda: billed_between(db, business_id, m_start, m_end),
+        lambda: billed_between(db, business_id, l_start, m_start),
+        lambda: outstanding_total(db, business_id),
+        lambda: after_reminder(db, business_id, m_start, m_end))
     return {
         "month": m_start.strftime("%B"),
         "recovered_this_month": rec_now,
@@ -145,6 +150,6 @@ def build_proof(db, business_id: str, today: _dt.date | None = None) -> dict:
         # billed, how much came back.
         "collected_pct": collection_pct(rec_now, billed_now),
         "collected_pct_last_month": collection_pct(rec_prev, billed_prev),
-        "outstanding": outstanding_total(db, business_id),
-        "after_reminder": after_reminder(db, business_id, m_start, m_end),
+        "outstanding": owed,
+        "after_reminder": after,
     }

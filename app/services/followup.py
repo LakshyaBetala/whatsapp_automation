@@ -13,6 +13,7 @@ import logging
 import time
 from decimal import Decimal
 
+from app.db import together
 from app.services import promises
 from app.services.templates import _MONTHS, inr
 
@@ -238,24 +239,27 @@ def story(db, business_id: str, client_id: str, today: _dt.date, owes: bool, cre
     since = (today - _dt.timedelta(days=STORY_DAYS)).isoformat()
     try:
         mine = lambda table, cols: db.table(table).select(cols).eq("business_id", business_id).eq("client_id", client_id)
-        sends = (mine("messages", "created_at, delivery_status").eq("type", "reminder").neq("template_name", "cadence_marker")
-                 .gte("created_at", since).order("created_at", desc=True).limit(200).execute()).data or []
-        rec = (mine("tally_receipts", "receipt_date, amount").gte("receipt_date", since)
-               .order("receipt_date", desc=True).limit(200).execute()).data or []
-        said = (mine("payment_promises", "kind, promise_date, status, created_at").gte("created_at", since)
-                .in_("status", ["open", "kept", "broken"]).order("created_at", desc=True).limit(100).execute()).data or []
-        inb = (mine("inbound_messages", "created_at").order("created_at", desc=True).limit(1).execute()).data or []
         def extra(table, cols):                                       # a newer table: without it the rest still shows
             try:
                 return (mine(table, cols).gte("created_at", since).order("created_at", desc=True).limit(50).execute()).data or []
             except Exception:
                 return []
+        sends, rec, said, inb, notes, visits = together(
+            lambda: (mine("messages", "created_at, delivery_status").eq("type", "reminder").neq("template_name", "cadence_marker")
+                     .gte("created_at", since).order("created_at", desc=True).limit(200).execute()).data or [],
+            lambda: (mine("tally_receipts", "receipt_date, amount").gte("receipt_date", since)
+                     .order("receipt_date", desc=True).limit(200).execute()).data or [],
+            lambda: (mine("payment_promises", "kind, promise_date, status, created_at").gte("created_at", since)
+                     .in_("status", ["open", "kept", "broken"]).order("created_at", desc=True).limit(100).execute()).data or [],
+            lambda: (mine("inbound_messages", "created_at").order("created_at", desc=True).limit(1).execute()).data or [],
+            lambda: extra("party_notes", "why, body, created_at"),
+            lambda: extra("salesman_visits", "note, created_at"))
         return tell([{"day": _ist(s["created_at"]), "status": s.get("delivery_status") or ""} for s in sends],
                     [{"day": str(r["receipt_date"])[:10], "amount": r.get("amount") or 0} for r in rec],
                     [{"day": _ist(p["created_at"]), "kind": p.get("kind"), "by": p.get("promise_date"), "status": p.get("status")}
                      for p in said], today, owes, credit, late, _ist(inb[0]["created_at"]) if inb else "",
-                    [{**n, "day": _ist(n["created_at"])} for n in extra("party_notes", "why, body, created_at")],
-                    [{**v, "day": _ist(v["created_at"])} for v in extra("salesman_visits", "note, created_at")])
+                    [{**n, "day": _ist(n["created_at"])} for n in notes],
+                    [{**v, "day": _ist(v["created_at"])} for v in visits])
     except Exception:
         log.debug("story failed for %s", client_id, exc_info=True)
         return {"alert": "", "facts": [], "events": []}

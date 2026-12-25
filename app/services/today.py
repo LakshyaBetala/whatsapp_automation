@@ -19,6 +19,7 @@ import datetime as _dt
 import logging
 from decimal import Decimal
 
+from app.db import together
 from app.services import aging, followup, forecast, names, promises, proof, reach, scorecard
 from app.services.templates import inr as _inr
 
@@ -123,7 +124,25 @@ def build_today(db, business_id: str, business: dict, *,
     today = today or now.date()
     yesterday = today - _dt.timedelta(days=1)
 
-    open_bills = _fetch_open_bills(db, business_id)
+    from app.services import pay_signals
+
+    def ok(read, instead):                    # one part of the page may fail without taking the rest with it
+        try:
+            return read()
+        except Exception:
+            return instead
+    open_bills, bad_phones, (y_amt, y_cnt), (t_amt, t_cnt), f, pf, rows, taps, failed = together(
+        lambda: _fetch_open_bills(db, business_id),
+        lambda: reach.bad_phones(db, business_id, today),     # a number, but no reminder gets through to it
+        lambda: _receipts_sum(db, business_id, yesterday),
+        lambda: _receipts_sum(db, business_id, today),
+        lambda: ok(lambda: forecast.cash_in_forecast(db, business_id), {}),
+        lambda: ok(lambda: proof.build_proof(db, business_id, today), {}),
+        lambda: ok(lambda: promises.open_for_business(db, business_id), []),
+        lambda: ok(lambda: pay_signals.open_taps(db, business_id), []),
+        lambda: ok(lambda: (db.table("pending_receipts").select("id, party_display, amount")
+                            .eq("business_id", business_id).eq("status", "failed")
+                            .limit(5).execute()).data or [], []))
 
     # ── Outstanding + aging/DSO (one pass over the bills we already have) ──
     # Parties the owner took off the list are left out, as on the Parties page.
@@ -133,7 +152,6 @@ def build_today(db, business_id: str, business: dict, *,
     per_party: dict = {}
     party_ids_with_outstanding: set = set()
     no_number_ids: set = set()
-    bad_phones = reach.bad_phones(db, business_id, today)     # a number, but no reminder gets through to it
     for b in open_bills:
         out = _d(b.get("outstanding"))
         if out <= 0:
@@ -174,11 +192,11 @@ def build_today(db, business_id: str, business: dict, *,
     shown = overdue[:CHASE_LIMIT]
     # Reliability grades for the shown parties in 3 queries, not 3 per party
     # (each query is ~180 ms to the database; this was most of a 7-10 s page).
-    try:
-        cards = scorecard.build_scorecards(
-            db, business_id, [{"id": e["client_id"], "name": e["name"]} for e in shown], today=today)
-    except Exception:
-        cards = {}
+    cards, called, opened_only = together(
+        lambda: ok(lambda: scorecard.build_scorecards(
+            db, business_id, [{"id": e["client_id"], "name": e["name"]} for e in shown], today=today), {}),
+        lambda: ok(lambda: followup.calls(db, business_id, today, {k: e["total"] for k, e in per_party.items()}), []),
+        lambda: ok(lambda: _opened_only_today(db, business_id, today, {t.get("client_id") for t in taps}), 0))
     for e in shown:
         disp = names.clean_display(e["name"] or "") or (e["name"] or "-")
         item = {
@@ -197,21 +215,7 @@ def build_today(db, business_id: str, business: dict, *,
         item["grade_color"] = sc.get("color")
         chase.append(item)
 
-    # ── Money in: yesterday + today (booked receipts) ─────────────────────
-    y_amt, y_cnt = _receipts_sum(db, business_id, yesterday)
-    t_amt, t_cnt = _receipts_sum(db, business_id, today)
-
     # ── Cash coming in (forecast) + recovered this/last month (proof) ─────
-    try:
-        f = forecast.cash_in_forecast(db, business_id)
-    except Exception:
-        f = {"total": Decimal(0), "promised": Decimal(0), "due_soon": Decimal(0),
-             "horizon_days": 7, "promised_count": 0, "due_count": 0}
-    try:
-        pf = proof.build_proof(db, business_id, today)
-    except Exception:
-        pf = {"month": today.strftime("%B"), "recovered_this_month": Decimal(0),
-              "recovered_last_month": Decimal(0), "outstanding": Decimal(0)}
     this_m = float(pf.get("recovered_this_month") or 0)
     last_m = float(pf.get("recovered_last_month") or 0)
 
@@ -227,10 +231,6 @@ def build_today(db, business_id: str, business: dict, *,
 
     # ── Open promises (who said they'd pay) ───────────────────────────────
     proms = []
-    try:
-        rows = promises.open_for_business(db, business_id)
-    except Exception:
-        rows = []
     # Map client_id -> name from the bills we already loaded (avoids a fetch).
     name_by_id = {cid: e["name"] for cid, e in per_party.items()}
     for p in rows[:8]:
@@ -249,11 +249,8 @@ def build_today(db, business_id: str, business: dict, *,
     # at most EXPECTED_MAX rows (the rest is a count that links to Payments),
     # and "opened but did not tap" collapsed into ONE muted line. A list of
     # every click would bury the day's action under noise.
-    expected, expected_more, opened_only = [], 0, 0
+    expected, expected_more = [], 0
     try:
-        from app.services import pay_signals
-        taps = pay_signals.open_taps(db, business_id)
-        tap_cids = {t.get("client_id") for t in taps}
         for t in taps[:EXPECTED_MAX]:
             cid = t.get("client_id")
             nm = name_by_id.get(cid) or "A customer"
@@ -265,7 +262,6 @@ def build_today(db, business_id: str, business: dict, *,
                 "at": t.get("created_at"),
             })
         expected_more = max(0, len(taps) - EXPECTED_MAX)
-        opened_only = _opened_only_today(db, business_id, today, tap_cids)
     except Exception:
         pass
 
@@ -274,7 +270,7 @@ def build_today(db, business_id: str, business: dict, *,
         calls = [{**c, "display": names.clean_display(per_party[c["client_id"]]["name"] or "") or "Customer",
                   "amount": float(per_party[c["client_id"]]["total"]),
                   "phone": _dial_number(per_party[c["client_id"]]["phone"])}
-                 for c in followup.calls(db, business_id, today, {k: e["total"] for k, e in per_party.items()})]
+                 for c in called]
     except Exception:
         calls = []
 
@@ -292,17 +288,10 @@ def build_today(db, business_id: str, business: dict, *,
                               "display": names.clean_display(nm) or nm,
                               "text": "Promised by " + _dmy(pd) + ", nothing booked since.",
                               "action": "promise"})
-    try:
-        failed = (db.table("pending_receipts").select("id, party_display, amount")
-                  .eq("business_id", business_id).eq("status", "failed")
-                  .limit(5).execute()).data or []
-        for f_ in failed:
-            decisions.append({"kind": "post_failed", "display": f_.get("party_display") or "A payment",
-                              "text": "Did not post to Tally: " + _inr(f_.get("amount") or 0)
-                                      + ". Review and post again.",
-                              "action": "payments"})
-    except Exception:
-        pass
+    for f_ in failed:
+        decisions.append({"kind": "post_failed", "display": f_.get("party_display") or "A payment",
+                          "text": "Did not post to Tally: " + _inr(f_.get("amount") or 0) + ". Review and post again.",
+                          "action": "payments"})
     if no_number_ids:
         decisions.append({"kind": "no_number",
                           "display": str(len(no_number_ids)) + (" customers" if len(no_number_ids) > 1 else " customer")

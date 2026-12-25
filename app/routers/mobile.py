@@ -71,7 +71,7 @@ from fastapi import APIRouter, BackgroundTasks, HTTPException, Query
 from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse
 from pydantic import BaseModel, Field
 
-from app.db import require_db
+from app.db import require_db, together
 from app.services import conversations, names, promises, proof, reach
 
 router = APIRouter(prefix="/m", tags=["mobile"])
@@ -119,14 +119,20 @@ def _overdue_days(due, today) -> int:
 def _build_summary(db, biz: dict) -> dict:
     today = _dt.datetime.now(IST).date()
     bid = biz["id"]
-    clients = (db.table("clients")
-               .select("id, name, whatsapp_number, excluded, reminders_enabled")
-               .eq("business_id", bid).execute()).data or []
+    clients, open_bills, held, holds, bad_phones, pf, synced = together(
+        lambda: (db.table("clients")
+                 .select("id, name, whatsapp_number, excluded, reminders_enabled, reminder_anchor, archived_at")
+                 .eq("business_id", bid).execute()).data or [],
+        lambda: (db.table("bills")
+                 .select("client_id, outstanding, due_date, status")
+                 .eq("business_id", bid)
+                 .in_("status", ["pending", "partial", "overdue"]).execute()).data or [],
+        lambda: promises.held_now(db, [bid]).get(bid, set()),
+        lambda: promises.open_for_business(db, bid),
+        lambda: reach.bad_phones(db, bid, today),
+        lambda: proof.build_proof(db, bid, today),
+        lambda: _tally_ago(db, bid))
     by_id = {c["id"]: c for c in clients}
-    open_bills = (db.table("bills")
-                  .select("client_id, outstanding, due_date, status")
-                  .eq("business_id", bid)
-                  .in_("status", ["pending", "partial", "overdue"]).execute()).data or []
 
     owed: dict = {}
     worst_due: dict = {}
@@ -138,19 +144,16 @@ def _build_summary(db, biz: dict) -> dict:
         od = _overdue_days(b.get("due_date"), today)
         worst_due[cid] = max(worst_due.get(cid, 0), od)
 
-    held = promises.held_now(db, [bid]).get(bid, set())
     # Why each held party is held: "bill galat hai" is not a promise to pay,
     # and a list that calls it one sends the owner chasing the wrong thing.
     hold_kind = {r.get("client_id"): r.get("kind") or "promise"
-                 for r in promises.open_for_business(db, bid)}   # latest hold wins
+                 for r in holds}   # latest hold wins
     # "Reminders on" is the number that matters most on this screen now: a shop
     # can have a crore outstanding and ASVA chasing nobody, and before the pick
     # flow existed nothing on any screen said so.
-    flags = (db.table("clients").select("id, reminders_enabled, excluded")
-             .eq("business_id", bid).is_("archived_at", "null").execute()).data or []
+    flags = [c for c in clients if not c.get("archived_at")]
     on_n = sum(1 for c in flags if c.get("reminders_enabled") and not c.get("excluded"))
 
-    bad_phones = reach.bad_phones(db, bid, today)
     parties = []
     total_out = Decimal(0)
     owing_n = 0
@@ -182,15 +185,8 @@ def _build_summary(db, biz: dict) -> dict:
     # phone searches, sorts and pages this list locally, so every owing party
     # (not just the top 100) is reachable from the phone.
     chase = sorted(parties, key=lambda p: (p["paused"], -p["overdue_days"], -p["amt"]))
-    pf = proof.build_proof(db, bid, today)
     from app.services import shortlist
-    stage = shortlist.stage(
-        [{"id": c["id"], "reminders_enabled": c.get("reminders_enabled"),
-          "excluded": c.get("excluded"), "reminder_anchor": c.get("reminder_anchor")}
-         for c in (db.table("clients")
-                   .select("id, reminders_enabled, excluded, reminder_anchor")
-                   .eq("business_id", bid).is_("archived_at", "null")
-                   .execute()).data or []], today)
+    stage = shortlist.stage(flags, today)
     return {
         "business_name": biz.get("business_name") or "Your shop",
         "total_outstanding": _inr(total_out),
@@ -204,7 +200,7 @@ def _build_summary(db, biz: dict) -> dict:
         "recovered_month": pf["month"],
         "after_reminder": _inr((pf.get("after_reminder") or {}).get("amount") or 0),
         "after_reminder_n": (pf.get("after_reminder") or {}).get("customers") or 0,
-        "tally_synced": _tally_ago(db, bid),
+        "tally_synced": synced,
         "chase": chase,
         "generated_at": _dt.datetime.now(_dt.timezone.utc).isoformat(),
     }
@@ -247,7 +243,14 @@ def _build_party(db, biz: dict, client_id: str) -> dict:
 
     from app.services import followup
     promise = None
-    pr = promises.find_open(db, bid, client_id)
+    pr, talk, email, schedule, record, story = together(
+        lambda: promises.find_open(db, bid, client_id),
+        lambda: conversations.recent_for_client(db, bid, client_id, limit=8),
+        lambda: _email(db, c["id"]),
+        lambda: _schedule(db, biz, c, open_bills, today),
+        lambda: _record(db, bid, c, today),
+        lambda: followup.story(db, bid, client_id, today, total > 0, int(c.get("credit_days") or 30),
+                               max([_overdue_days(b.get("due_date"), today) for b in open_bills] or [0])))
     if pr:
         promise = {
             "kind": pr.get("kind"),
@@ -259,12 +262,12 @@ def _build_party(db, biz: dict, client_id: str) -> dict:
     recent = [{
         "text": r.get("body") or "",
         "when": str(r.get("created_at") or "")[:10],
-    } for r in conversations.recent_for_client(db, bid, client_id, limit=8)]
+    } for r in talk]
     return {
         "id": c["id"],
         "name": names.clean_display(c.get("name") or "") or "(unnamed)",
         "whatsapp": c.get("whatsapp_number") or "",
-        "email": _email(db, c["id"]),
+        "email": email,
         "excluded": bool(c.get("excluded")),
         "reminders_on": bool(c.get("reminders_enabled", True)),
         "credit_days": int(c.get("credit_days") or 30),
@@ -279,7 +282,7 @@ def _build_party(db, biz: dict, client_id: str) -> dict:
         } for b in open_bills[:60]],
         "recent": recent,
         "promise": promise,
-        "schedule": _schedule(db, biz, c, open_bills, today),
+        "schedule": schedule,
         # "Did bill 2291 ever get paid?" had no answer on the phone.
         "settled_bills": [{
             "id": b.get("id") or "",
@@ -288,10 +291,8 @@ def _build_party(db, biz: dict, client_id: str) -> dict:
             "date": str(b.get("invoice_date") or "")[:10],
         } for b in settled[:40]],
         "settled_count": len(settled),
-        "record": _record(db, bid, c, today),
-        "story": followup.story(
-            db, bid, client_id, today, total > 0, int(c.get("credit_days") or 30),
-            max([_overdue_days(b.get("due_date"), today) for b in open_bills] or [0])),
+        "record": record,
+        "story": story,
     }
 
 
@@ -1876,18 +1877,18 @@ def api_today(token: str = Query("")):
     """
     biz = _biz(token)
     db = require_db()
-    row = (db.table("businesses")
-           .select("id, business_name, setup_problem, last_tally_sync_at, "
-                   "wa_ready, wa_checked_at, wa_transport, wa_linked_at")
-           .eq("id", biz["id"]).limit(1).execute()).data or [{}]
-    full = {**biz, **(row[0] or {})}
+    row = (db.table("businesses").select("*").eq("id", biz["id"]).limit(1).execute().data or [{}])[0]
+    full = {**biz, **row}
     from app.services import today as today_svc
-    snap = today_svc.build_today(db, biz["id"], full)
+    snap, flags, synced, (sent_n, sent_names) = together(
+        lambda: today_svc.build_today(db, biz["id"], full),
+        lambda: (db.table("clients")
+                 .select("id, reminders_enabled, excluded, reminder_anchor")
+                 .eq("business_id", biz["id"]).is_("archived_at", "null").execute()).data or [],
+        lambda: _tally_ago(db, biz["id"]),
+        lambda: _sent_today(db, biz["id"]))
     # What the brief cannot know: whether this shop has pointed ASVA at anyone
     # yet, and whether each named party is actually being chased.
-    flags = (db.table("clients")
-             .select("id, reminders_enabled, excluded, reminder_anchor")
-             .eq("business_id", biz["id"]).is_("archived_at", "null").execute()).data or []
     on = {c["id"] for c in flags if c.get("reminders_enabled") and not c.get("excluded")}
     from app.services import shortlist
     st = shortlist.stage(flags)
@@ -1896,11 +1897,9 @@ def api_today(token: str = Query("")):
     snap["reminders_on_count"] = len(on)
     snap["stage"] = st["what"]
     snap["stage_on"] = st["on"]
-    snap["tally_synced"] = _tally_ago(db, biz["id"])
-    snap["sent_today"], snap["sent_names"] = _sent_today(db, biz["id"])
+    snap["tally_synced"], snap["sent_today"], snap["sent_names"] = synced, sent_n, sent_names
     snap["wa"] = _wa_health(full)
     from app.jobs.reminder_sweep import _biz_hour
-    row = (db.table("businesses").select("*").eq("id", biz["id"]).limit(1).execute().data or [{}])[0]
     snap["payment_replies"], snap["remind_hour"] = row.get("payment_replies"), _biz_hour(row)  # None before migration 079
     return JSONResponse(snap)
 
