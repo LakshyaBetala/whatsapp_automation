@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import datetime as _dt
 import logging
+import time
 from decimal import Decimal
 
 from app.services import promises
@@ -90,6 +91,19 @@ def silent(db, business_id: str, today: _dt.date) -> list[dict]:
     return sorted(out, key=lambda r: -r["sent"])
 
 
+_KEPT: dict = {}                                 # {business_id: (when, db, day, rows)}
+KEEP_S = 600
+
+
+def _silent_kept(db, business_id: str, today: _dt.date) -> list[dict]:
+    """silent(), read at most every ten minutes: Today is opened many times a day. Who gave a date since is left out."""
+    was = _KEPT.get(business_id)
+    if not (was and was[1] is db and was[2] == today and time.monotonic() - was[0] < KEEP_S):
+        was = _KEPT[business_id] = (time.monotonic(), db, today, silent(db, business_id, today))
+    held = promises.held_now(db, [business_id]).get(business_id, set()) if was[3] else set()
+    return [r for r in was[3] if r["client_id"] not in held]
+
+
 def calls(db, business_id: str, today: _dt.date, owed: dict) -> list[dict]:
     """Who is worth a phone call today, biggest money first: [{client_id, why, text}].
 
@@ -99,7 +113,7 @@ def calls(db, business_id: str, today: _dt.date, owed: dict) -> list[dict]:
         when = "today" if str(p.get("promise_date"))[:10] == today.isoformat() else "tomorrow"
         out[p["client_id"]] = {"why": "promise", "text": f"Said they will pay {when}, but kept {p['kept']} of {p['total']} "
                                                          "promises before. Call to confirm."}
-    for s in silent(db, business_id, today):
+    for s in _silent_kept(db, business_id, today):
         seen = f", opened {s['opened']}" if s["opened"] else ""
         out.setdefault(s["client_id"], {"why": "silent", "text": f"{s['late']} days late. {s['sent']} follow-ups{seen}, "
                                                                  "no reply and no payment."})
